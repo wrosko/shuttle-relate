@@ -45,6 +45,16 @@ def cost_usd(model: str, usage: Usage) -> float:
     )
 
 
+def cache_write_premium_usd(model: str, cache_creation_input_tokens: int) -> float:
+    """What a call paid for writing `cache_creation_input_tokens` to the prompt cache beyond
+    what reading them from a warm cache would have cost: the one-off part of a cold call."""
+    cards = PRICES.get(model)
+    if cards is None or cache_creation_input_tokens <= 0:
+        return 0.0
+    price_in, _, price_read = cards[0]
+    return cache_creation_input_tokens * (price_in * 1.25 - price_read)
+
+
 class AnthropicGenerate(LocalEmbedding):
     name = "anthropic"
 

@@ -7,7 +7,8 @@
     (:SchemaMap {graph, fingerprint, digest, at})   which schema the map was written from
     (:Question)-[:PHRASING_OF]->(:Template)         every wording that led to a stored query
     (:Query)-[:TOUCHES]->(:SchemaElement)           elements an agent-written query used
-    (:Answer)-[:ASKED_BY]->(:Agent {name})          who ran an agent-written query
+    (:Answer)-[:ASKED_BY]->(:Agent {name})          who ran an agent-written query, or who
+                                                    asked, when the caller gave its id
 
 `SchemaElement` keys are the registry's (`graph|kind|name`), so the map, a template's `USES`
 edges and drift snapshots land on the same nodes. Retrieval is one statement: full-text and
@@ -46,7 +47,9 @@ _MAP_ELEMENTS = """
 UNWIND $elements AS el
 MERGE (e:SchemaElement {key: el.key})
 ON CREATE SET e.graph = $graph, e.kind = el.kind, e.name = el.name
-SET e.type = el.type, e.description = el.description, e.values = el.values, e.text = el.text
+SET e.type = el.type, e.description = el.description, e.text = el.text,
+    // values a drift snapshot sampled stay: rename inference compares against them
+    e.values = CASE WHEN size(coalesce(e.values, [])) > 0 THEN e.values ELSE el.values END
 WITH e, el WHERE el.owner_key IS NOT NULL
 MATCH (owner:SchemaElement {key: el.owner_key})
 MERGE (e)-[:PROPERTY_OF]->(owner)
@@ -412,6 +415,13 @@ def link_run(
     keys = [element_key(graph, kind, name) for kind, name in elements]
     if keys:
         _run(conn, _LINK_TOUCHES, {"query_id": query_id, "keys": keys})
+
+
+def link_asker(conn: Connection, answer_id: str, agent: str) -> None:
+    """Record which agent an answer was given to: `(:Answer)-[:ASKED_BY]->(:Agent)`. Derived
+    data: it changes nothing about how the answer was made or how far it is trusted."""
+    if answer_id and agent:
+        _run(conn, _LINK_AGENT, {"answer_id": answer_id, "name": agent})
 
 
 def answer_agent(conn: Connection, answer_id: str) -> str:

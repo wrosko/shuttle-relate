@@ -38,6 +38,12 @@ SCRIPT = {
     "first": "What is the current headcount per role in Platform Core?",
     "paraphrase": "Break down the active Site Reliability team by role.",
     "ambiguous": {"question": "Who has no live subscription at the moment?", "choose": "1"},
+    "teach": {
+        "question": "How many invoices are there per status?",
+        "query": "MATCH (i:Invoice) RETURN i.status AS status, count(*) AS invoices "
+        "ORDER BY invoices DESC, status",
+        "again": "Count the invoices by status.",
+    },
     "unanswerable": "What is the salary of the chief executive?",
     "compound": {
         "question": "Compare the headcount per role of the Identity team and the Billing "
@@ -83,7 +89,11 @@ def decide(state, question):
     text = asked.group(1) if asked else ""
     if question.id == "answerable":
         return 0.02 if "salary" in state else 0.9
+    if question.id == "verify":
+        return 0.9
     if question.id == "template":
+        if "invoices" in text:
+            return line("invoices are there per status")
         if "role" in text:
             return line("headcount per role")
         return line("live subscription") if "subscription" in text else "none"
@@ -165,6 +175,11 @@ def test_record_then_replay_runs_every_step_without_a_model(world):
     ambiguous = by_key["ambiguous"].expect
     assert len(ambiguous["candidates"]) == 2
     assert ambiguous["resolved"]["trust"] == "high" and ambiguous["again"]["path"] == "registry"
+    taught = by_key["teach"].expect
+    assert taught["handed_back"] and taught["writer_calls"] == 0 and taught["ran"]["rows"]
+    assert taught["remembered"] == {"served": True, "trust": "medium"}
+    assert (taught["again"]["path"], taught["again"]["reused"]) == ("registry", True)
+    assert taught["again"]["rows"] == taught["ran"]["rows"]
     assert by_key["unanswerable"].expect["writer_calls"] == 0
     compound = by_key["compound"].expect
     assert [s["reused"] for s in compound["steps"]] == [True, True]
@@ -206,7 +221,7 @@ def test_writer_steps_that_could_not_be_recorded_say_so(world, capsys):
     assert code != 0
     assert captured.out.count("not recorded yet") == len(waiting)
     assert "answered by two query writers" not in captured.out
-    assert "demo incomplete: 6 of 10 steps" in captured.err
+    assert "demo incomplete: 6 of 11 steps" in captured.err
     state = recording.recording_state(world["folder"], load_script(world["script"]))
     assert state["present"] and not state["complete"] and set(state["not_recorded"]) == waiting
 

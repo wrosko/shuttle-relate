@@ -12,7 +12,9 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-WRITTEN, MEMORY, REFUSED = "written", "memory", "refused"
+WRITTEN, MEMORY, REFUSED, TAUGHT = "written", "memory", "refused", "taught"
+# how a teach-mode miss ends its refusal detail (`shuttle.pipeline.NOT_IN_MEMORY` starts so)
+HANDED_BACK = "not in memory: the caller writes the query"
 
 
 def ref(label: str, node_id: str) -> str:
@@ -41,22 +43,31 @@ def _calls(judgments: Sequence[Mapping[str, Any]], start: str, end: str) -> dict
     decide: set[tuple[Any, Any]] = set()
     writers = 0
     seconds = 0.0
+    one_off = 0.0
     for j in judgments:
         if j["method"] not in PROVIDER_CALLS or not start <= (j["at"] or "") <= end:
             continue
         if j["kind"] == "generate":
             writers += 1
             seconds += j["latency_s"] or 0.0
+            # what a cold prompt cache added to this call (set by the server from the stored
+            # token counts): paid once, not by the asks that follow
+            one_off += j.get("one_off_usd") or 0.0
         elif (j["model"], j["latency_s"]) not in decide:
             decide.add((j["model"], j["latency_s"]))
             seconds += j["latency_s"] or 0.0
-    return {"decide_calls": len(decide), "writer_calls": writers, "model_s": seconds}
+    return {"decide_calls": len(decide), "writer_calls": writers, "model_s": seconds,
+            "one_off_usd": one_off}  # fmt: skip
 
 
 def _path(answer: Mapping[str, Any]) -> tuple[str, str]:
     """(path shown, cost group) of one answer."""
     if answer["status"] == "refused":
+        if HANDED_BACK in (answer.get("detail") or ""):
+            return "handed_back", TAUGHT  # teach mode: the calling agent writes the query
         return "refused", REFUSED
+    if answer["status"] == "answered" and answer["path"] == "agent":
+        return "agent", TAUGHT
     if answer["status"] == "ambiguous":
         return "ambiguous", WRITTEN
     if answer["recompiled_status"] == "ambiguous":
@@ -84,6 +95,7 @@ def timeline(history: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict[str, An
             "trust": a["trust"] or "", "rows": a["row_count"] or 0,
             "refusal_reason": a["refusal_reason"] or "", "cost_usd": a["cost_usd"] or 0.0,
             "template": ref("Template", a["template"]) if a["template"] else "",
+            "asked_by": (a.get("asked_by") or [""])[0],
             **_calls(judgments, a["asked_at"] or a["at"], a["at"]),
         }  # fmt: skip
         if a["plan"]:
@@ -102,14 +114,15 @@ def timeline(history: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict[str, An
             "group": MEMORY if all_reused and not writers else WRITTEN,
             "trust": min(levels, key=("low", "medium", "high").index) if levels else "",
             "rows": sum(s["rows"] for s in inside), "refusal_reason": "",
-            "cost_usd": p["cost_usd"] or 0.0, "template": "",
+            "cost_usd": p["cost_usd"] or 0.0, "template": "", "asked_by": "",
+            "one_off_usd": sum(s["one_off_usd"] for s in inside),
             "decide_calls": p["decide_calls"] or 0, "writer_calls": writers,
             "model_s": _calls(judgments, p["at"], end)["model_s"],
             "steps": inside, "reused_steps": p["reused_steps"], "step_count": p["steps"],
         })  # fmt: skip
     events.sort(key=lambda e: (e["at"], e["id"]))
     seen: set[str] = set()
-    totals = {g: _empty() for g in (WRITTEN, MEMORY, REFUSED)}
+    totals = {g: _empty() for g in (WRITTEN, MEMORY, REFUSED, TAUGHT)}
     first, again = _empty(), _empty()
     running = 0.0
     for event in events:
@@ -156,7 +169,19 @@ def evidence_sentence(kind: str, by: str, note: str = "") -> str:
         return (f"Kept because two independently written queries returned the same result "
                 f"({_models(by)}).")  # fmt: skip
     if kind == "caller":
-        return "The calling agent chose this reading when the question was ambiguous."
+        who = by.removeprefix("caller").removeprefix(":")
+        return (
+            f"{who if who and who != 'anonymous' else 'The calling agent'} chose this reading "
+            "when the question could be read two ways."
+        )
+    if kind == "taught":
+        who = by.removeprefix("agent:") or "the calling agent"
+        return f"Written by {who}, the agent that asked. On its own that confirms nothing."
+    if kind == "verified":
+        return "One independent check of its result passed, so it is served. " + (
+            f"({note.split(' that ')[0]} that the result answers the question.)"
+            if note.startswith("p=") else ""
+        )  # fmt: skip
     if kind == "approval":
         return f"Confirmed by {by or 'a named person'}."
     if kind == "checked":
@@ -180,8 +205,21 @@ def why(found: Mapping[str, Any], answer_id: str) -> dict[str, Any]:
     decisions = record["decisions"]
     judged = sum(1 for d in decisions if d["method"] == "model" and d["kind"] != "generate")
     written = [d for d in decisions if d["kind"] == "generate"]
-    if status == "refused":
+    asked_by = (context.get("asked_by") or [""])[0]
+    taught_by = (record["template_written_by"] or "").startswith("agent:")
+    if status == "refused" and HANDED_BACK in (context.get("detail") or ""):
+        says.append(
+            "Not in memory yet. No model was paid to write a query: the question went back to "
+            "the agent that asked, with the part of the schema it needs, so it could write "
+            "the query itself."
+        )
+    elif status == "refused":
         says.append("Refused: no query was run, so no guessed answer was returned.")
+    elif record["path"] == "agent":
+        says.append(
+            f"Answered by a query that {asked_by or 'the calling agent'} wrote itself. shuttle "
+            "ran it read-only and recorded it. Nothing had confirmed it yet, so trust was low."
+        )
     elif status == "ambiguous":
         says.append(
             "The two writers read this question differently, so both readings were returned "
@@ -190,7 +228,8 @@ def why(found: Mapping[str, Any], answer_id: str) -> dict[str, Any]:
     elif record["path"] == "registry":
         says.append(
             "Served from a stored query"
-            + (f" written by {_writer(record['template_written_by'])}"
+            + (f" taught by {record['template_written_by'].removeprefix('agent:')}"
+               if taught_by else f" written by {_writer(record['template_written_by'])}"
                if record["template_written_by"] else "")
             + (f" for the question “{record['template_question']}”"
                if record["template_question"] else "")
@@ -217,7 +256,7 @@ def why(found: Mapping[str, Any], answer_id: str) -> dict[str, Any]:
         if d["method"] == "human":
             says.append(f"A person set {d['slot']} to “{d['choice']}”; that outranks the model.")
         elif d["method"] == "caller":
-            says.append(f"The caller chose reading {d['choice']}.")
+            says.append(f"{asked_by or 'The caller'} chose reading {d['choice']}.")
         if d.get("corrected_to") is not None:
             says.append(
                 f"The decision {d['slot']} was later corrected to “{d['corrected_to']}” by "
@@ -242,6 +281,8 @@ def why(found: Mapping[str, Any], answer_id: str) -> dict[str, Any]:
     params = record["params"]
     return {
         "record": {**record, "params": json.loads(params) if params else {}},
+        "asked_by": asked_by,
+        "handed_back": status == "refused" and HANDED_BACK in (context.get("detail") or ""),
         "sentences": says,
         "readings": list(found.get("readings", [])),
         "ids": {key: value for key, value in context.items()},
@@ -321,6 +362,7 @@ def story(
     fields: Sequence[Mapping[str, Any]],
     change: Mapping[str, Any] | None,
     settled_as: Sequence[str] = (),
+    taught_as: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Which parts of this store tell the story, chosen by structure and never by text: the
     first question two writers answered (`first`, a position in `events`), the stored query it
@@ -359,6 +401,7 @@ def story(
     )
     field = chosen[0]["name"] if chosen else ""
     return {
+        "taught": taught(events, taught_as),
         "first": first,
         "again": again,
         "disagreed": disagreed,
@@ -368,6 +411,54 @@ def story(
         "field": field,
         "change": change if change and field in gone else None,
     }
+
+
+def first_taught(events: Sequence[Mapping[str, Any]]) -> int | None:
+    """The first answer that came from a query the calling agent wrote itself."""
+    return next((i for i, e in enumerate(events) if e["path"] == "agent"), None)
+
+
+def taught(events: Sequence[Mapping[str, Any]], kept: Sequence[str]) -> dict[str, Any] | None:
+    """The teach beat, when the store holds one: the answer an agent's own query gave (`ran`),
+    the miss before it (`miss`, the same question handed back), the stored query it was kept
+    as and the first later question served from that (`again`). None when no agent-written
+    query was kept and reused."""
+    ran = first_taught(events)
+    if ran is None or not kept:
+        return None
+    stored = ref("Template", kept[0])
+    again = next(
+        (i for i, e in enumerate(events)
+         if i > ran and e["path"] == "registry" and e["template"] == stored),
+        None,
+    )  # fmt: skip
+    if again is None:
+        return None
+    miss = next(
+        (i for i in range(ran - 1, -1, -1)
+         if events[i]["path"] == "handed_back"
+         and events[i]["question"] == events[ran]["question"]),
+        None,
+    )  # fmt: skip
+    return {"miss": miss, "ran": ran, "again": again, "stored": kept[0]}
+
+
+def definitions_for(
+    definitions: Sequence[Mapping[str, Any]], keys: Sequence[str]
+) -> list[dict[str, Any]]:
+    """The standing definitions about any of these schema elements: a field's own meaning
+    first, then terms and chosen readings that read it. Pure."""
+    wanted = set(keys)
+    found = [d for d in definitions if wanted & set(d["elements"])]
+    order = {"property": 0, "label": 0, "relationship": 0, "term": 1, "reading": 2}
+    found.sort(key=lambda d: (order.get(d["kind"], 3), d["name"], d["value"] or ""))
+    return [
+        {"id": d["id"], "kind": d["kind"], "name": d["name"], "value": d["value"] or "",
+         "text": d["text"], "source": d["source"] or "", "set_by": (d["set_by"] or [""])[0],
+         "confidence": d["confidence"], "stale": bool(d["stale"]), "at": d["at"],
+         "elements": list(d["elements"])}
+        for d in found
+    ]  # fmt: skip
 
 
 def change(key: str, label: str, record: Mapping[str, Any]) -> dict[str, Any] | None:

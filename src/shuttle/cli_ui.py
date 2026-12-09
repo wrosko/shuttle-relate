@@ -17,7 +17,7 @@ from shuttle.demo import recording
 from shuttle.demo.scenario import OK, Step
 from shuttle.demo.setup import STORE_NAME, data_dir, setup
 from shuttle.errors import ConfigError, ShuttleError
-from shuttle.explorer.live import DEFAULT_CAP_USD, Live, Session
+from shuttle.explorer.live import AGENTS, DEFAULT_CAP_USD, Live, Session
 from shuttle.explorer.server import HOST, Explorer, StoreRef, make_server
 from shuttle.graph.ledger import Ledger, timestamp
 from shuttle.pipeline import open_graph
@@ -100,7 +100,7 @@ def demo_explorer(data: Path, store: Path, workdir: Path) -> Explorer:
     copy = workdir / DRIFT_STEP / "memory.rl"
     if copy.exists():
         stores.append(
-            StoreRef(DRIFT_STEP, "Copy after the schema change (step 7)", copy,
+            StoreRef(DRIFT_STEP, "Copy after the schema change (step 8)", copy,
                      workdir / DRIFT_STEP / store.name)
         )  # fmt: skip
     return Explorer(tuple(stores), tuple(steps))
@@ -225,13 +225,19 @@ def _demo_questions(script: Path) -> list[dict[str, str]]:
         raw = json.loads(script.read_text())
     except (OSError, ValueError):
         return []
+    agents = raw.get("agents") or {}
+    one, two = agents.get("first", AGENTS[0]), agents.get("second", AGENTS[1])
     found = [
-        (raw.get("first"), "a first ask"),
-        (raw.get("paraphrase"), "the same kind of question"),
-        ((raw.get("ambiguous") or {}).get("question"), "can be read two ways"),
-        (raw.get("unanswerable"), "the data cannot answer this"),
+        (raw.get("first"), "a first ask", one),
+        (raw.get("paraphrase"), "another agent, the same kind of question", two),
+        ((raw.get("ambiguous") or {}).get("question"), "can be read two ways", one),
+        (raw.get("unanswerable"), "the data cannot answer this", two),
     ]
-    return [{"question": q, "hint": hint} for q, hint in found if isinstance(q, str) and q]
+    return [
+        {"question": q, "hint": hint, "as": who}
+        for q, hint, who in found
+        if isinstance(q, str) and q
+    ]
 
 
 def _serve(explorer: Explorer, port: int, *, open_browser: bool) -> None:

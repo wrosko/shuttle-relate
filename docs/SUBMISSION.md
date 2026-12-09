@@ -1,102 +1,82 @@
-# Submission draft
+# Submission text and owner's checklist
 
-Draft text for the Relate by Neo4j Hackathon submission form, and the steps only the
-repository owner can take. Every number here is in [measurements.md](measurements.md) with
-its n, command and caveats.
+Text for the Relate by Neo4j Hackathon form, and the steps only the repository owner can
+take. Every number is in [measurements.md](measurements.md) with its n and caveats.
 
 ## Tagline
 
-Agents ask a Relate graph plain-language questions; every judgment is paid for once, kept in
-a Relate memory graph with its evidence, and reused.
+The shared memory of how a company's agents query its data: what one agent works out, every
+agent can reuse, and every answer comes with the path to why.
 
 ## Description (about 200 words)
 
-shuttle is a query tool that a company's AI agents call over MCP. An agent asks a
-plain-language question and gets back rows with the reading used and a trust level, two
-readings to choose from, or a refusal that names what is missing. Two writers agreeing
-approves an answer; it does not prove it right (1 of 39 answers scored wrong at medium trust
-in the measured cold start was truly wrong by a model's hand-check, most of the rest were
-shown differently).
+A company's agents keep working out the same queries over the same data, each from scratch,
+and nobody can say afterwards why an answer was given. shuttle is a memory they share, kept
+in one Relate graph and served over MCP.
 
-The expensive judgments (a query written by two independent models, a caller's choice
-between readings, a correction) are stored once in a Relate memory graph and reused. On
-282 test questions asked from an empty memory, 78% were answered right (required-columns
-scorer) at $0.004 a question; asked again they cost $0.0003 and a median 0.02 s. Of 50
-paraphrases with new values, three quarters reused a stored query, 86% of those right.
+An agent asks a question in plain words. If memory holds a query for that kind of question,
+the answer comes back in about a second with the reading used. If not, shuttle hands the
+agent the part of the schema it needs, with stored field meanings and the join route. The
+agent writes the query, shuttle runs it read-only, checks the result once and keeps it. The
+next agent, asking in its own words, reuses it.
 
-Because every decision, template, answer, piece of evidence and schema element is a node,
-one path query says why an answer was given, which answers a correction affects, and what a
-schema change would break. When a property is renamed, shuttle infers the rename and stops
-serving the stale query. The same memory graph maps a SQLite store too, so cross-store plans
-and their provenance live in one place.
+Because every question, query, judgment, field and definition is a node, "why this answer?"
+and "what breaks if this field changes?" are single path queries. When a field is renamed,
+shuttle infers the rename and stops the stale queries.
 
-The same memory serves a SQLite store: with gold templates seeded, 20 of 20 cross-store
-questions were right; with nothing seeded, 13 of 20 (0 of 20 before the plan runner asked
-each store's writers for a step no template covers). A repeated compound question makes about two decision calls
-once the writers have added templates. Schema notes showed no measurable effect on a graph
-with clear names. On a cryptic twin of the same graph (terse legacy names, coded values),
-meanings drafted from the data by `shuttle describe` ($0.37 once) took shuttle from 63 to 77
-right of 100, against 60 for a plain agent writing its own Cypher; each meaning is a
-`Definition` node with its evidence and who set it. A cheaper writer pair (haiku twice) costs a
-quarter as much per question and serves more wrong answers at medium trust. In an interim,
-partial head-to-head (one run, Haiku agent, n = 70) an agent writing its own Cypher scored
-88.6% at $0.0017 a question against 81.4% at $0.0154 with shuttle from empty memory.
-
-The demo runs offline in about a second from a recorded run, with no key. A read-only
-explorer shows the memory graph.
+Measured with a Haiku agent on a synthetic company graph, one run each: 90.0% of 70 first
+asks right, level with the same agent writing its own queries (88.6%) and above the same
+agent on a sampled schema (77.1%). Asked again, 57% of answers came from memory. On a badly
+named twin of the graph, stored field meanings moved 63 right of 100 to 77. A plausible
+wrong query can still be taught and served; the README says where.
 
 ## How it uses Relate
 
-- One Relate file is the memory store: questions, decisions, templates, answers, evidence,
-  plans and schema snapshots are nodes and relationships; the data graph is a second file,
-  opened read-only.
-- `why`, `impact`, "what to recompute after a correction" and the plan view are each one
-  Cypher statement, using quantified path patterns (`-[:SUPERSEDES]->+`,
-  `<-[:DEPENDS_ON]-+`, `{0,1}`), `SHORTEST 1`, `CALL (x) { ... UNION ... }` and
-  `COLLECT {}` / `COUNT {}` / `EXISTS {}` subqueries.
-- The schema is read at run time with `db.schema.*` procedures; labels and properties read
-  from the graph travel as parameters with dynamic labels (`MATCH (x:$($label))`,
-  `x[$property]`).
-- Every generated query is classified with `conn.classify` and must be read-only before it
-  runs.
-- Schema drift: snapshots of the schema are nodes; a rename is inferred from sampled values
-  and linked with `RENAMED_TO`; templates that used a removed element are demoted by evidence.
-- Hybrid template search for large registries: full-text and vector `SEARCH` and a
-  schema-graph source fused by reciprocal rank in one statement.
-- One memory graph over several stores: a SQLite store's tables and columns are
-  `SchemaElement` nodes tied to a `Target`, with `REFERENCES` and proposed `JOINS_TO` edges;
-  cross-store plans record their joins as nodes.
-- Portable, verified dumps (`shuttle store dump` / `load`) ship the demo graph.
+- **Paths.** `why`, `impact` and "what to recompute after a correction" are each one Cypher
+  statement with quantified path patterns and `SHORTEST`. Join routes handed to an agent are
+  shortest paths over the schema, which is itself stored as a graph.
+- **Search.** A reworded question finds its stored query through full-text, vector and
+  graph arms fused by rank in one statement (top-15 recall 94 to 98% with a real embedder).
+- **Definitions.** What a field or term means is a `Definition` node linked to the field,
+  to its evidence and to who set it. An agent's choice between two readings is stored the
+  same way.
+- **Drift.** Schema snapshots are nodes; a diff finds a rename, and queries that read the
+  old name are stopped by evidence, not deleted.
+- **Safety.** Every query, written by a model or taught by an agent, is classified by Relate
+  and must be read-only before it runs.
+- **Files.** The data graph is one `.rl` file opened read-only, the memory another; the demo
+  graph ships as a verified dump.
 
 ## AI tools used
 
-- `google/gemini-decision-1` (OpenRouter Decisions API): every runtime decision, with option
-  probabilities stored.
-- `claude-opus-5-5` and `claude-haiku-5-5` (Anthropic API): the two independent query
-  writers; `claude-haiku-5-5` also writes sub-questions when routing fails.
-- `minishlab/potion-base-8M` via `model2vec` (local, optional): embeddings for large
-  registries; `google/embeddinggemma-2` via sentence-transformers as a heavier option.
-- Claude Code: used to write the code, tests and documentation.
+- `google/gemini-decision-1` (OpenRouter Decisions API): every runtime judgment, stored with
+  its probabilities.
+- `claude-opus-5-5` and `claude-haiku-5-5` (Anthropic API): the two query writers used when
+  no agent is there to write the query; `claude-opus-5-5` drafts field meanings.
+- `minishlab/potion-base-8M` and `google/embeddinggemma-2` (local, optional): embeddings for
+  the search over large memories.
+- Claude Code: wrote the code, tests and documentation, and ran the measurements.
 
 ## What is next
 
-- Let the cross-store plan runner ask the writers for a missing step (today a cross-store
-  question needs a stored template on each side: 0 of 20 right with nothing seeded).
-- Keep a repeated compound question free once the writers have added templates (today the
-  routing state changes and the repeat pays a decision call).
-- Find wrong approved templates sooner: 39 answers scored wrong at medium trust were served
-  again (most of them right but presented differently, by a model's hand-check).
-- More store kinds behind the same `Target` protocol (another SQL dialect first).
-- Test with questions from real users instead of generated paraphrases.
+- Catch a wrong taught query sooner: today one result check decides, and it judges
+  plausibility, not truth.
+- Raise the share of reworded questions answered from memory (about a third today).
+- Take a caller name on the MCP `ask` tool, so who asked is recorded for every question.
+- Test on a real company's graph with real users' questions.
+- More store kinds beside Relate and SQLite.
 
-## Owner checklist
+## Owner's checklist
 
 Only the owner can do these:
 
-1. Check the OpenRouter credit before judging starts (the live measurements used most of
-   the small balance).
-2. Record the two-minute video by following [demo-script.md](demo-script.md).
-3. Check the git history before it goes public (author names and emails of every commit).
-4. Make the repository public and add the GitHub topic `relate`. Keep it public until
-   2026-12-17.
-5. Submit the form with the repository link, this text and the video.
+1. The first commit carries a personal email address as author; the other commits use a
+   GitHub no-reply address. Rewrite that commit's author before the repository goes public,
+   or accept it.
+2. Delete the merged remote branches (17 besides `main` when this was written).
+3. Check the OpenRouter and Anthropic credit before judging starts.
+4. Record the two-minute video by following [demo-script.md](demo-script.md).
+5. Make the repository public and add the GitHub topic `relate`. Keep it public through
+   judging.
+6. Submit the form with the repository link, this text and the video, before
+   Friday 2026-12-11 18:00 PST.

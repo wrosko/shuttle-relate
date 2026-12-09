@@ -144,7 +144,7 @@ def test_stores_lists_both_demo_stores_and_the_steps_with_their_times(base):
     assert [s["key"] for s in info["stores"]] == ["memory", "drift"]
     assert all(s["file"] == "memory.rl" and "/" not in s["data"] for s in info["stores"])
     steps = info["demo_steps"]
-    assert [s["key"] for s in steps][:3] == ["setup", "first", "paraphrase"] and len(steps) == 10
+    assert [s["key"] for s in steps][:3] == ["setup", "first", "paraphrase"] and len(steps) == 11
     assert all(s["status"] == "ok" and s["lines"] for s in steps)
     assert [s["at"] for s in steps] == sorted(s["at"] for s in steps)
     assert info["statements"]["why"] == provenance._WHY.strip()
@@ -177,7 +177,8 @@ def test_story_picks_its_beats_from_the_store_by_structure(base):
 def test_story_is_a_pure_choice_and_an_empty_store_has_none():
     empty = views.story([], [], [], None)
     assert empty == {"first": None, "again": None, "disagreed": None, "settled": None,
-                     "same": None, "stored": "", "field": "", "change": None}  # fmt: skip
+                     "same": None, "stored": "", "field": "", "change": None,
+                     "taught": None}  # fmt: skip
     asked = [
         {"path": "refused", "status": "refused", "template": ""},
         {"path": "writers", "status": "answered", "template": ""},
@@ -532,8 +533,70 @@ def test_call_counting_is_pure_and_counts_one_decision_call_once():
         {"at": "9", "kind": "choice", "method": "model", "model": "m", "latency_s": 0.5},
     ]
     assert views._calls(judgments, "5", "8") == {
-        "decide_calls": 1, "writer_calls": 1, "model_s": 2.25,
+        "decide_calls": 1, "writer_calls": 1, "model_s": 2.25, "one_off_usd": 0.0,
     }  # fmt: skip
+    judgments[2]["one_off_usd"] = 0.04  # what a cold prompt cache added to the writer call
+    assert views._calls(judgments, "5", "8")["one_off_usd"] == pytest.approx(0.04)
+    assert views._calls(judgments, "8", "9")["one_off_usd"] == 0.0
+
+
+def test_the_one_off_part_of_a_cold_writer_call_is_the_cache_write_beyond_a_warm_read():
+    from shuttle.providers import cache_write_premium_usd
+
+    assert cache_write_premium_usd("claude-opus-5-5", 0) == 0.0
+    assert cache_write_premium_usd("some-other-model", 10_000) == 0.0
+    # 10,000 tokens written at 1.25 x $4.00 per million, instead of read at $0.20 per million
+    assert cache_write_premium_usd("claude-opus-5-5", 10_000) == pytest.approx(0.048)
+    assert cache_write_premium_usd("writer:claude-opus-5-5", 10_000) == pytest.approx(0.048)
+
+
+def test_the_teach_beat_shows_who_taught_the_query_and_who_reused_it(base):
+    asked = events(base)
+    beat = get(base, "/api/story")["taught"]
+    miss, ran, again = (asked[beat[k]] for k in ("miss", "ran", "again"))
+    assert (miss["path"], ran["path"], again["path"]) == ("handed_back", "agent", "registry")
+    assert miss["group"] == ran["group"] == "taught" and again["group"] == "memory"
+    assert miss["question"] == ran["question"] == SCRIPT["teach"]["question"]
+    assert again["question"] == SCRIPT["teach"]["again"]
+    assert (miss["asked_by"], ran["asked_by"], again["asked_by"]) == (
+        "finance-bot", "finance-bot", "support-bot",
+    )  # fmt: skip
+    assert miss["writer_calls"] == ran["writer_calls"] == again["writer_calls"] == 0
+    assert again["template"] == f"Template:{beat['stored']}"
+    stored = get(base, f"/api/template?id={beat['stored']}")
+    assert stored["taught"] is True and stored["checked"] is True
+    assert stored["written_by"] == "finance-bot" and stored["trust"] == "medium"
+    says = " ".join(e["says"] for e in stored["evidence"])
+    assert "Written by finance-bot" in says and "independent check of its result passed" in says
+    handed = get(base, f"/api/why?answer={miss['id'].split(':', 1)[1]}")
+    assert handed["handed_back"] is True and handed["asked_by"] == "finance-bot"
+    assert handed["sentences"][0].startswith("Not in memory yet")
+    own = get(base, f"/api/why?answer={ran['id'].split(':', 1)[1]}")
+    assert "finance-bot wrote itself" in own["sentences"][0] and own["handed_back"] is False
+    reused = get(base, f"/api/why?answer={again['id'].split(':', 1)[1]}")
+    assert "taught by finance-bot" in reused["sentences"][0]
+    # the first two asks carry the two agents: one worked it out, the other reused it
+    assert (asked[0]["asked_by"], asked[1]["asked_by"]) == ("support-bot", "finance-bot")
+    assert sum(g["asks"] for g in get(base, "/api/timeline")["by_group"].values()) == len(asked)
+
+
+def test_a_chosen_reading_is_a_definition_with_who_set_it_on_the_fields_it_reads(base):
+    asked = events(base)
+    story = get(base, "/api/story")
+    settled = asked[story["settled"]]
+    why = get(base, f"/api/why?answer={settled['id'].split(':', 1)[1]}")
+    stored = get(base, f"/api/template?id={why['kept_as'][0]}")
+    (reading,) = [d for d in stored["definitions"] if d["kind"] == "reading"]
+    assert reading["set_by"] == "support-bot" and reading["source"] == "caller"
+    assert reading["name"] == SCRIPT["ambiguous"]["question"] and reading["text"]
+    fields = {f["name"]: f for f in get(base, "/api/fields")["fields"]}
+    read = [name for name, f in fields.items() if any(d["id"] == reading["id"]
+                                                      for d in f["definitions"])]  # fmt: skip
+    assert read and all(k.split("|")[-1] in read for k in reading["elements"] if "|" in k)
+    reach = get(base, f"/api/impact?element={quote(read[0])}")
+    assert reading["id"] in [d["id"] for d in reach["definitions"]]
+    assert fields["Employee.role"]["definitions"] == []  # nobody defined it
+    assert views.definitions_for([], ["x"]) == []
 
 
 # ---------------------------------------------------------------------------- live asks
@@ -552,7 +615,7 @@ def asking(explorer, tmp_path):
         return Session(open_graph(data, notes=False), Ledger.open(tmp_path / "memory.rl"), fake,
                        settings)  # fmt: skip
 
-    questions = [{"question": SCRIPT["first"], "hint": "a first ask"}]
+    questions = [{"question": SCRIPT["first"], "hint": "a first ask", "as": "support-bot"}]
     live = Live(opener, suggested=questions)
     served = Explorer((StoreRef("memory", "Live", tmp_path / "memory.rl", data),), live=live)
     try:
@@ -567,21 +630,26 @@ def test_a_live_ask_runs_the_pipeline_and_the_next_similar_one_is_served_from_me
     before = hashlib.sha256(data.read_bytes()).hexdigest()
     status = get(url, "/api/live")
     assert status["enabled"] is True and status["stores"] == ["company"] and status["asked"] == []
-    assert status["suggested"] == [{"question": SCRIPT["first"], "hint": "a first ask"}]
+    assert status["suggested"] == [
+        {"question": SCRIPT["first"], "hint": "a first ask", "as": "support-bot"}
+    ]
+    assert status["agents"] == ["support-bot", "finance-bot"]
     assert get(url, "/api/timeline")["events"] == [] and get(url, "/api/story")["first"] is None
     assert get(url, "/api/map")["kinds"][0]["label"] == "SchemaElement"  # the first snapshot
-    code, first = post(url, "/api/ask", {"question": SCRIPT["first"]})
+    code, first = post(url, "/api/ask", {"question": SCRIPT["first"], "caller": "support-bot"})
     assert code == 200 and first["outcome"]["status"] == "answered"
     assert first["outcome"]["path"] == "writer" and first["outcome"]["rows"]
     assert first["id"] == f"Answer:{first['outcome']['answer_id']}" and first["wall_s"] > 0
     assert len(fake.generate_calls) == 2
-    code, again = post(url, "/api/ask", {"question": SCRIPT["paraphrase"]})
+    code, again = post(url, "/api/ask", {"question": SCRIPT["paraphrase"], "caller": "finance-bot"})
     assert code == 200 and again["outcome"]["path"] == "registry"
     assert again["outcome"]["template_id"] == first["outcome"]["template_id"]
     assert len(fake.generate_calls) == 2  # no writer for the second
     asked = get(url, "/api/timeline")["events"]
     assert [e["id"] for e in asked] == [first["id"], again["id"]]
     assert [e["group"] for e in asked] == ["written", "memory"]
+    assert [e["asked_by"] for e in asked] == ["support-bot", "finance-bot"]  # who asked is kept
+    assert all(e["one_off_usd"] == 0.0 for e in asked)  # the scripted writers cache nothing
     story = get(url, "/api/story")
     assert (story["first"], story["again"], story["change"]) == (0, 1, None)
     template = get(url, f"/api/template?id={story['stored']}")

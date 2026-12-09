@@ -263,7 +263,7 @@ change to a prompt, a decision state or `data/demo/script.json`, record the demo
 - `src/shuttle/trust.py`, `compare.py`, `present.py`: the trust rule, result comparison, and
   outcomes as JSON.
 - `src/shuttle/mcp_server.py`: the MCP server.
-- `src/shuttle/demo/`: the synthetic data generator, `scenario.py` (the nine demo steps) and
+- `src/shuttle/demo/`: the synthetic data generator, `scenario.py` (the ten demo steps) and
   `recording.py` (replay, live, record); `cli_demo.py`: `demo run`, `demo record`, `doctor`.
 - `data/demo/`: the demo script and the recorded run.
 - `src/shuttle/explorer/`: the visual explorer (`server.py`, pure `views.py`, the one-file
@@ -276,3 +276,181 @@ change to a prompt, a decision state or `data/demo/script.json`, record the demo
   commands.
 - `src/shuttle/pipeline.py`: `ask`, `resolve`, `explain`, `correct`, `recompile`, `replay`.
 - `src/shuttle/evaluation.py`, `scripts/`: measurement (see [measurements.md](measurements.md)).
+
+## Diagrams: the ask path and the memory graph
+
+The ask path:
+
+```mermaid
+flowchart TD
+    Q[question from an agent] --> R{registry: does a stored<br/>template answer it?}
+    R -- "yes: decision model picks the template<br/>and fills parameters from the graph" --> RUN[check read-only, run]
+    R -- no --> G{can the schema<br/>answer it at all?}
+    G -- no --> REF[refusal: reason and what is missing]
+    G -- yes --> W[two independent writers<br/>each write a query]
+    W --> C{same rows?}
+    C -- yes --> T[store as template<br/>evidence: agreement] --> RUN
+    C -- no --> AMB[ambiguous: both readings returned]
+    AMB -- "agent calls resolve" --> T2[store as template<br/>evidence: caller choice] --> RUN
+    RUN --> A[answer: rows, reading, trust, query]
+```
+
+`ask_compound` first splits a question into sub-questions (one routing decision, one value
+decision), stores them as a plan graph, and sends each through the same path. Sub-answers are
+stored, explained and reused like any other answer.
+
+What the memory store holds. `why`, `impact`, "what to recompute" and the plan view are each
+one path query over it:
+
+```mermaid
+flowchart LR
+    Question -->|GOT| Answer
+    Answer -->|USED| Decision
+    Answer -->|FROM_QUERY| Query
+    Query -->|INSTANCE_OF| Template
+    Template -->|RESTS_ON| Decision
+    Template -->|USES| SchemaElement
+    Evidence -->|ABOUT| Template
+    Decision -->|SUPERSEDES| Decision
+    Answer -->|RECOMPILED_FROM| Answer
+    Plan -->|PLANS| Question
+    Plan -->|HAS_STEP| Step
+    Step -->|ANSWERED_BY| Answer
+    Step -->|DEPENDS_ON| Step
+    SchemaSnapshot -->|HAS| SchemaElement
+    SchemaElement -->|PROPERTY_OF| SchemaElement
+    SchemaElement -->|RENAMED_TO| SchemaElement
+```
+
+## Running live: keys, cost, cheaper writers
+
+```sh
+cp .env.example .env           # then fill in the keys
+uv run shuttle doctor          # each key should read "set"
+uv run shuttle demo run --mode live
+```
+
+| What | Provider | Model id | Variable (in `.env` at the repository root) |
+| --- | --- | --- | --- |
+| Decisions: which template, which parameter values, can the graph answer this, does the result answer the question, which store, how a compound question splits | OpenRouter Decisions API | `google/gemini-decision-1` | `OPENROUTER_API_KEY` |
+| Query writers, called only when no stored template answers | Anthropic API | `claude-opus-5-5` and, independently, `claude-haiku-5-5` | `ANTHROPIC_API_KEY` |
+
+A cheaper writer pair is one setting away: `SHUTTLE_WRITERS=cheap` uses `claude-haiku-5-5`
+twice, the second call with reworded instructions. Measured on the same 150 cold-start
+questions (one run each): $0.0011 against $0.0047 per question, 111 against 119 right, and 26
+against 14 answers scored wrong at medium trust, because one model agreeing with itself is
+weaker evidence than two models agreeing. The default pair stays the default.
+
+shuttle finds `.env` from any working directory. `SHUTTLE_ENV_FILE` points at a file
+elsewhere, and `~/.shuttle/.env` also works. Live mode prints the resolved configuration
+first. A missing key is one line that names the variable.
+
+Expected cost. A question the registry answers costs one to three decision calls; measured
+means were $0.00016 to $0.00061 per question (see [measurements.md](measurements.md)). A
+first-time question that the writers answer cost about $0.0055 in the demo, and $0.0080 on
+average over the 96 writer-answered questions of the measured cold start. A live demo run from
+a fresh clone made 28 model calls and cost $0.1012 in 28 s with the Anthropic prompt cache
+cold; most of that is prompt-cache writes, which a second run within minutes does not pay.
+
+Live output differs from the recording wherever a model answers differently. The step that
+expects an ambiguous question fails plainly if the writers happen to agree.
+
+With only `OPENROUTER_API_KEY`, everything that needs no writer works live: the registry path,
+refusals, store routing, compound questions over stored templates, and the two-store
+measurement script. `uv run shuttle demo record` runs the scenario live and rewrites
+`data/demo/`. Its calls go through an on-disk cache outside the repository
+(`~/.cache/shuttle-demo`, spend cap $0.50), so recording again is free for calls already made.
+
+## Searching templates, and embedders
+
+`uv run shuttle templates search "who is on call" [--graph NAME] [--limit N] [--json]` runs
+the hybrid shortlist (full-text, vector and schema-graph arms fused by reciprocal rank in one
+Cypher statement) at any registry size and prints each hit with its fused score and the arms
+that found it. It is read-only; the search indexes are derived data, so the first run on a
+registry says so and `--index` builds them (the one write). If the embedder differs from the
+one that made the stored vectors the vector arm is skipped and the output lists the arms that
+ran. `uv run shuttle embed [--rebuild] [--dry-run]` (re)embeds the memory store's templates and
+recorded wordings with the configured embedder; a change of embedder re-embeds rather than
+mixing vector spaces (every vector carries `model@dimensions`).
+
+Embedders (`SHUTTLE_EMBEDDER`, shown in `shuttle config show`; all 256-dimensional, one vector
+index):
+
+| `SHUTTLE_EMBEDDER` | Model | Install | On disk |
+| --- | --- | --- | --- |
+| `auto` (default) | potion-base-8M when the `embed` extra is installed, else `hash` | - | - |
+| `hash` | a hashed bag of words and trigrams: matches spelling, not meaning | nothing | 0 |
+| `model2vec` | `minishlab/potion-base-8M` (static embeddings, no torch) | `uv sync --extra embed` | +58 MB packages, 30 MB weights |
+| `embeddinggemma` | `google/embeddinggemma-2` text tower, Matryoshka-truncated to 256 (Apache-2.0, not gated) | `uv sync --extra gemma` | +870 MB packages (torch), 1.4 GB weights, +1.1 GB RAM |
+
+The base install is 79 MB. Weights download once from Hugging Face on first use; a chosen
+model that is not installed prints one line and falls back to `hash`.
+
+On the ask path the match is two-stage once the registry holds more than 20 templates
+(`SHUTTLE_TWO_STAGE_ABOVE`): the decision model first sees the shortlist's 15 templates, and a
+choice under the 0.9 floor, or any "none", is asked again with every template
+(`SHUTTLE_MATCH_FALLBACK=all`; `off` restores the one-stage shortlist above
+`SHUTTLE_SHORTLIST_ABOVE`, 150). Measured on 120 questions: 94 right against 95 for every
+template at 60 templates for 25% less, and 92 against 83 at 150 for 43% less, nothing
+silently wrong, with potion-base-8M or the hash embedder
+([docs/measurements.md](measurements.md#two-stage-template-match-2026-12-09)).
+The committed demo registry has 3 templates, so it never runs there.
+
+## More than one store: a walkthrough
+
+A company's facts live in more than one store. shuttle can answer over a SQLite store as well
+as the Relate graph, and Relate stays the single memory and map. The SQL store's schema, the
+templates written for it, every answer and every cross-store plan are nodes in the same
+memory graph, so one path query says what a schema change in either store reaches.
+
+Offline, no key:
+
+```sh
+uv run shuttle demo setup        # also builds data/finance.sqlite (4 tables, 4,919 rows, 0.37 MB)
+# map both stores into a memory store and register the gold templates of the SQL demo
+uv run shuttle demo seed-stores --store data/company.rl --sql data/finance.sqlite --ledger data/memory.rl
+# rename a column in a copy of the SQL file, then ask the memory graph what it reaches
+cp data/finance.sqlite data/finance-v2.sqlite
+uv run shuttle demo rename-column data/finance-v2.sqlite payments.amount amount_usd
+uv run shuttle drift --store data/company.rl --sql finance=data/finance-v2.sqlite --ledger data/memory.rl --dry-run
+uv run shuttle impact payments.amount --sql data/finance.sqlite --ledger data/memory.rl
+```
+
+The `drift` dry run reports the renamed column, infers the rename from sampled values
+(overlap 100%) and lists the 6 templates that would be demoted. `impact` is the same single
+path query as for a graph property: from the column's `SchemaElement`, through `USES`, to the
+stored SQL templates, the answers compiled from them and the plans whose steps used them.
+Without `--dry-run`, `drift` demotes those templates so they are no longer served.
+
+With `OPENROUTER_API_KEY` set (decision model only, no writer):
+
+```sh
+uv run shuttle ask --store data/company.rl --sql data/finance.sqlite --ledger data/memory.rl \
+    "What is the lifetime payment total for account CUS-00072?"
+uv run shuttle compound --store data/company.rl --sql data/finance.sqlite --ledger data/memory.rl \
+    "How much has each Enterprise customer paid us in total?"
+```
+
+With more than one store, one decision chooses the store. When it says the question needs
+several stores, `ask` first tries each store's registry, the most probable store first. If no
+stored template answers, `ask` hands the question to the cross-store plan runner, which runs
+each step on its store and joins the results on a shared key. When no stored template covers a
+step and writers are configured, one writer call proposes the steps and each store's writers
+write theirs; the later step's template takes the earlier column as a list parameter after the
+key passes a value-overlap check. Each try is recorded in the memory store. The second command above is a cross-store plan; its output from a live run (two
+decision calls, $0.0005, no writer):
+
+```
+compound question, 2 step(s) (routed); complete: yes; trust: high; model calls: 2 decide, 0 generate; cost $0.00046
+[1] (company) Which customers are in the Enterprise segment?
+    customer_id	customer
+    "CUS-00008"	"Nettle Holdings Summit"
+[2] (finance) Total amount paid by each customer in a given list of customers (customer_ids: 1 values of column customer_id of step 1)
+    customer_id	total_paid	payments
+    "CUS-00008"	604891.0	49
+join (inner): step 1.customer_id = step 2.customer_id; 1 rows
+    customer_id	customer	total_paid	payments
+    "CUS-00008"	"Nettle Holdings Summit"	604891.0	49
+```
+
+After these two live asks, `impact payments.amount` above also counts their answers and plan.

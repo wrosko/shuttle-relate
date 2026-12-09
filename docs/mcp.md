@@ -162,3 +162,27 @@ none answers, it plans the question across the stores and returns `status: "plan
 `store: "several"` and the same fields as `ask_compound`. `ask_compound` plans across every
 store and returns `joins` (the combined rows of a step fed by another step's result).
 `impact` takes the same `target`. Without `--sql` every tool behaves as described above.
+
+## Teach mode by hand
+
+A person can play the agent from the command line (needs `OPENROUTER_API_KEY` only):
+
+```sh
+Q="Which services still list a departed engineer in the rotation?"
+uv run shuttle ask "$Q" --store data/company.rl --ledger data/teach.rl --miss teach
+uv run shuttle run "MATCH (e:Employee)-[:ON_CALL_FOR]->(s:Service) WHERE e.active = false \
+  RETURN s.name AS service, e.name AS engineer" \
+  --question "$Q" --store data/company.rl --ledger data/teach.rl --caller agent-a
+uv run shuttle remember ANSWER_ID --store data/company.rl --ledger data/teach.rl
+uv run shuttle ask "$Q" --store data/company.rl --ledger data/teach.rl --miss teach
+```
+
+The first `ask` prints the brief; `run` prints the answer id that `remember` takes; the last
+`ask` is answered from memory.
+
+## Trying the server without keys
+
+Keep the demo's memory store (`uv run shuttle demo run --workdir data/demo-run`) and point
+the server at it: `uv run shuttle mcp --store data/company.rl --ledger
+data/demo-run/memory.rl`. The read-only tools work, and `ask` answers any question the demo
+already asked from memory with no model call.

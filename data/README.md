@@ -17,8 +17,8 @@ dataset, and any resemblance to real entities is coincidence.
 | `questions.required.json` | the columns each question shape must return, used by the required-columns scorer in `src/shuttle/evaluation.py` | |
 | `company.schema-notes.toml` | what labels, relationship types and properties mean; attached to the schema the models see when a store of that name is opened (the shipped recording was made without it) | |
 | `SCHEMA.md` | labels, properties and relationship types | |
-| `demo/script.json` | the questions of the nine-step demo (`shuttle demo run`) | under 1 kB |
-| `demo/decisions.jsonl`, `demo/generations.jsonl`, `demo/manifest.json` | the recorded demo run: 16 decision-model calls, 6 writer calls, and the result of every step | about 38 kB |
+| `demo/script.json` | the questions of the ten-step demo (`shuttle demo run`) | under 1 kB |
+| `demo/decisions.jsonl`, `demo/generations.jsonl`, `demo/manifest.json` | the recorded demo run: 28 model calls, 6 of them writer calls, and the result of every step | about 38 kB |
 
 `.rl` stores (`data/company.rl`) are built locally and git-ignored, as are results and any other
 generated files.
@@ -59,12 +59,14 @@ uv run shuttle demo record
 with the schema notes on (`"schema_notes"` in `demo/script.json`) and the rewrite after the
 schema change on (`"rewrite": true` under `drift`).
 
-- All 16 decision calls (`google/gemini-decision-1`, OpenRouter) and 6 writer calls
+- All decision calls (`google/gemini-decision-1`, OpenRouter) and the 6 writer calls
   (`claude-opus-5-5` and `claude-haiku-5-5`, Anthropic) are live calls made on 2026-12-09.
   Some were served from the recording's on-disk cache: they were made, byte for byte the same
-  prompts, by a first recording attempt minutes earlier that stopped at the ambiguous step
-  (the writers agreed on the question then scripted, so it was replaced). Their cost and
-  latency are those of the original calls.
+  prompts, by an earlier recording attempt the same day. Their cost and latency are those of
+  the original calls.
+- In the teach step the calling agent's query is scripted (`teach.query` in
+  `demo/script.json`); shuttle's own part (the miss brief, the read-only run, the result
+  check, the reuse) is the real pipeline.
 - `--cached-writers` makes no Anthropic call: a writer prompt the cache lacks leaves its step
   marked "not recorded" rather than filled in.
 

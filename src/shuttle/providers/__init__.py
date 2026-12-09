@@ -19,7 +19,24 @@ from shuttle.providers.embedding import LocalEmbedding, configure
 from shuttle.providers.fake import FakeProvider
 from shuttle.providers.replay import ReplayProvider
 
-__all__ = ["FakeProvider", "Provider", "ReplayProvider", "RoutedProvider", "build_provider"]
+__all__ = [
+    "FakeProvider",
+    "Provider",
+    "ReplayProvider",
+    "RoutedProvider",
+    "build_provider",
+    "cache_write_premium_usd",
+]
+
+
+def cache_write_premium_usd(model: str, cache_creation_input_tokens: int) -> float:
+    """The one-off part of a writer call's cost: what writing the prompt cache cost beyond
+    reading it warm. 0.0 for a model with no price card or a call that wrote nothing."""
+    if not cache_creation_input_tokens:
+        return 0.0
+    from shuttle.providers.anthropic_backend import cache_write_premium_usd as premium
+
+    return premium(model.removeprefix("writer:"), cache_creation_input_tokens)
 
 
 class LazyGenerate(LocalEmbedding):

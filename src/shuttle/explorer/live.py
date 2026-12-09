@@ -12,6 +12,7 @@ added up; once the total reaches the cap, further asks are refused.
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -28,6 +29,7 @@ from shuttle.contracts import (
 )
 from shuttle.errors import ShuttleError
 from shuttle.graph import drift
+from shuttle.graph import teach as memory
 from shuttle.graph.ledger import Ledger
 from shuttle.pipeline import AskSettings, Graph
 from shuttle.pipeline import resolve as pipeline_resolve
@@ -36,6 +38,9 @@ from shuttle.present import outcome_dict
 from shuttle.targets.router import ask_routed
 
 DEFAULT_CAP_USD = 1.0
+# The two callers the ask box can speak as, so a session shows one agent reusing what another
+# worked out. The name is recorded with the answer; it changes nothing about how it is made.
+AGENTS = ("support-bot", "finance-bot")
 MAX_QUESTION = 1000  # characters
 SHOWN_ROWS = 50
 
@@ -144,7 +149,9 @@ class Live:
         missing: Sequence[str] = (),
         cap_usd: float = DEFAULT_CAP_USD,
         suggested: Sequence[Mapping[str, str]] = (),
+        agents: Sequence[str] = AGENTS,
     ):
+        self.agents = tuple(agents)
         self.missing = tuple(missing)
         self.cap_usd = cap_usd
         self.spent_usd = 0.0
@@ -206,6 +213,7 @@ class Live:
             "asked": list(self.asked),
             "suggested": [],
             "stores": [],
+            "agents": list(self.agents),
         }
         if self.session is not None:
             stores = (self.session.graph, *self.session.others)
@@ -229,30 +237,43 @@ class Live:
 
     # ------------------------------------------------------------------ asking
 
-    def ask(self, question: str) -> dict[str, Any]:
+    def ask(self, question: str, caller: str = "") -> dict[str, Any]:
         question = " ".join(str(question or "").split())
         if not question:
             raise ShuttleError("type a question first")
         if len(question) > MAX_QUESTION:
             raise ShuttleError(f"a question may be at most {MAX_QUESTION} characters")
-        return self._guarded(question, lambda s: self._ask(s, question))
+        return self._guarded(question, lambda s: self._ask(s, question, caller))
 
-    def resolve(self, answer_id: str, choice: str) -> dict[str, Any]:
+    def resolve(self, answer_id: str, choice: str, caller: str = "") -> dict[str, Any]:
         def run(session: Session) -> Any:
-            return pipeline_resolve(
-                answer_id, choice, session.graph, session.ledger, session.settings, by="caller"
-            )
+            outcome = pipeline_resolve(
+                answer_id, choice, session.graph, session.ledger, session.settings,
+                by=caller or "caller",
+            )  # fmt: skip
+            self._asked_by(session, outcome, caller)
+            return outcome
 
         return self._guarded(f"reading {choice}", run)
 
-    def _ask(self, session: Session, question: str) -> Any:
-        return ask_routed(
+    def _ask(self, session: Session, question: str, caller: str = "") -> Any:
+        outcome = ask_routed(
             question,
             (session.graph, *session.others),
             session.ledger,
             session.provider,
             session.settings,
         )
+        self._asked_by(session, outcome, caller)
+        return outcome
+
+    @staticmethod
+    def _asked_by(session: Session, outcome: Any, caller: str) -> None:
+        """Record which caller this answer went to (attribution only; never fails an ask)."""
+        answer_id = getattr(outcome, "answer_id", "")
+        if caller and answer_id:
+            with contextlib.suppress(ShuttleError):
+                memory.link_asker(session.ledger.conn, answer_id, caller)
 
     def _guarded(self, question: str, run: Callable[[Session], Any]) -> dict[str, Any]:
         if self.session is None:
@@ -330,8 +351,11 @@ def suggestions(schema: SchemaSummary, limit: int = 6) -> list[dict[str, str]]:
         node, prop = grouped[0]
         first, second = prop.values[0], prop.values[1]
         ask = f"How many {node.label} records have {prop.name} “{{}}”?"
-        out.append({"question": ask.format(first), "hint": "a first ask"})
-        out.append({"question": ask.format(second), "hint": "the same kind of question"})
+        out.append({"question": ask.format(first), "hint": "a first ask", "as": AGENTS[0]})
+        out.append(
+            {"question": ask.format(second), "hint": "another agent, the same kind of question",
+             "as": AGENTS[1]}
+        )  # fmt: skip
     for node, prop in grouped[1:3]:
         out.append(
             {"question": f"How many {node.label} records are there for each {prop.name}?",

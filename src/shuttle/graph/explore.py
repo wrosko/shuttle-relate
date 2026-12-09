@@ -72,13 +72,15 @@ RETURN a.id AS id, q.text AS question, a.status AS status, a.path AS path, a.tru
        a.reused AS reused, a.row_count AS row_count, a.refusal_reason AS refusal_reason,
        a.cost_usd AS cost_usd, a.asked_at AS asked_at, a.at AS at,
        x.template_id AS template, old.id AS recompiled_from, old.status AS recompiled_status,
-       p.id AS plan, s.ord AS step
+       p.id AS plan, s.ord AS step, a.detail AS detail,
+       COLLECT { MATCH (a)-[:ASKED_BY]->(g:Agent) RETURN g.name ORDER BY g.name } AS asked_by
 ORDER BY a.at, a.id
 """
 _JUDGMENTS = """
 MATCH (d:Decision)
 RETURN d.id AS id, d.at AS at, d.kind AS kind, d.method AS method, d.model AS model,
-       d.cost_usd AS cost_usd, d.latency_s AS latency_s
+       d.cost_usd AS cost_usd, d.latency_s AS latency_s,
+       coalesce(d.cache_creation_input_tokens, 0) AS cache_write_tokens
 ORDER BY d.seq
 """
 _PLANS = """
@@ -97,7 +99,8 @@ _WHY_CONTEXT = """
 MATCH (a:Answer {id: $answer_id})<-[:GOT]-(q:Question)
 OPTIONAL MATCH (a)-[:FROM_QUERY]->(x:Query)
 OPTIONAL MATCH (x)-[:INSTANCE_OF]->(t:Template)
-RETURN q.id AS question, x.id AS query, t.id AS template,
+RETURN q.id AS question, x.id AS query, t.id AS template, a.detail AS detail,
+  COLLECT { MATCH (a)-[:ASKED_BY]->(g:Agent) RETURN g.name ORDER BY g.name } AS asked_by,
   COLLECT { MATCH (a)-[:USED]->(d:Decision) RETURN d.id } AS decisions,
   COLLECT { MATCH (ev:Evidence)-[:ABOUT]->(t) RETURN ev.id } AS evidence,
   COLLECT { MATCH (t)-[:USES]->(e:SchemaElement) RETURN e.key } AS elements,
@@ -180,6 +183,18 @@ RETURN ev.id AS id, ev.kind AS kind, ev.by AS by, ev.note AS note, ev.at AS at,
        t.id AS template, t.canonical AS question,
        COUNT { (t)<-[:INSTANCE_OF]-(:Query)<-[:FROM_QUERY]-(:Answer) } AS answers
 ORDER BY ev.at, ev.id
+"""
+# Every standing definition (a field's stored meaning, a business term, a reading a named
+# caller chose) with who set it and the schema elements it is about.
+_DEFINITIONS = """
+MATCH (d:Definition {current: true})
+RETURN d.id AS id, d.kind AS kind, d.name AS name, d.value AS value, d.text AS text,
+       d.source AS source, d.confidence AS confidence, d.model AS model, d.at AS at,
+       coalesce(d.stale, false) AS stale,
+       COLLECT { MATCH (d)-[:SET_BY]->(c:Caller) RETURN c.id ORDER BY c.id } AS set_by,
+       COLLECT { MATCH (d)-[:MEANING_OF|READS]->(e:SchemaElement) RETURN e.key ORDER BY e.key }
+         AS elements
+ORDER BY d.kind, d.name, d.value
 """
 _GRAPHS = """
 MATCH (n) WHERE (n:Question OR n:SchemaElement) AND n.graph IS NOT NULL
@@ -274,6 +289,11 @@ def drift_record(conn: Connection) -> dict[str, list[dict[str, Any]]]:
         "demoted": [row for row in negative if row["by"] == DRIFT_BY],
         "other_negative": [row for row in negative if row["by"] != DRIFT_BY],
     }
+
+
+def definitions(conn: Connection) -> list[dict[str, Any]]:
+    """Every standing definition with who set it and the schema elements it is about."""
+    return _run(conn, _DEFINITIONS)
 
 
 def graph_names(conn: Connection) -> list[str]:

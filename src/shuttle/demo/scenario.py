@@ -1,4 +1,4 @@
-"""The demo scenario: nine steps on the synthetic company graph, the same in every mode.
+"""The demo scenario: ten steps on the synthetic company graph, the same in every mode.
 
 `run_scenario` executes the steps against a fresh memory store with whatever provider it is
 given: real backends (live), real backends behind a recorder (record) or a recording with no
@@ -24,6 +24,7 @@ from typing import Any
 from shuttle.contracts import Ambiguous, Answer, Refusal
 from shuttle.errors import ConfigError, NotRecordedError, QuotaError, ShuttleError
 from shuttle.graph import Ledger, connect, demo_change, drift, provenance
+from shuttle.graph import teach as memory
 from shuttle.pipeline import (
     AskSettings,
     Graph,
@@ -37,6 +38,8 @@ from shuttle.pipeline import (
 )
 from shuttle.plan import CompoundSettings, ask_compound, replay_plans
 from shuttle.providers.layered import Metered
+from shuttle.teach import Miss
+from shuttle.teach import flow as teaching
 
 OK, NOT_RECORDED, DIVERGED, FAILED = "ok", "not_recorded", "diverged", "failed"
 ROWS_SHOWN = 5
@@ -69,6 +72,17 @@ class Script:
     # committed script uses the company's notes (data/company.schema-notes.toml); they change
     # the writer prompts, so changing this means recording again (`shuttle demo record`).
     schema_notes: Path | None = None
+    # Two calling agents, so the run shows one reusing what the other worked out. The names
+    # are recorded with each answer (`(:Answer)-[:ASKED_BY]->(:Agent)`); they change no call.
+    agent_first: str = "support-bot"
+    agent_second: str = "finance-bot"
+    # The teach beat: a question the second agent answers with its own query (in a real
+    # session the calling agent writes it; here it is scripted), and the first agent's later
+    # wording of the same question. Empty: the step says so and does nothing.
+    teach_question: str = ""
+    teach_query: str = ""
+    teach_params: tuple[tuple[str, Any], ...] = ()
+    teach_again: str = ""
 
 
 def load_script(path: Path) -> Script:
@@ -97,6 +111,12 @@ def load_script(path: Path) -> Script:
             correct_note=raw["correct"].get("note", ""),
             sha256=hashlib.sha256(text.encode()).hexdigest(),
             schema_notes=(path.parent / raw["schema_notes"]) if raw.get("schema_notes") else None,
+            agent_first=str((raw.get("agents") or {}).get("first", "support-bot")),
+            agent_second=str((raw.get("agents") or {}).get("second", "finance-bot")),
+            teach_question=(raw.get("teach") or {}).get("question", ""),
+            teach_query=(raw.get("teach") or {}).get("query", ""),
+            teach_params=tuple(sorted(((raw.get("teach") or {}).get("params") or {}).items())),
+            teach_again=(raw.get("teach") or {}).get("again", ""),
         )
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ConfigError(f"demo script {path} is not valid: {exc!r}") from None
@@ -180,9 +200,14 @@ def _rows(columns: Any, rows: Any, indent: str = "    ") -> list[str]:
     return out
 
 
+def _asked_by(run: Run, answer_id: str, agent: str) -> None:
+    """Record which agent got this answer. Attribution only."""
+    memory.link_asker(run.ledger.conn, answer_id, agent)
+
+
 def _answer_lines(answer: Answer) -> list[str]:
-    how = "a stored template (registry)" if answer.reused else "two query writers (new query)"
-    reading = "reading" if not answer.reused else "template's reading (as first written)"
+    how = "a stored query (memory)" if answer.reused else "two query writers (new query)"
+    reading = "reading" if not answer.reused else "stored query's reading (as first written)"
     lines = [
         f"  answered by {how}; trust: {answer.trust} ({'; '.join(answer.trust_reasons)})",
         f"  {reading}: {answer.reading}",
@@ -238,38 +263,45 @@ def _setup(run: Run, step: Step) -> None:
 
 def _first(run: Run, step: Step) -> None:
     question = run.script.first
-    step.lines.append(f'  ask: "{question}"')
+    step.lines.append(f'  {run.script.agent_first} asks: "{question}"')
     outcome = run.measured(
         "first", lambda: ask(question, run.graph, run.ledger, run.meter, run.settings)
     )
     answer = _answered(outcome, "writer", "the first-time question")
+    _asked_by(run, answer.answer_id, run.script.agent_first)
     run.kept["first"] = answer
     step.lines += _answer_lines(answer)
     step.lines.append(f"  cost: {_usage_text(run.usage['first'])}")
-    stored = "stored as a template" if answer.template_id else "NOT stored as a template"
+    stored = "kept in memory" if answer.template_id else "NOT kept in memory"
     step.lines.append(f"  the query is now {stored}, its literals turned into parameters")
     step.expect = {**_answer_expect(answer), "template": bool(answer.template_id)}
 
 
 def _paraphrase(run: Run, step: Step) -> None:
     question = run.script.paraphrase
-    step.lines.append(f'  ask: "{question}"')
+    step.lines.append(f'  {run.script.agent_second} asks: "{question}"')
     outcome = run.measured(
         "paraphrase", lambda: ask(question, run.graph, run.ledger, run.meter, run.settings)
     )
     answer = _answered(outcome, "registry", "the paraphrase")
+    _asked_by(run, answer.answer_id, run.script.agent_second)
     run.kept["paraphrase"] = answer
     step.lines += _answer_lines(answer)
     step.lines.append("  side by side:")
-    for label, name in (("first ask (writers)", "first"), ("paraphrase (registry)", "paraphrase")):
+    pairs = (
+        (f"first ask ({run.script.agent_first})", "first"),
+        (f"from memory ({run.script.agent_second})", "paraphrase"),
+    )
+    for label, name in pairs:
         if name in run.usage:
-            step.lines.append(f"    {label:24s}{_usage_text(run.usage[name])}")
+            step.lines.append(f"    {label:28s}{_usage_text(run.usage[name])}")
     step.expect = _answer_expect(answer)
 
 
 def _ambiguous(run: Run, step: Step) -> None:
     question = run.script.ambiguous
-    step.lines.append(f'  ask: "{question}"')
+    who = run.script.agent_first
+    step.lines.append(f'  {who} asks: "{question}"')
     outcome = run.measured(
         "ambiguous", lambda: ask(question, run.graph, run.ledger, run.meter, run.settings)
     )
@@ -286,27 +318,110 @@ def _ambiguous(run: Run, step: Step) -> None:
                            "row_count": c.row_count})  # fmt: skip
     step.lines.append(f"  cost: {_usage_text(run.usage['ambiguous'])}")
     choice = run.script.choose
-    step.lines.append(f"  resolve: the calling agent picks reading {choice}")
-    resolved = resolve(outcome.answer_id, choice, run.graph, run.ledger, by="caller")
+    _asked_by(run, outcome.answer_id, who)
+    step.lines.append(f"  resolve: {who} picks reading {choice}")
+    resolved = resolve(outcome.answer_id, choice, run.graph, run.ledger, by=who)
     if not isinstance(resolved, Answer):
         raise Unexpected(f"resolve was expected to answer; it was {_outcome_word(resolved)}")
     step.lines.append(f"  answered; trust: {resolved.trust} ({'; '.join(resolved.trust_reasons)})")
     step.lines += _rows(resolved.rows.columns, resolved.rows.rows)
-    step.lines.append("  ask the same question again:")
+    _asked_by(run, resolved.answer_id, who)
+    step.lines.append(f"  {run.script.agent_second} asks the same question:")
     again = run.measured(
         "ambiguous again", lambda: ask(question, run.graph, run.ledger, run.meter, run.settings)
     )
     again = _answered(again, "registry", "the question asked again after resolve")
+    _asked_by(run, again.answer_id, run.script.agent_second)
     step.lines.append(
-        f"  answered by the stored template; trust: {again.trust}; "
+        f"  answered by the stored query; trust: {again.trust}; "
         f"{len(again.rows.rows)} rows; {_usage_text(run.usage['ambiguous again'])}"
     )
-    step.lines.append("  the choice is remembered: no writer is called for it again")
+    step.lines += _rows(again.rows.columns, again.rows.rows)
+    step.lines.append(
+        f"  the choice is remembered with who made it ({who}): every agent gets this reading"
+    )
     step.expect = {
         "candidates": candidates,
         "resolved": _answer_expect(resolved),
         "again": _answer_expect(again),
     }
+
+
+def _teach(run: Run, step: Step) -> None:
+    """Teach mode, as the MCP server runs it by default: on a miss no writer model is called;
+    the calling agent writes the query, shuttle runs it read-only, checks the result once and
+    keeps it. The agent's query is scripted here (`teach.query` in the script)."""
+    script = run.script
+    if not (script.teach_question and script.teach_query):
+        step.lines.append("  this script has no teach beat")
+        return
+    teacher, learner = script.agent_second, script.agent_first
+    question = script.teach_question
+    step.lines.append(f'  {teacher} asks (teach mode, no writer model): "{question}"')
+    miss = run.measured(
+        "teach",
+        lambda: teaching.ask(question, run.graph, run.ledger, run.meter, run.settings),
+    )
+    if not isinstance(miss, Miss):
+        raise Unexpected(f"the question was expected to be handed back; it was "
+                         f"{_outcome_word(miss)}")  # fmt: skip
+    _asked_by(run, miss.answer_id, teacher)
+    brief = miss.brief
+    step.lines.append(
+        "  not in memory yet: handed back with a brief ("
+        + (f"{len(brief.labels)} labels in full: {', '.join(brief.labels)}"
+           if brief.labels else "the whole schema")
+        + f"; {len(brief.join_paths)} join routes; {len(brief.examples)} nearby stored queries)"
+    )  # fmt: skip
+    for route in brief.join_paths[:2]:
+        step.lines.append(f"    join route: {route.pattern}")
+    step.lines.append(f"  run: {teacher} writes a query (scripted here)")
+    step.lines.append(f"      {script.teach_query}")
+    ran = teaching.run(
+        script.teach_query, dict(script.teach_params), question, run.graph, run.ledger,
+        run.settings, caller=teacher,
+    )  # fmt: skip
+    if not isinstance(ran, Answer):
+        raise Unexpected(f"the scripted query did not run: {ran.detail}")
+    step.lines += _rows(ran.rows.columns, ran.rows.rows)
+    kept = run.measured(
+        "teach check",
+        lambda: teaching.remember(
+            ran.answer_id, run.graph, run.ledger, run.meter, run.settings, caller=teacher
+        ),
+    )
+    step.lines.append(f"  remember: {kept.detail}; trust: {kept.trust}")
+    if not kept.served:
+        raise Unexpected(f"the taught query was expected to pass its result check: {kept.detail}")
+    again_question = script.teach_again or question
+    step.lines.append(f'  {learner} asks, in its own words: "{again_question}"')
+    again = run.measured(
+        "teach again",
+        lambda: teaching.ask(again_question, run.graph, run.ledger, run.meter, run.settings),
+    )
+    if not isinstance(again, Answer) or not again.reused:
+        was = "not in memory" if isinstance(again, Miss) else _outcome_word(again)
+        raise Unexpected(f"the reworded question was expected to come from memory; it was {was}")
+    _asked_by(run, again.answer_id, learner)
+    step.lines.append(
+        f"  answered from memory with the query {teacher} taught; trust: {again.trust} "
+        f"({'; '.join(again.trust_reasons)})"
+    )
+    step.lines += _rows(again.rows.columns, again.rows.rows)
+    for label, names in ((f"taught ({teacher})", ("teach", "teach check")),
+                         (f"from memory ({learner})", ("teach again",))):  # fmt: skip
+        used = {key: sum(run.usage[n][key] for n in names)
+                for key in ("decide", "generate", "cost_usd", "model_s")}  # fmt: skip
+        step.lines.append(f"    {label:28s}{_usage_text(used)}")
+    step.expect = {
+        "handed_back": True,
+        "ran": {"columns": list(ran.rows.columns),
+                "rows": [list(row) for row in ran.rows.rows[:ROWS_KEPT]]},
+        "remembered": {"served": kept.served, "trust": kept.trust},
+        "writer_calls": sum(run.usage[n]["generate"]
+                            for n in ("teach", "teach check", "teach again")),
+        "again": _answer_expect(again),
+    }  # fmt: skip
 
 
 def _unanswerable(run: Run, step: Step) -> None:
@@ -626,15 +741,16 @@ def _totals(run: Run, step: Step) -> None:
 
 STEPS: tuple[tuple[str, str, Callable[[Run, Step], None]], ...] = (
     ("setup", "0. A new memory store", _setup),
-    ("first", "1. A first-time question: two writers, approved by agreement", _first),
-    ("paraphrase", "2. A paraphrase: served from the registry", _paraphrase),
-    ("ambiguous", "3. An ambiguous question: both readings, the caller chooses", _ambiguous),
-    ("unanswerable", "4. A question the graph cannot answer: refused", _unanswerable),
-    ("compound", "5. A compound question: a plan whose steps reuse what is stored", _compound),
-    ("why", "6. Why: what one answer rests on", _why),
-    ("drift", "7. The schema changes: drift is detected, stale queries are not served", _drift),
-    ("correct", "8. A correction: one decision fixed, dependent answers recomputed", _correct),
-    ("totals", "9. Totals: first asks against repeats", _totals),
+    ("first", "1. One agent asks something new: two writers agree, the query is kept", _first),
+    ("paraphrase", "2. Another agent asks something similar: answered from memory", _paraphrase),
+    ("ambiguous", "3. A question with two meanings: both readings, the agent chooses", _ambiguous),
+    ("teach", "4. Teach mode: an agent writes the query, memory keeps it", _teach),
+    ("unanswerable", "5. A question the graph cannot answer: refused", _unanswerable),
+    ("compound", "6. A compound question: a plan whose steps reuse what is stored", _compound),
+    ("why", "7. Why: the path from one answer to what it rests on", _why),
+    ("drift", "8. A field is renamed: what breaks is known, stale queries are not served", _drift),
+    ("correct", "9. A correction: one decision fixed, dependent answers recomputed", _correct),
+    ("totals", "10. Totals: first asks against repeats", _totals),
 )
 
 

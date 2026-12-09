@@ -22,31 +22,70 @@ What is in the repository and what is not:
 Paths below assume `uv run shuttle demo setup` has built `data/company.rl` and
 `data/finance.sqlite`.
 
+## Every measurement in one table
+
+One row per measurement; the sections below give the detail. Each row is one run.
+
+| What | Result | n | Reproduce | Caveat |
+| --- | --- | --- | --- | --- |
+| Demo: first asks against repeats | 13 calls, $0.01315, 13.2 s of model time against 3 calls, $0.00023, 1.0 s | 3 question pairs, 1 run | `uv run shuttle demo run` | questions chosen for the demo |
+| Live demo from a fresh clone | every step ok, 28 model calls, $0.1012, 28 s | 1 run | `uv run shuttle demo run --mode live` | prompt cache cold: most of the cost is cache writes |
+| Template shortlist with a real embedder | recall@15 of the one-statement hybrid 94 to 98% (potion-base-8M or EmbeddingGemma 2) against 88 to 90% (hashed) at 150 to 448 templates; end to end the two-stage match (shortlist 15, then every template on an uncertain choice or "none") got 94 right against 95 for every template at 60 templates ($0.00078 against $0.00104) and 92 against 83 at 150 ($0.00116 against $0.00203), none silently wrong | 174 queries offline; 120 questions end to end, a second run identical | `scripts/retrieval_eval.py`, `scripts/eval.py --fallback all --fallback-on-none yes [--pad-to 150]` | padded with schema-derived distractors; synthetic data; the "none" rule was chosen on the 60-template rows |
+| Cold start with writers, empty registry, company test split | 221 of 282 right (78.4%) on the required-columns scorer, 233 (82.6%) if a caller picks the first reading of an ambiguous question; exact 26.6%, overlap 86.5%; 20 of 20 unanswerable refused; $0.0040 per question, median 1.3 s | 282 | `scripts/stream.py` | the rule that two results agree when they differ only in columns shown was set after seeing 51 of these questions |
+| Learning curve of that run | registry hits 0% in questions 1-25, 56% in 76-100, 80% in 176-200; cost per question $0.0077 falling to $0.0022 | 282 | same | new shapes keep arriving, so the share drops again at the end |
+| Same questions asked again | 226 of 282 right (80.1%); 244 from the registry, 6 to the writers; $0.00031 per question, median 0.02 s | 282 | same | 39 answers scored wrong at medium trust are served again |
+| Held-out paraphrases, other values | 37 of 50 (74%) reused a stored template, 32 of those 37 right (86.5%); 12 went to the writers again | 50 | same | generated paraphrases, 3 to 4 per shape |
+| Answers scored wrong at medium trust, hand-checked | of 39: 1 wrong, 4 another defensible reading, 28 right but presented differently, 6 scorer or gold artefacts; of 30 scored right: 29 right | 69 | answers from the run above | one rater, itself a model (no person checked) |
+| Cheaper writers (`SHUTTLE_WRITERS=cheap`: haiku + haiku, alternate prompt) | 111 of 150 right against 119 for the default pair; $0.0011 against $0.0047 per question; 26 against 14 scored wrong at medium trust | 150 | `scripts/stream.py --sample 150 --primary claude-haiku-5-5 --second claude-haiku-5-5 --second-prompt alternate` | agreement of one model with itself is weaker evidence; one run |
+| Schema notes on against off | no measurable effect on a graph with clear names: 80 against 83 right (86 against 85 with the first reading picked); 11 against 7 ambiguous | 100 | `scripts/stream.py --sample 100`, with `SHUTTLE_SCHEMA_NOTES=off` | clear names; one run each |
+| Badly named schema (cryptic twin): drafted field meanings | 77 of 100 right with drafted meanings against 63 without and 60 for a tool-loop agent writing its own Cypher; asked again 80 against 68; held-out paraphrases 36 of 43 against 26 of 43; drafting cost $0.37 once | 100 (43 paraphrases) | `shuttle demo cryptic`, `shuttle describe`, `scripts/stream.py --sample 100` | synthetic twin; one run each; baseline agent built for this test |
+| Drafted meanings against the hidden mapping | 200 of 225 right, 19 partly, 6 wrong; 137 of 141 high-confidence ones right, 0 wrong | 225 | `shuttle describe` on the twin | graded by a model with a written rubric, no person |
+| Agent in the loop, first asks, empty memory: plain agent / shuttle `writers` / shuttle `teach` | 62 / 61 / 63 of 70 right; $0.0017 / $0.0102 / $0.0018 per question; median 7.8 / 10.2 / 7.9 s | 70 | head-to-head harness (not in this repository); `SHUTTLE_MISS=teach uv run shuttle mcp` | haiku agent; one run each; plain and writers rows are the harness's recorded runs |
+| Agent in the loop, later asks of the same kinds: plain / `writers` / `teach` | 58 / 59 / 61 of 68 right; $0.0017 / $0.0075 / $0.0015; 7.8 / 8.2 / 6.6 s; from memory 41% (`writers`), 35% (`teach`) | 68 | same | answers from memory cost $0.0011 and 5 s; the rest cost a first ask; 2 memory-served answers scored wrong in teach, 3 in writers |
+| Agent in the loop, the same 70 questions again, `teach` | 62 of 70 right; $0.0011 per question, median 4.7 s; 40 (57%) from memory at $0.0006 and 3.9 s each | 70 | same | 4 of the 40 memory-served answers scored wrong: taught queries that were wrong the first time, served again |
+| A second, differently prompted agent on the memory the first one taught | 25 of 70 answered from memory, 24 right, $0.0009 each; 60 of 70 right overall | 70 | same | its rewording of questions cost accuracy on the ones it wrote itself (36 of 45) |
+| Registry only, company graph, test split | 203 of 292 correct (69.5%), 0 silently wrong, 20 of 20 unanswerable refused, $0.00061 per question | 292 | `scripts/eval.py` | templates are the gold queries of other paraphrases |
+| The same, on questions of registered shapes | 92.7% correct | 219 | same | same |
+| Answerability decision | 31 of 32 unanswerable questions refused before a writer is called; about 8 of 451 answerable ones refused wrongly | 483 | same | threshold chosen on the dev split |
+| Compound questions, proposer and writers on | 89 of 92 gold lookups returned, 39 of 40 complete, $0.0056 per question; a repeated compound question made about two decision calls (2.15 on average, $0.0020) | 40 | `scripts/compound_eval.py --proposer --writer` | registry seeded with gold queries; templates the writers add change the routing state, so a repeat pays again; question files not included |
+| Compound questions, writers off | 40 of 40 routed to the gold templates; 85 of 92 gold lookups returned; repeats made no call only because the registry never changed | 40 | `scripts/compound_eval.py` | registry seeded with gold queries; question files not included |
+| Schema drift | 1 rename inferred (overlap 100%), 8 of 73 templates demoted, a high-trust question refused afterwards | 1 store, 1 hand-made change | `uv run shuttle drift` | one change |
+| Two stores, SQL-only questions, gold templates seeded | 44 of 45 right, 0 wrong | 45 | `scripts/sql_eval.py` | the fallback for "several" is exercised by 7 questions |
+| Two stores, SQL written by the writers, nothing seeded | 37 of 45 right, 3 wrong, 5 unanswered; asked again 38 right, all from the registry | 45 | `scripts/sql_eval.py --writer` | |
+| Two stores, cross-store questions, gold templates seeded | 20 of 20 right plans and joined rows | 20 | `scripts/sql_eval.py` | 5 question shapes |
+| Two stores, cross-store questions, **nothing seeded** (writers on) | **13 of 20 exactly right** asked cold and 13 of 20 asked again (before: 0 of 20); all 20 planned, written, joined and registered; cold mean $0.0077 per question (58 decision calls, 20 questions), asked again mean $0.0010 | 20 | `scripts/sql_eval.py --writer` | the 7 not right are the NPS shapes: the writers average without `round(..., 2)`, the gold rounds (checked in two writer queries from the cache, not row by row); one run |
+| Public graph (northwind), whole loop | 12 of 30 exactly right, 25 by the writers; asked again, same accuracy at $0.00004 per question | 30 | `scripts/stream.py` | exact scorer only; graph not included |
+| Public graphs (movies, northwind, nba), registry only | 0 to 10% correct | 30 each | `scripts/eval.py` | reuse is rare without recurring questions; graphs not included |
+
+Not measured: the prose synthesis of a compound answer, and questions from real users.
+
 ## The demo recording and a live run
 
 `uv run shuttle demo run` replays one recorded run (`data/demo/`, recorded 2026-12-09 with
 `uv run shuttle demo record`: live writers, schema notes on, and the writers' rewrite after
-the schema change on): 16 decision calls and 6 writer calls, $0.0605 in all at the original
-prices, prompt-cache writes included. The three first asks took 13 model calls, $0.0135 and
-13.6 s of model time; asked again, the same three took 3 model calls, $0.00023 and 0.9 s.
-After the rename in step 7 the writers wrote a new query on the renamed property (2 decision
-and 2 writer calls, $0.046, most of it one prompt-cache write for the changed schema). n = 1
-run of three question pairs chosen for the demo: an illustration, not a benchmark.
+the schema change on): 28 model calls, 6 of them writer calls, $0.0607 in all at the original
+prices, prompt-cache writes included. The three first asks took 13 model calls, $0.01315 and
+13.2 s of model time; asked again, the same three took 3 model calls, $0.00023 and 1.0 s.
+In the teach step the agent's query is scripted: teaching it took 3 decision calls
+($0.00037, 1.4 s) and no writer call, and the reworded question after it was answered from
+memory with 2 decision calls ($0.00023, 0.7 s). After the rename in step 8 the writers wrote
+a new query on the renamed property (2 decision and 2 writer calls, $0.046, most of it one
+prompt-cache write for the changed schema). n = 1 run of question pairs chosen for the demo:
+an illustration, not a benchmark.
 
-What changed in the script for this recording, and why: with the schema notes on, the two
-writers agreed on the earlier ambiguous question ("Who has no live subscription at the
-moment?"), which had been ambiguous in the cold-start run below, so step 3 failed. The step
-now asks "Size up the portfolio of customer success manager Isana Wexlmere.", which was
-ambiguous in the cold-start run and again when recorded. Its two readings are close (both
-summarise the portfolio; one also lists the customers). Whether a given question comes back
-ambiguous is not stable from one call to the next, so the live demo's step 3 can fail.
+The ambiguous question is "How many email tickets are still waiting on us?". Its two
+readings differ in meaning and in result: tickets that are open or pending (5) against open
+only (1). It came back ambiguous in 3 of 3 live probes before recording; five other
+candidate questions were dropped because the writers agreed or refused. Whether a question
+comes back ambiguous is not stable from one call to the next, so the live demo's step 3 can
+fail.
 
 Live mode from a fresh clone (`git clone`, `uv sync`, `uv run shuttle demo setup`, keys in
-`.env`, `uv run shuttle demo run --mode live`), 2026-12-09, n = 1: every step ok, 23 model
-calls, $0.0211 by the run's own count, 24 s wall clock. The Anthropic prompt cache was
-probably still warm from the recording made minutes earlier. A cold first run also pays one
-prompt-cache write per writer model: the first recording attempt, cold, cost $0.0599 for the
-same calls.
+`.env`, `uv run shuttle demo run --mode live`), 2026-12-09, n = 1: every step ok, 28 model
+calls, $0.1012 by the run's own count, 28 s wall clock. Most of that cost is prompt-cache
+writes: one per writer model for the schema, and again after the rename in step 8 changes
+the schema. With the cache warm from a run minutes earlier, an earlier nine-step version of
+the demo cost $0.0211 for 23 calls.
 
 ```sh
 uv run shuttle demo record            # live, both keys; calls cached in ~/.cache/shuttle-demo
@@ -645,6 +684,58 @@ uv run shuttle remember ANSWER_ID --store company.rl --ledger memory.rl --json
 ```
 
 Spend for these runs: Anthropic $0.49 (the haiku agent; no writer model was called), OpenRouter $0.14 (decisions).
+
+## An agent with Relate's stock MCP server
+
+The same head-to-head harness as in [Teach mode](#teach-mode) (not in this repository), with
+one more arm: the same `claude-haiku-5-5` agent, prompt, scorer and questions, but its two
+tools are the ones Relate's own MCP server lists in read-only mode (`read_cypher` and
+`get_schema`, relate-mcp 1.6.0), with the server's names, descriptions and results passed
+through unchanged. One run per set; n is the number of questions.
+
+| Set | Agent + Relate's stock MCP server | Agent + the harness's own run-query tool and full schema | shuttle, teach mode |
+| --- | --- | --- | --- |
+| First asks (n = 70) | 54 right (77.1%), $0.0025 per question | 62 (88.6%), $0.0017 | 63 (90.0%), $0.00175 |
+| Later asks of the same kinds (n = 68) | 54 (79.4%), $0.0028 | 58 (85.3%), $0.0017 | 61 (89.7%), $0.00154 |
+| Compound questions (n = 40) | 33 (82.5%), $0.0033 | 38 (95.0%), $0.0019 | not run in teach mode |
+
+Paired on the same questions, stock arm wrong and plain arm right against the reverse: 11
+against 3 on first asks (exact McNemar p = 0.057), 6 against 2 on later asks, 7 against 2 on
+compound; pooled 24 against 7 (p = 0.003). Per-set differences of a few points are noise.
+
+Where the gap comes from: the stock `get_schema` infers the schema from a sample, which
+keeps it fast on a large graph. With no argument, and with `sample_size` 200 or 1000, its
+Ticket entry does not list `LINKED_TO_INCIDENT`, a relationship type that 74 of 515 tickets
+have; only `sample_size: -1` (the whole graph) adds it. The agent passed 200 in 172 of 179
+calls. On the 39 questions whose gold query needs that relationship the stock arm got 18
+right and the plain arm 34; on the other 139 questions they were level (123 against 124).
+An agent told to always ask for the full sample would likely close most of the gap. The
+stock server also returns the query plan and timings with every result and applies no row
+cap, so the agent read 40 to 110% more input tokens per question; that cost money, not
+accuracy.
+
+What this is not: a general comparison with Relate's server. It is one graph, one agent
+model, one run, and one rare relationship type decides it. The harness's own schema tool,
+and shuttle's stored schema, are built from `db.schema.nodeTypeProperties`,
+`db.schema.relTypeProperties` and `db.schema.visualization`, which are complete; shuttle
+reads them once and keeps the result in the memory graph.
+
+## One question in five wordings
+
+16 kinds of question, each asked in 5 wordings (80 asks), same harness, `claude-haiku-5-5`
+agent. Counted: right answers, and kinds for which all five wordings got the same result
+set.
+
+| Arm | Right of 80 | Kinds with one result set, of 16 | Mean distinct result sets per kind | Cost per question |
+| --- | --- | --- | --- | --- |
+| Plain agent (first of three repetitions) | 63 (78.7%) | 9 | 1.88 | not summarised |
+| Agent with shuttle, writers mode | 70 (87.5%) | 11 | 1.44 | $0.0078 |
+
+One run of shuttle against the first repetition of the plain agent; the other two
+repetitions were run but not summarised when this was written. shuttle ran in writers mode
+here, which costs several times more per question than teach mode; the same test was not
+run in teach mode. A stored query fixes one reading, which is more consistent but not
+more correct unless that reading is the right one.
 
 ## Hybrid template shortlist against every template in the decision state
 

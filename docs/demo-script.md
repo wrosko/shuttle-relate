@@ -1,8 +1,8 @@
-# Two-minute demo: shot list
+# Two-minute video: beat by beat
 
-One browser window, 1440 by 900, light theme, zoom 100%. Two explorers run side by side: a
-live one (real model calls, empty memory) and the offline replay (for the rename beat, which
-needs the recorded schema change). Before recording:
+One browser window, 1440 by 900, light theme, zoom 100%. Two explorers: a live one (real
+model calls, empty memory) and the recorded replay (for the rename, which needs the recorded
+schema change). Before recording:
 
 ```sh
 uv sync && uv run shuttle demo setup
@@ -11,48 +11,40 @@ uv run shuttle ui --demo --port 8766 --no-open          # tab B: the recorded re
 ```
 
 Open tab A at `http://127.0.0.1:8765/#/ask?theme=light` and tab B at
-`http://127.0.0.1:8766/#/story/5?theme=light`. Do one throwaway take first: the live asks
-cost about a cent in total and the spend cap ($1.00) is shown on the page. Restart tab A's
-server before the real take so memory is empty again.
+`http://127.0.0.1:8766/#/story/4?theme=light`. Do one throwaway take first (about $0.05; the
+spend cap of $1.00 is on the page). Restart tab A's server before the real take so memory is
+empty again. The throwaway take also warms the writers' prompt cache, so the real take's
+first ask shows little or no one-off cache cost.
 
-Without keys, record every beat in tab B instead: beats 2 and 3 become `#/story/1` and
-`#/story/2`, and the narration stays the same.
+Without keys, record every beat in tab B: beats 2 to 4 become `#/story/1`, `#/story/2` and
+`#/story/3`. The narration stays the same.
 
 | # | Time | Tab, address and click | On screen | Say (20 words or fewer) |
 | --- | --- | --- | --- | --- |
-| 1 | 0:00 | A, `#/ask` | The ask box, four suggested questions, "Memory holds 0 questions" | "shuttle is the shared memory of how a company's agents query its data. Memory is empty. Let's ask." |
-| 2 | 0:10 | A, click the first suggestion (hint: "a first ask") | Steps appear as they happen: looking in memory, two models writing a query; then rows, time, cost, a stored query marked "New in memory" | "Nothing in memory fits, so two models each write a query. They agree, so shuttle keeps it." |
-| 3 | 0:30 | A, click the second suggestion (hint: "the same kind of question") | Result in under a second; bars: first ask against this ask; "Already in memory" | "Another agent, other words, same kind of question. It comes from memory: faster and cheaper, with real numbers." |
-| 4 | 0:45 | A, click the third suggestion (hint: "can be read two ways") | Two reading cards, each with "This is what I meant"; click one | "When a question could mean two things, shuttle does not guess. The choice is remembered for every agent." |
-| 5 | 1:00 | A, `#/questions/2` | The path: question, answer, judgments, stored query, reason to trust, fields | "Every answer comes with the path to why: question, judgments, query, reason, fields. All nodes in one Relate graph." |
-| 6 | 1:12 | A, same page, click "Show the Cypher query behind this picture" | One Cypher statement | "That picture is one Cypher path query over the memory graph." |
-| 7 | 1:22 | B, `#/story/5` | "Before renaming Employee.role, see what depends on it": field, stored query, past answers, multi-step questions | "Before renaming a field, follow the graph backwards: every stored query and past answer that depends on it." |
-| 8 | 1:36 | B, click "Now someone renames it" (`#/story/6`) | The field struck through, "renamed to", the stored query marked "Stopped", past answers kept | "Rename it anyway. shuttle recognises the rename and stops serving the stale query. Nothing is deleted." |
-| 9 | 1:48 | B, `#/map`, then click "Relate names" | Nine kinds of node with counts and the relationships between them | "Everything shuttle remembers is this one graph, in a single Relate file." |
-| 10 | 1:56 | Terminal: `uv run shuttle ui --demo` | The command | "Clone, one command, no key. What one agent works out, every agent can reuse." |
+| 1 | 0:00 | A, `#/ask` | The ask box, "Asking as support-bot", four suggested questions, "Memory is empty" | "shuttle is the shared memory of how a company's agents query its data. Memory is empty." |
+| 2 | 0:08 | A, click the first suggestion ("a first ask (as support-bot)") | Steps as they happen; then rows, time, cost, a stored query marked "New in memory" | "Support-bot asks something new. Two models each write a query, they agree, and shuttle keeps it." |
+| 3 | 0:30 | A, click the suggestion now under the ask box ("another agent… (as finance-bot)") | Answer in about a second; bars: first ask (support-bot) against this ask (finance-bot); "Already in memory" | "Finance-bot asks something similar in other words. It comes from memory: what one agent worked out, every agent reuses." |
+| 4 | 0:48 | A, scroll down, click "Why this answer?" | The path: question, answer, judgments, stored query, reason to trust, fields | "Every answer comes with the path to why: judgments, query, evidence and fields, all in one Relate graph." |
+| 5 | 1:00 | A, click "Show the Cypher query behind this picture" | One Cypher statement | "That picture is one Cypher path query over the memory graph." |
+| 6 | 1:10 | B, `#/story/4` | "Before renaming Employee.role, see what depends on it": field, stored query, past answers, multi-step questions | "Before changing a field, walk the graph backwards: every stored query and past answer that depends on it." |
+| 7 | 1:24 | B, click "Now someone renames it" (`#/story/5`) | The field struck through, "renamed to", the stored query marked "Stopped" | "Then it changes. shuttle recognises the rename and stops the stale query. Nothing is deleted." |
+| 8 | 1:36 | B, `#/story/7` | "An agent that can write the query teaches the memory": taught by finance-bot, reused by support-bot | "Over MCP the agent writes the query itself. shuttle checks it once, keeps it, and the next agent reuses it." |
+| 9 | 1:48 | README, the Results table | The table | "A Haiku agent with shuttle: 90% of first asks right. Asked again, 57% from memory. Badly named schema: 63 to 77 of 100." |
+| 10 | 1:56 | README top, the repository address | `github.com/wrosko/shuttle` and `uv run shuttle ui --demo` | "Clone it, one command, no key. Thank you." |
 
 Notes for the take:
 
-- The suggested questions on tab A come from `data/demo/script.json`; with `--store` on
-  another graph they are built from that graph's schema, so read the hints, not the wording.
+- Beat 3: choosing the suggestion switches "Asking as" to finance-bot. If you type
+  the question instead, click finance-bot first.
+- Beat 9's numbers are single runs on a synthetic company graph (n = 70, 70 and 100); the
+  first is level with an agent writing its own queries (62 of 70). Do not say "more accurate".
 - A first ask is slower and dearer than an agent writing its own query. Beat 3 is where the
   payoff shows; do not claim more than the numbers on screen.
+- The page reads the finished memory store, so step 4 of the story counts 7 past answers
+  where step 8 of `shuttle demo run` printed 5: the two answers recomputed in its step 9 and
+  nothing else account for the difference. Costs and times are the same in both.
 - `?theme=dark`, `?names=1` and `?query=1` can be added to any address to preset the theme,
   the Relate labels and an open Cypher panel.
-
-## Optional extra beat: an agent teaches the memory (terminal, about 20 seconds)
-
-The MCP server's default (`SHUTTLE_MISS=teach`) hands a miss back to the calling agent. The
-recording above does not show it; the same three steps run in a terminal, with keys:
-
-```sh
-Q="Which services still list a departed engineer in the rotation?"
-uv run shuttle ask "$Q" --store data/company.rl --ledger data/teach.rl --miss teach
-uv run shuttle run "MATCH (e:Employee)-[:ON_CALL_FOR]->(s:Service) WHERE e.active = false RETURN s.name AS service, e.name AS engineer" \
-  --question "$Q" --caller agent-a --store data/company.rl --ledger data/teach.rl
-uv run shuttle remember ANSWER_ID --store data/company.rl --ledger data/teach.rl
-uv run shuttle ask "$Q" --store data/company.rl --ledger data/teach.rl --miss teach
-```
-
-Say: "No stored query, so shuttle hands the agent the part of the schema it needs. The agent
-writes the query, shuttle checks the result and keeps it. The next agent gets it from memory."
+- In the recorded story the teaching agent's query is scripted, and the page says so. To
+  show teach mode live, use the three commands in [mcp.md](mcp.md) or an agent with the MCP
+  server configured.

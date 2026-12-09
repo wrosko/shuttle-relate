@@ -1,10 +1,20 @@
 {
   "graph": "company",
+  "agents": {
+    "first": "support-bot",
+    "second": "finance-bot"
+  },
   "first": "What is the current headcount per role in Data Pipeline?",
   "paraphrase": "Break down the active Support Tier 1 team by role.",
   "ambiguous": {
-    "question": "Size up the portfolio of customer success manager Isana Wexlmere.",
+    "question": "How many email tickets are still waiting on us?",
     "choose": "1"
+  },
+  "teach": {
+    "question": "Which customers have overdue invoices, and how much does each owe?",
+    "query": "MATCH (c:Customer)-[:HAS_SUBSCRIPTION]->(:Subscription)-[:HAS_INVOICE]->(i:Invoice) WHERE i.status = 'overdue' RETURN c.name AS customer, count(i) AS overdue_invoices, round(sum(i.amount), 2) AS amount_owed ORDER BY amount_owed DESC, customer",
+    "params": {},
+    "again": "Who owes us money on overdue invoices, and how much?"
   },
   "unanswerable": "What is the salary of Tara Sablewick?",
   "compound": {

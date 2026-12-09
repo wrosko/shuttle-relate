@@ -169,7 +169,8 @@ pre .kw { font-weight: 700; } pre .param, pre .lab { color: var(--accent); } pre
 .asked > h2 { font-size: 17px; letter-spacing: 0; margin-bottom: 0; }
 .asked .ask { margin-top: 8px; }
 .asked .ask input { font-size: 17px; padding: 9px 14px; }
-.asked .suggest { display: none; }
+.asked .suggest { margin-top: 6px; }
+.asked .suggest button { font-size: 15px; }
 .suggest { list-style: none; margin: 0; padding: 0; max-width: 860px; }
 .suggest li { padding: 5px 0; }
 .suggest button { background: none; border: 0; padding: 0; text-align: left; font-size: 17px; text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
@@ -177,6 +178,14 @@ pre .kw { font-weight: 700; } pre .param, pre .lab { color: var(--accent); } pre
 .suggest span { color: var(--ink-2); margin-left: 10px; }
 .card button { background: none; border: 0; padding: 0; color: var(--accent); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 .meter { margin: 18px 0 0; }
+.as { display: flex; gap: 6px 14px; align-items: baseline; flex-wrap: wrap; margin: 0 0 14px; color: var(--ink-2); }
+.as button { background: none; border: 0; padding: 2px 0; color: var(--ink-2); border-bottom: 2px solid transparent; }
+.as button:hover { color: var(--ink); }
+.as button[aria-pressed="true"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent); }
+.asked .as { margin-bottom: 0; }
+.means { margin: 0; padding: 0; list-style: none; }
+.means li + li { margin-top: 6px; }
+.means .who { color: var(--ink-2); }
 .progress { margin: 26px 0; padding-left: 18px; border-left: 2px solid var(--accent); max-width: 720px; font-size: 17px; }
 .progress ol { margin: 8px 0 0; padding: 0; list-style: none; font-size: 15px; }
 .progress li { padding: 3px 0; display: flex; gap: 10px; }
@@ -246,7 +255,7 @@ table.rels td:last-child { text-align: right; }
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header>
-  <h1 class="brand">shuttle <span>shared memory for the questions AI agents ask of your data</span></h1>
+  <h1 class="brand">shuttle <span>the shared memory of how a company’s agents query its data</span></h1>
   <nav aria-label="Views">
     <a href="#/story/1" data-view="story">The story</a>
     <a href="#/ask" data-view="ask">Ask it yourself</a>
@@ -309,6 +318,8 @@ const OUTCOME = {
   resolved: ["The caller picked a reading", "memory"],
   refused: ["Refused", "stop"],
   compound: ["Split into steps", "memory"],
+  handed_back: ["Not in memory: handed back to the agent", "paid"],
+  agent: ["Answered by the agent’s own query", "paid"],
   recomputed: ["Recomputed after a correction", "memory"],
 };
 const outcome = (e) => {
@@ -334,7 +345,7 @@ function judgment(d) {
 
 // ------------------------------------------------------------------ state, data, routing
 const S = { stores: [], store: "", timeline: null, story: null, live: null, cache: new Map(), run: 0,
-  results: new Map(), fresh: "", asking: false, askError: "" };
+  results: new Map(), fresh: "", asking: false, askError: "", caller: "" };
 // GET, or POST when `send` is given (the two live actions: ask and resolve).
 async function api(path, params, send) {
   const query = new URLSearchParams({ store: S.store, ...(params || {}) });
@@ -385,7 +396,9 @@ async function route() {
   const r = parseHash(), run = ++S.run, main = document.getElementById("main");
   if (r.params.has("theme")) setTheme(r.params.get("theme"));
   if (r.params.has("names")) setNames(r.params.get("names") === "1");
-  const view = VIEWS[r.view] ? r.view : S.story.first == null && S.live.enabled ? "ask" : "story";
+  // nothing worked out yet: a live session opens on the ask box, a read-only one on the list
+  let view = VIEWS[r.view] ? r.view : "story";
+  if (view === "story" && S.story.first == null) view = S.live.enabled ? "ask" : "questions";
   document.querySelectorAll("nav a").forEach((a) => {
     if (a.dataset.view === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
     if (a.dataset.view === "ask") a.classList.toggle("cta", S.live.enabled);
@@ -473,22 +486,44 @@ const GRAPH_QUERY = "Show the Cypher query behind this picture";
 // A reading as the writer put it, without its stock opening.
 const readingText = (text) => { const t = String(text || "").replace(/^I read this as:?\s*/i, ""); return t.charAt(0).toUpperCase() + t.slice(1); };
 
+// A stored definition in one line: what a field or term means, and who set it.
+const clip = (text, n = 150) => { const t = String(text || ""); return t.length > n ? t.slice(0, n - 1).trimEnd() + "…" : t; };
+function setBy(d) {
+  if (d.source === "drafted") return "drafted from the data by a model";
+  const who = d.set_by && d.set_by !== "anonymous" ? d.set_by : "";
+  return d.kind === "reading" ? `reading chosen by ${who || "the calling agent"}` : `set by ${who || "a caller who gave no name"}`;
+}
+function meanings(definitions, limit = 3) {
+  const list = (definitions || []).slice(0, limit);
+  if (!list.length) return null;
+  return h("ul", { class: "means" }, list.map((d) => {
+    const own = d.kind === "property" || d.kind === "label" || d.kind === "relationship";
+    return h("li", {}, own ? [h("b", { class: "mono" }, d.name + (d.value ? ` = ${d.value}` : "")), " means: "] : [h("b", {}, `“${clip(d.name, 70)}”`), " means: "],
+      clip(readingText(d.text)), h("span", { class: "who" }, ` (${setBy(d)}${d.stale ? "; may be out of date" : ""})`));
+  }), definitions.length > limit ? h("li", { class: "who" }, `and ${plural(definitions.length - limit, "more definition")}`) : null);
+}
+const asker = (who) => who || "an agent";
+
 // The cards and lines for one question: question, answer, how it was answered, the stored
 // query and what it reads. `show` picks the optional cards; `arrive` animates some in.
 function askDiagram(d, show = {}, arrive = {}, choose = null) {
   const { event: e, why, stored } = d, r = why.record;
   const cards = [], edges = [];
   cards.push({ id: "q", col: 1, tone: "question", kind: "Question", label: ":Question", title: `“${r.question}”`,
-    body: h("div", {}, "asked by an agent, in plain words"), arrive: arrive.question });
-  const tone = r.status === "refused" ? "stop" : r.status === "ambiguous" ? "paid" : "";
+    body: h("div", {}, `asked by ${asker(why.asked_by)}, in plain words`), arrive: arrive.question });
+  const back = why.handed_back, own = r.path === "agent";
+  const tone = back ? "" : r.status === "refused" ? "stop" : r.status === "ambiguous" ? "paid" : "";
   const answerBody = [];
   if (r.status === "answered") {
     if (r.trust) answerBody.push(h("div", {}, `Trust: ${r.trust}`));
+    if (own) answerBody.push(h("div", {}, `From a query ${asker(why.asked_by)} wrote itself. shuttle ran it read-only.`));
+  } else if (back) {
+    answerBody.push(h("div", {}, "No stored query fitted. The agent got the part of the schema it needs, to write the query itself. No model was paid to write one."));
   } else if (r.status === "refused") {
     answerBody.push(h("div", {}, "No query was run: ", REFUSAL[e.refusal_reason] || e.refusal_reason || "it could not be answered", "."));
   } else answerBody.push(h("div", {}, "Two readings. Nothing is trusted until one is chosen."));
   cards.push({ id: "a", col: 2, tone, kind: "Answer", label: ":Answer",
-    title: r.status === "answered" ? plural(r.row_count, "row") + " returned" : r.status === "refused" ? "Refused, not guessed" : "Not answered yet",
+    title: r.status === "answered" ? plural(r.row_count, "row") + " returned" : back ? "Not in memory yet" : r.status === "refused" ? "Refused, not guessed" : "Not answered yet",
     body: answerBody, arrive: arrive.question, delay: ".16s" });
   edges.push({ from: "q", to: "a", plain: "got", relate: "GOT" });
   const judged = r.decisions.filter((x) => x.kind !== "generate"), wrote = r.decisions.filter((x) => x.kind === "generate");
@@ -510,6 +545,7 @@ function askDiagram(d, show = {}, arrive = {}, choose = null) {
       flag: arrive.stored ? "New in memory" : fresh ? null : "Already in memory", arrive: arrive.stored, delay: ".24s",
       title: fresh ? "Kept for the next ask" : "Kept from an earlier ask",
       body: [fresh || stored.question === r.question ? null : h("div", {}, `First asked as “${stored.question}”`),
+        stored.taught ? h("div", {}, `Taught by ${stored.written_by || "the calling agent"}. `, stored.checked ? "Its result was checked once before it was served." : "Not checked yet, so it is not served.") : null,
         h("div", {}, fresh ? "Names and other values become blanks, so it fits similar questions too."
           : `Used ${plural(stored.usage_count, "time")} so far. Its values are blanks, filled in for each question.`),
         show.proof ? null : stored.evidence.slice(0, 1).map((x) => h("div", {}, x.says))] });
@@ -522,17 +558,19 @@ function askDiagram(d, show = {}, arrive = {}, choose = null) {
     }
     if (stored.elements.length) {
       cards.push({ id: "f", col: 4, kind: "Data it reads", label: `:SchemaElement ×${stored.elements.length}`,
-        title: plural(stored.elements.length, "part") + " of the data model", body: fieldChips(stored.elements) });
+        title: plural(stored.elements.length, "part") + " of the data model", body: fieldChips(stored.elements, show.proof ? stored.definitions : null) });
       edges.push({ from: "t", to: "f", plain: "reads", relate: "USES" });
     }
   }
   return diagram(stored && stored.elements.length ? 4 : stored || why.readings.length ? 3 : 2, cards, edges);
 }
-function fieldChips(elements) {
-  const noted = elements.filter((x) => x.note);
+function fieldChips(elements, definitions) {
+  const defined = new Set((definitions || []).filter((d) => d.kind === "property" || d.kind === "label" || d.kind === "relationship").map((d) => d.name));
+  const noted = elements.filter((x) => x.note && !defined.has(x.name));
   return [h("div", { class: "fields mono" }, elements.map((x) =>
       h("a", { class: x.present === false ? "gone" : null, href: `#/breaks/${encodeURIComponent(x.name)}` }, x.name))),
-    noted.map((x) => h("div", {}, h("b", { class: "mono" }, x.name), ": ", x.note))];
+    noted.slice(0, 3).map((x) => h("div", {}, h("b", { class: "mono" }, x.name), ": ", x.note)),
+    meanings(definitions, 2)];
 }
 function planDiagram(d) {
   const p = d.plan, cards = [], edges = [];
@@ -569,8 +607,13 @@ function storyFrame(n, titles, headline, lede, figures, picture, next, figuresFi
     h("p", { class: "muted", style: { "margin-top": "22px" } }, "Every box is a node and every line a relationship in shuttle's memory graph, kept in Relate, a graph database."));
 }
 const stat = (value, label) => h("div", { class: "stat" }, h("b", {}, value), h("span", {}, label));
+// What a first ask cost once its one-off part is set aside: a cold prompt cache makes the first
+// writer call of a session pay to store the schema, which later asks then read cheaply.
+const usual = (e) => Math.max((e.cost_usd || 0) - (e.one_off_usd || 0), 0);
+const oneOff = (e) => ((e.one_off_usd || 0) >= 0.0005 && e.one_off_usd >= 0.2 * e.cost_usd ? e.one_off_usd : 0);
 function compare(first, again, labels = ["First ask", "Asked again"], run = "in this recorded run") {
-  const rows = [["Time waiting on models", first.model_s, again.model_s, seconds], ["Model cost", first.cost_usd, again.cost_usd, money]];
+  const extra = oneOff(first), firstCost = extra ? usual(first) : first.cost_usd;
+  const rows = [["Time waiting on models", first.model_s, again.model_s, seconds], ["Model cost", firstCost, again.cost_usd, money]];
   const table = h("table", {});
   rows.forEach(([name, a, b, show]) => {
     const top = Math.max(a, b) || 1;
@@ -579,20 +622,22 @@ function compare(first, again, labels = ["First ask", "Asked again"], run = "in 
       h("td", { class: "v" }, show(value)));
     table.append(h("tr", { class: "measure" }, h("th", { colspan: "3", scope: "rowgroup" }, name)), line(labels[0], a, "paid"), line(labels[1], b, "memory"));
   });
-  const cheaper = ratio(first.cost_usd, again.cost_usd), faster = ratio(first.model_s, again.model_s);
-  const verdict = [cheaper && `${cheaper} cheaper`, faster && `${faster} faster`].filter(Boolean).join(" and ");
+  const cheaper = ratio(firstCost, again.cost_usd), faster = ratio(first.model_s, again.model_s);
+  const verdict = [faster && `${faster} less time waiting on models`, cheaper && `${cheaper} less model cost`].filter(Boolean).join(" and ");
   return h("div", { class: "compare" }, table,
-    verdict ? h("p", { class: "muted", style: { "margin-top": "8px" } }, `${verdict} than the first ask, ${run}.`) : null);
+    verdict ? h("p", { class: "muted", style: { "margin-top": "8px" } }, `For this one pair of questions ${run}: ${verdict} than the first ask.`) : null,
+    extra ? h("p", { class: "muted small" }, `Left out of the first ask’s cost: ${money(extra)} paid once to put the schema in the writers’ prompt cache. Later asks read it from there.`) : null);
 }
 // Two questions and the one stored query that answers both.
 function reuseDiagram(a, b, words) {
   const t = b.stored, cards = [], edges = [];
   const spent = (e) => (calls(e) ? `${seconds(e.model_s)} · ${money(e.cost_usd)} · ${plural(calls(e), "model call")}` : "no model call");
-  cards.push({ id: "q1", col: 1, kind: words.first, label: ":Question", title: `“${a.event.question}”`, body: h("div", {}, words.firstSays) });
-  cards.push({ id: "q2", col: 1, row: 2, kind: words.second, label: ":Question", title: `“${b.event.question}”`,
+  const by = (e) => (e.asked_by ? ` · ${e.asked_by}` : "");
+  cards.push({ id: "q1", col: 1, kind: words.first + by(a.event), label: ":Question", title: `“${a.event.question}”`, body: h("div", {}, words.firstSays) });
+  cards.push({ id: "q2", col: 1, row: 2, kind: words.second + by(b.event), label: ":Question", title: `“${b.event.question}”`,
     body: h("div", {}, `Answered from memory: ${spent(b.event)}.`), arrive: true });
   cards.push({ id: "t", col: 2, tone: "memory", kind: "Stored query", label: ":Template", flag: words.flag,
-    title: words.title, body: [words.reading ? h("div", {}, words.reading) : null, t.evidence.slice(0, 1).map((x) => h("div", {}, x.says))] });
+    title: words.title, body: [words.reading ? h("div", {}, words.reading) : null, t.evidence.slice(0, words.evidence || 1).map((x) => h("div", {}, x.says))] });
   edges.push({ from: "q1", to: "t", plain: words.kept, relate: "GOT · APPROVED_FROM" });
   edges.push({ from: "q2", to: "t", plain: "answered by", relate: "GOT · FROM_QUERY · INSTANCE_OF" });
   if (t.elements.length) {
@@ -603,60 +648,73 @@ function reuseDiagram(a, b, words) {
   return diagram(t.elements.length ? 3 : 2, cards, edges);
 }
 const FIRST_COST = "A first ask is the slow part: slower and dearer than an agent writing its own query. The payoff is every ask after it.";
-VIEWS.story = async (r) => {
-  const st = S.story, one = st.first, two = st.again;
-  if (one == null) return VIEWS.questions({ arg: "", params: r.params });
-  const unsure = two != null && st.disagreed != null;
-  const titles = ["A new question"];
-  if (two != null) titles.push("Asked again");
-  if (unsure) titles.push("No guessing");
-  if (two != null) titles.push("Why this answer?");
-  if (two != null && st.field) titles.push("What breaks if…");
-  if (two != null && st.field && st.change) titles.push("Then it changes");
-  const total = titles.length, n = Math.min(Math.max(parseInt(r.arg, 10) || 1, 1), total);
-  const open = r.params.get("query") === "1", at = titles[n - 1];
-  const next = (label) => (n < total ? [label, `#/story/${n + 1}`] : onward());
-  if (n === 1) {
-    const d = await loadAsk(one), e = d.event;
-    return storyFrame(1, titles, "An agent asks something new. shuttle works it out once.",
+// The story, in the order of the pitch: worked out once, reused by another agent, why, what
+// breaks, the change; then what happens when a question is unclear, and how an agent teaches.
+// A step the loaded store cannot show is left out.
+function storySteps(st) {
+  const two = st.first != null && st.again != null, steps = [];
+  const add = (title, lead, show) => steps.push({ title, lead, show });
+  add("A new question", "", async (ctx) => {
+    const d = await loadAsk(st.first), e = d.event, extra = oneOff(e);
+    return ctx.frame(`${e.asked_by || "An agent"} asks something new. shuttle works it out once.`,
       d.stored ? "Nothing in memory fits, so two models each write a query. Their results match, so the query is kept in memory for every agent."
         : "Nothing in memory fits, so two models each write a query.",
-      [h("div", { class: "stats" }, stat(seconds(e.model_s), "waiting on models"), stat(money(e.cost_usd), "model cost")), h("p", { class: "muted" }, FIRST_COST)],
-      askDiagram(d, { how: true }, { stored: !!d.stored }), next("The next agent asks"), true);
-  }
-  if (n === 2) {
-    const [a, b] = await Promise.all([loadAsk(one), loadAsk(two)]);
-    const cheaper = ratio(a.event.cost_usd, b.event.cost_usd), faster = ratio(a.event.model_s, b.event.model_s);
-    const gain = [faster && `${faster} faster`, cheaper && `${cheaper} cheaper`].filter(Boolean).join(" and ");
-    return storyFrame(2, titles, `The next agent gets it from memory${gain ? `, ${gain}` : ""}.`,
-      "Different words, different value, the same kind of question. What one agent worked out, every agent reuses: a small model matches the stored query and fills in the value.",
+      [h("div", { class: "stats" }, stat(seconds(e.model_s), "waiting on models"), stat(money(extra ? usual(e) : e.cost_usd), extra ? `model cost, plus ${money(extra)} once for the prompt cache` : "model cost")), h("p", { class: "muted" }, FIRST_COST)],
+      askDiagram(d, { how: true }, { stored: !!d.stored }), true);
+  });
+  if (two) add("Another agent asks", "Now another agent asks", async (ctx) => {
+    const [a, b] = await Promise.all([loadAsk(st.first), loadAsk(st.again)]);
+    const other = b.event.asked_by && b.event.asked_by !== a.event.asked_by;
+    return ctx.frame(`${other ? b.event.asked_by : "The next agent"} gets it from memory.`,
+      `${other ? "A different agent, different" : "Different"} words, a different value, the same kind of question. What one agent worked out, every agent reuses: a small model matches the stored query and fills in the value.`,
       compare(a.event, b.event), reuseDiagram(a, b, { first: "First question", firstSays: "Two models wrote a query and agreed.", second: "A similar question, later",
-        flag: "Already in memory", title: "One query answers both", reading: "Names and other values are blanks, filled in for each question.", kept: "kept as" }),
-      next(unsure ? "And when it is unsure?" : "Why trust that answer?"), true);
-  }
-  if (at === "No guessing") {
-    const d = await loadAsk(st.disagreed);
-    return storyFrame(n, titles, "When a question could mean two things, memory keeps agents from guessing.",
-      st.settled != null ? "shuttle hands both readings back to the agent that asked, and that agent picks. The pick is remembered, so the next agent gets the same answer from memory."
-        : "shuttle hands both readings back to the agent that asked, and that agent picks. The pick will be remembered for every agent after it.",
-      null, askDiagram(d), next("Why trust an answer?"));
-  }
-  if (at === "Why this answer?") {
-    const d = await loadAsk(two);
-    return storyFrame(n, titles, "Every answer comes with the path to why.",
+        flag: "Already in memory", title: "One query answers both", reading: "Names and other values are blanks, filled in for each question.", kept: "kept as" }), true);
+  });
+  if (two) add("Why this answer?", "Why trust that answer?", async (ctx) => {
+    const d = await loadAsk(st.again);
+    return ctx.frame("Every answer comes with the path to why.",
       "From the answer to each judgment made, the query that ran, the reason it is trusted and the fields it reads. Asking why is one path query in Relate.",
       null, [askDiagram(d, { how: true, proof: true }),
-       queryDetails(GRAPH_QUERY, "One Cypher statement over the memory graph returns everything above for an answer.", d.why.cypher, d.why.parameters, open)],
-      next("And if the data model changes?"));
-  }
-  const view = await fieldView(st.field, at === "Then it changes", open);
-  if (at === "What breaks if…") {
-    return storyFrame(n, titles, ["Before renaming ", h("code", {}, st.field), ", see what depends on it."],
+       queryDetails(GRAPH_QUERY, "One Cypher statement over the memory graph returns everything above for an answer.", d.why.cypher, d.why.parameters, ctx.open)]);
+  });
+  if (two && st.field) add("What breaks if…", "And if the data model changes?", async (ctx) => {
+    const view = await fieldView(st.field, false, ctx.open);
+    return ctx.frame(["Before renaming ", h("code", {}, st.field), ", see what depends on it."],
       "Follow the links backwards from one field to every stored query, past answer and multi-step question a change would touch.",
-      null, view.picture, next("Now someone renames it"));
-  }
-  return storyFrame(n, titles, "The field is renamed. The stale query is stopped, not served.",
-    view.changeText, null, view.picture, onward());
+      null, view.picture);
+  });
+  if (two && st.field && st.change) add("Then it changes", "Now someone renames it", async (ctx) => {
+    const view = await fieldView(st.field, true, ctx.open);
+    return ctx.frame("The field is renamed. The stale query is stopped, not served.", view.changeText, null, view.picture);
+  });
+  if (two && st.disagreed != null) add("No guessing", "And when a question is unclear?", async (ctx) => {
+    const d = await loadAsk(st.disagreed), who = d.event.asked_by || "the agent that asked";
+    const kept = st.settled != null ? await loadAsk(st.settled) : null;
+    const same = st.same != null ? S.timeline.events[st.same] : null;
+    const reading = kept && kept.stored ? (kept.stored.definitions || []).find((x) => x.kind === "reading") : null;
+    return ctx.frame("When a question could mean two things, shuttle does not guess.",
+      st.settled != null ? `The two readings go back to ${who}, which picks one. The pick is remembered with who made it${same ? `, and ${same.asked_by && same.asked_by !== d.event.asked_by ? same.asked_by : "the next agent"} later got the same answer from memory` : ""}.`
+        : `The two readings go back to ${who}, which picks one. The pick will be remembered for every agent after it.`,
+      reading ? h("div", { style: { "max-width": "70ch" } }, h("p", { class: "muted" }, "The pick is kept as a definition in the memory graph:"), meanings([reading], 1)) : null, askDiagram(d));
+  });
+  if (st.taught) add("An agent teaches", "And when the agent can write the query?", async (ctx) => {
+    const [a, b] = await Promise.all([loadAsk(st.taught.ran), loadAsk(st.taught.again)]);
+    const teacher = a.event.asked_by || "the calling agent", learner = b.event.asked_by && b.event.asked_by !== a.event.asked_by ? b.event.asked_by : "The next agent";
+    return ctx.frame("An agent that can write the query teaches the memory.",
+      `This is how shuttle plugs into an agent over MCP. Nothing in memory fitted, so no model was paid to write a query: ${teacher} got the part of the schema it needed and wrote one. shuttle ran it read-only, checked the result once and kept it. ${learner} then asked in its own words and got it from memory.${S.demo ? " (In this recorded demo the agent’s query is scripted.)" : ""}`,
+      null, reuseDiagram(a, b, { first: "First question", firstSays: `Not in memory. ${teacher} wrote the query itself; no writer model was called.`, second: "The same question in other words, later",
+        flag: `Taught by ${teacher}`, title: "Kept after one check of its result", evidence: 2, kept: "kept as" }));
+  });
+  return steps;
+}
+VIEWS.story = async (r) => {
+  const st = S.story;
+  if (st.first == null) return VIEWS.questions({ arg: "", params: r.params });
+  const steps = storySteps(st), titles = steps.map((x) => x.title), total = steps.length;
+  const n = Math.min(Math.max(parseInt(r.arg, 10) || 1, 1), total);
+  const next = n < total ? [steps[n].lead, `#/story/${n + 1}`] : onward();
+  const frame = (headline, lede, figures, picture, figuresFirst) => storyFrame(n, titles, headline, lede, figures, picture, next, figuresFirst);
+  return steps[n - 1].show({ frame, open: r.params.get("query") === "1" });
 };
 const onward = () => (S.live.enabled ? ["Now ask your own question", "#/ask"] : ["See every question asked", "#/questions"]);
 
@@ -677,7 +735,8 @@ async function fieldView(name, after, open) {
   const el = reach.element;
   cards.push({ id: "f", col: 1, tone: change ? "stop gone" : "", kind: el.kind === "property" ? "Field" : el.kind === "label" ? "Kind of record" : "Kind of link",
     label: `:SchemaElement (${el.kind})`, title: h("span", { class: "mono" }, name),
-    body: [change ? h("div", {}, "No longer in the data.") : null, el.note ? h("div", {}, el.note) : null,
+    body: [change ? h("div", {}, "No longer in the data.") : null, el.note && !(reach.definitions || []).some((d) => d.name === name) ? h("div", {}, el.note) : null,
+      meanings(reach.definitions, 3),
       !change && el.values && el.values.length ? h("div", {}, `${el.type ? el.type.toLowerCase() + ", " : ""}for example ${el.values.slice(0, 3).join(", ")}`) : null] });
   if (renamed) {
     cards.push({ id: "new", col: 1, row: 2, tone: "", kind: "Field", label: ":SchemaElement (property)", title: h("span", { class: "mono" }, renamed.to),
@@ -765,7 +824,7 @@ async function act(path, send, find) {
   if (S.asking) return;
   S.asking = true; S.askError = "";
   const main = document.getElementById("main");
-  main.querySelectorAll(".ask input, .ask button, .suggest button, .choose button").forEach((x) => { x.disabled = true; });
+  main.querySelectorAll(".ask input, .ask button, .as button, .suggest button, .card button").forEach((x) => { x.disabled = true; });
   const old = main.querySelector(".result"); if (old) old.remove();
   const slot = main.querySelector("#progress");
   const tick = async () => { try { const p = await api("progress"); if (S.asking && p.busy) slot.replaceChildren(progressBox(p)); } catch (error) { /* keep waiting */ } };
@@ -784,7 +843,7 @@ async function act(path, send, find) {
   S.asking = false;
   if (location.hash === target) route(); else location.hash = target;
 }
-const ask = (question) => act("ask", { question });
+const ask = (question, as) => { if (as) S.caller = as; return act("ask", { question, caller: S.caller }); };
 function rowsTable(o) {
   if (!o || !o.columns || !o.columns.length) return null;
   const shown = o.rows.slice(0, 8), more = (o.row_count || o.rows.length) - shown.length;
@@ -794,12 +853,13 @@ function rowsTable(o) {
 }
 function tally() {
   const mine = new Map(S.live.asked.map((x) => [x.id, x]));
-  const groups = { written: [0, 0, 0], memory: [0, 0, 0], refused: [0, 0, 0] };
+  const groups = { written: [0, 0, 0], memory: [0, 0, 0], refused: [0, 0, 0], taught: [0, 0, 0] };
   S.timeline.events.forEach((e) => { if (mine.has(e.id) && groups[e.group]) { const g = groups[e.group]; g[0] += 1; g[1] += e.cost_usd; g[2] += e.model_s; } });
   const line = (label, g) => h("tr", {}, h("th", { scope: "row" }, label), h("td", {}, plural(g[0], "question")), h("td", {}, money(g[1])), h("td", {}, seconds(g[2]) + " waiting on models"));
   return h("div", { style: { "margin-top": "40px" } }, h("h3", {}, "This session so far"),
     h("table", { class: "tally" }, h("tbody", {}, line("First asks: a new query had to be written", groups.written),
-      line("Asked again: answered from memory", groups.memory), line("Refused rather than guessed", groups.refused))));
+      line("Asked again: answered from memory", groups.memory), line("Refused rather than guessed", groups.refused),
+      groups.taught[0] ? line("Handed back to the agent, or its own query", groups.taught) : null)));
 }
 async function resultOf(n) {
   const d = await loadAsk(n), e = d.event, out = S.results.get(e.id), fresh = S.fresh === e.id;
@@ -812,20 +872,21 @@ async function resultOf(n) {
     const where = answerIndex(), from = (d.stored.approved_from || []).map((id) => where.get(id)).find((x) => x != null && x !== n);
     if (from != null) origin = S.timeline.events[from];
   }
+  const extra = oneOff(e);
   const stats = h("div", { class: "stats" },
     stat(seconds(out ? out.wall_s : e.model_s), out ? `start to finish (${seconds(e.model_s)} waiting on models)` : "waiting on models"),
-    stat(money(e.cost_usd), "model cost of this ask"),
+    stat(money(extra ? usual(e) : e.cost_usd), extra ? `model cost of this ask, plus ${money(extra)} paid once to fill the writers’ prompt cache` : "model cost of this ask"),
     stat(String(calls(e)), `model calls: ${plural(e.writer_calls, "query writer")}, ${plural(e.decide_calls, "small judgment")}`));
   const said = e.path === "resolved" ? "You picked a reading. It is now kept in memory as a stored query, so this question is not ambiguous next time."
-    : r.status === "answered" ? (d.kept ? "No stored query fitted, so two models each wrote one. Their results matched, so the query is now kept in memory. Ask a similar question next."
-      : d.stored ? "A stored query fitted. No query was written: a small model filled in the values." : "Answered.")
+    : r.status === "answered" ? (d.kept ? "No stored query fitted, so two models each wrote one. Their results matched, so the query is now kept in memory. Ask a similar question next, as another agent."
+      : d.stored ? `A stored query fitted${origin && origin.asked_by && origin.asked_by !== e.asked_by ? `: the one worked out when ${origin.asked_by} asked` : ""}. No query was written: a small model filled in the values.` : "Answered.")
     : r.status === "refused" ? "shuttle refused instead of guessing, before paying a model to write a query."
     : "The two models read the question differently. Nothing is trusted yet: pick the reading you meant, below.";
   const choose = r.status === "ambiguous" && S.live.enabled && !r.replaced_by.length
-    ? (choice) => act("resolve", { answer_id: bare(e.id), choice }) : null;
+    ? (choice) => act("resolve", { answer_id: bare(e.id), choice, caller: e.asked_by || S.caller }) : null;
   return h("div", { class: "result" },
-    h("h2", {}, `“${e.question}”`), h("p", { class: "lede" }, said),
-    h("div", { class: "pair" }, stats, origin ? compare(origin, e, ["First ask", "This ask"], "in this session") : null),
+    h("h2", {}, `“${e.question}”`), h("p", { class: "lede" }, e.asked_by ? `Asked as ${e.asked_by}. ` : "", said),
+    h("div", { class: "pair" }, stats, origin ? compare(origin, e, [`First ask${origin.asked_by ? ` (${origin.asked_by})` : ""}`, `This ask${e.asked_by ? ` (${e.asked_by})` : ""}`], "in this session") : null),
     rowsTable(o) ? h("div", { class: "pair" }, rowsTable(o)) : null,
     askDiagram(d, { how: true }, fresh ? { stored: d.kept, question: !d.kept } : {}, choose),
     h("p", { class: "links" }, h("a", { href: `#/questions/${n + 1}` }, "Why this answer?"),
@@ -839,17 +900,28 @@ VIEWS.ask = async (r) => {
   const form = h("form", { class: "ask", onsubmit: (event) => { event.preventDefault(); if (input.value.trim()) ask(input.value.trim()); } },
     input, h("button", { type: "submit", class: "button primary", disabled: !live.enabled || null }, "Ask"));
   const over = live.spent_usd >= live.cap_usd, shown = !!S.timeline.events[n];
+  const agents = live.agents || [];
+  // After an ask only the next untried suggestion stays, so the result is not pushed down.
+  const tried = new Set(S.timeline.events.map((e) => e.question));
+  const offer = shown ? live.suggested.filter((x) => !tried.has(x.question)).slice(0, 1) : live.suggested;
+  if (!agents.includes(S.caller)) S.caller = agents[0] || "";
+  const as = live.enabled && agents.length ? h("div", { class: "as", role: "group", "aria-label": "Which agent is asking" }, h("span", {}, "Asking as"),
+    agents.map((name) => h("button", { type: "button", "aria-pressed": String(name === S.caller), onclick: (event) => {
+      S.caller = name;
+      event.target.parentNode.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === event.target)));
+    } }, name)),
+    h("span", { class: "small" }, "The name is recorded with the answer, so you can see one agent reuse what another worked out.")) : null;
   return h("div", { class: shown ? "asked" : "" },
     h("h2", {}, live.enabled ? (shown ? "Ask another question" : `Ask the ${live.stores.join(" and ")} data a question.`) : "Ask a question yourself."),
     shown ? null : h("p", { class: "lede" }, live.enabled
       ? "This is live, not a replay: real model calls on the real data. A first ask takes a few seconds. Then ask something similar and watch."
       : live.why_off),
     live.enabled ? null : h("p", {}, "The recorded story needs no key: ", h("a", { href: "#/story/1" }, "see it step by step"), "."),
-    form,
-    live.suggested.length ? h("ul", { class: "suggest", "aria-label": "Questions to try" }, live.suggested.map((x) =>
-      h("li", {}, h("button", { type: "button", onclick: () => ask(x.question), disabled: over || null }, x.question), h("span", {}, x.hint)))) : null,
+    form, as,
+    offer.length ? h("ul", { class: "suggest", "aria-label": shown ? "A question to try next" : "Questions to try" }, offer.map((x) =>
+      h("li", {}, h("button", { type: "button", onclick: () => ask(x.question, x.as), disabled: over || null }, x.question), h("span", {}, x.as ? `${x.hint} (as ${x.as})` : x.hint)))) : null,
     live.enabled ? h("p", { class: `meter ${over ? "error" : "muted"}` }, `Spent on models this session: ${money(live.spent_usd)} of a $${live.cap_usd.toFixed(2)} cap. `,
-      over ? "The cap is reached: start again to ask more." : `Memory holds ${plural(S.timeline.events.length, "question")} so far.`) : null,
+      over ? "The cap is reached: start again to ask more." : S.timeline.events.length ? `Memory holds ${plural(S.timeline.events.length, "question")} so far.` : "Memory is empty: the first ask has to be worked out.") : null,
     S.askError ? h("p", { class: "error", role: "alert" }, S.askError) : null,
     h("div", { id: "progress" }),
     shown ? await resultOf(n) : null,
@@ -862,21 +934,22 @@ VIEWS.questions = async (r) => {
   const list = h("ol", { class: "list" }, events.map((e, i) => h("li", {},
     h("a", { href: `#/questions/${i + 1}`, "aria-current": i === n ? "true" : null },
       h("span", { class: "n" }, i + 1), h("span", { class: "q" }, e.question),
-      h("span", { class: "meta" }, outcome(e), ` · ${seconds(e.model_s)} · ${money(e.cost_usd)}`)))));
+      h("span", { class: "meta" }, e.asked_by ? `${e.asked_by} · ` : "", outcome(e), ` · ${seconds(e.model_s)} · ${money(e.cost_usd)}`)))));
   let detail;
   if (!events[n]) {
     const g = S.timeline.by_group;
-    detail = h("div", { class: "detail" }, h("h2", {}, `${plural(events.length, "question")} asked so far`),
-      h("p", { class: "lede" }, "Pick a question to see what its answer is connected to."),
+    detail = h("div", { class: "detail" }, h("h2", {}, events.length ? `${plural(events.length, "question")} asked so far` : "Nothing has been asked yet"),
+      h("p", { class: "lede" }, events.length ? "Pick a question to see what its answer is connected to." : "This memory store is empty. Start with a data graph and model keys to ask questions, or run `shuttle ui --demo` for the recorded story."),
       h("div", { class: "figures" }, h("div", { class: "stats" },
         stat(String(g.written.asks), `needed a new query: ${money(g.written.cost_usd)}, ${seconds(g.written.model_s)} waiting on models`),
         stat(String(g.memory.asks), `answered from memory: ${money(g.memory.cost_usd)}, ${seconds(g.memory.model_s)}`),
-        stat(String(g.refused.asks), `refused rather than guessed: ${money(g.refused.cost_usd)}, ${seconds(g.refused.model_s)}`))),
+        stat(String(g.refused.asks), `refused rather than guessed: ${money(g.refused.cost_usd)}, ${seconds(g.refused.model_s)}`),
+        g.taught && g.taught.asks ? stat(String(g.taught.asks), `handed back to the agent, or answered by its own query: ${money(g.taught.cost_usd)}, ${seconds(g.taught.model_s)}`) : null)),
       h("p", { class: "muted" }, "Counts and costs are read from this memory store. They describe this run, not an average."));
   } else {
     const d = await loadAsk(n), e = d.event;
     const head = [h("h2", {}, `“${e.question}”`),
-      h("p", { class: "meta" }, outcome(e), h("span", { class: "muted" }, ` · ${seconds(e.model_s)} waiting on models · ${money(e.cost_usd)} · ${plural(calls(e), "model call")}`))];
+      h("p", { class: "meta" }, e.asked_by ? h("span", { class: "muted" }, `Asked by ${e.asked_by} · `) : null, outcome(e), h("span", { class: "muted" }, ` · ${seconds(e.model_s)} waiting on models · ${money(e.cost_usd)} · ${plural(calls(e), "model call")}`))];
     if (d.plan) {
       detail = h("div", { class: "detail" }, head,
         h("ul", { class: "says" }, h("li", {}, `This needed more than one query, so it was split into ${plural(d.plan.steps.length, "step")}.`),
@@ -903,10 +976,13 @@ const KINDS = {
   Template: ["Stored query", "A query kept for reuse, with blanks for values.", 4, 2],
   SchemaElement: ["Part of the data model", "A kind of record, a field or a kind of link in your data.", 5, 2],
   Decision: ["Model judgment", "One choice made by a model, a caller or a person.", 2, 3],
+  Agent: ["Agent", "A caller that asked a question or taught a query.", 3, 3],
+  Definition: ["Definition", "What a field or a term means, and who set it.", 5, 1],
 };
 const SPINE = [["Plan", "HAS_STEP", "Step", "has"], ["Plan", "PLANS", "Question", "plans"], ["Step", "ANSWERED_BY", "Answer", "answered by"],
   ["Question", "GOT", "Answer", "got"], ["Answer", "FROM_QUERY", "Query", "came from"], ["Query", "INSTANCE_OF", "Template", "is a use of"],
-  ["Template", "USES", "SchemaElement", "reads"], ["Evidence", "ABOUT", "Template", "is about"], ["Answer", "USED", "Decision", "used"]];
+  ["Template", "USES", "SchemaElement", "reads"], ["Evidence", "ABOUT", "Template", "is about"], ["Answer", "USED", "Decision", "used"],
+  ["Answer", "ASKED_BY", "Agent", "asked by"], ["Definition", "READS", "SchemaElement", "is about"], ["Definition", "MEANING_OF", "SchemaElement", "is about"]];
 VIEWS.map = async () => {
   const m = await cached("map");
   const count = new Map(m.kinds.map((k) => [k.label, k.count]));
@@ -916,7 +992,7 @@ VIEWS.map = async () => {
   const edges = SPINE.map(([from, type, to, plain]) => {
     const link = m.links.find((x) => x.source === from && x.type === type && x.target === to);
     return link ? { from, to, plain, relate: `${type} ×${link.n}` } : null;
-  }).filter(Boolean);
+  }).filter(Boolean).filter((e, i, all) => all.findIndex((x) => x.from === e.from && x.to === e.to) === i);
   const others = m.kinds.filter((k) => !KINDS[k.label]);
   return h("div", {},
     h("h2", {}, "Everything shuttle remembers is one graph."),
@@ -966,6 +1042,7 @@ async function start() {
     const response = await fetch("/api/stores");
     const info = await response.json();
     S.stores = info.stores;
+    S.demo = (info.demo_steps || []).length > 0;
     S.store = info.stores[0].key;
     await reload();
   } catch (error) {

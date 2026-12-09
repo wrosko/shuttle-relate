@@ -29,12 +29,19 @@ field, three accent colours, uppercase micro-labels, boxed statistics, cards on 
 A guided story is the default view, one idea per screen, each with one picture of at most a
 dozen boxes drawn from the loaded memory store (nothing about the demo is hard-coded):
 
-1. A new question: two models each write a query, they agree, the query is kept.
-2. Asked again: a similar question is answered from memory; time and cost beside the first.
-3. No guessing: a question with two readings goes back to the agent; its choice is kept.
-4. Why this answer: the path from answer to judgments, query, reason to trust and fields.
-5. What breaks if: everything that depends on one field.
-6. Then it changes: the field is renamed and the stale stored query is stopped.
+1. A new question: one agent asks; two models each write a query, they agree, the query is kept.
+2. Another agent asks: a similar question is answered from memory; time and cost beside the first.
+3. Why this answer: the path from answer to judgments, query, reason to trust and fields.
+4. What breaks if: everything that depends on one field.
+5. Then it changes: the field is renamed and the stale stored query is stopped.
+6. No guessing: a question with two readings goes back to the agent; its choice is kept as a
+   definition with who made it.
+7. An agent teaches: a miss handed back, the agent's own query checked once, kept and reused.
+
+The order follows the pitch: worked out once, reused by every agent, with the path to why.
+Who asked is shown wherever the store has it. A first ask's one-off prompt-cache write is
+shown apart from its cost and left out of the first-against-again comparison, which is
+worded for the one pair on screen.
 
 Steps that the store cannot show are left out. The last step leads to "Ask it yourself":
 with model keys, a live ask box that runs the real pipeline on one worker thread, shows the

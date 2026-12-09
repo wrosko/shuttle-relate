@@ -32,6 +32,7 @@ from shuttle.explorer.live import Busy, CapReached, Live, LiveOff
 from shuttle.graph import drift, explore
 from shuttle.graph.registry import TemplateStore
 from shuttle.graph.store import Connection, connect
+from shuttle.providers import cache_write_premium_usd
 
 HOST = "127.0.0.1"  # the only address the explorer ever binds
 PAGE = "index.html"
@@ -115,9 +116,11 @@ class Explorer:
             raise NotFound(f"no such endpoint: {path}")
         if self.live is None:
             raise LiveOff(Live(None).why_off())
+        caller = body.get("caller")
+        caller = " ".join(caller.split())[:60] if isinstance(caller, str) else ""
         if path == "/api/ask":
-            return self.live.ask(_text(body, "question"))
-        return self.live.resolve(_text(body, "answer_id"), _text(body, "choice"))
+            return self.live.ask(_text(body, "question"), caller)
+        return self.live.resolve(_text(body, "answer_id"), _text(body, "choice"), caller)
 
     def _routes(self) -> dict[str, Callable[[Mapping[str, str]], Any]]:
         return {
@@ -147,7 +150,7 @@ class Explorer:
     def _story(self, query: Mapping[str, str]) -> Any:
         key = self.store(query.get("store", "")).key
         with self.reading(key) as (_, conn):
-            events = views.timeline(explore.history(conn))["events"]
+            events = views.timeline(_history(conn))["events"]
             first = next((e for e in events if e["path"] == "writers"), None)
             kept = explore.kept_as(conn, views.split_ref(first["id"])[1]) if first else []
             fields = explore.fields(conn)
@@ -157,7 +160,13 @@ class Explorer:
                 if settled is not None
                 else []
             )
-        return views.story(events, kept, fields, self._change(key), settled_as)
+            ran = views.first_taught(events)
+            taught_as = (
+                explore.kept_as(conn, views.split_ref(events[ran]["id"])[1])
+                if ran is not None
+                else []
+            )
+        return views.story(events, kept, fields, self._change(key), settled_as, taught_as)
 
     def _change(self, but: str) -> dict[str, Any] | None:
         """The first other store that recorded a schema change (the demo's changed copy)."""
@@ -172,7 +181,11 @@ class Explorer:
 
     def _fields(self, query: Mapping[str, str]) -> Any:
         with self.reading(query.get("store", "")) as (_, conn):
-            return {"fields": explore.fields(conn)}
+            fields = explore.fields(conn)
+            standing = explore.definitions(conn)
+        for item in fields:
+            item["definitions"] = views.definitions_for(standing, [item["key"]])
+        return {"fields": fields}
 
     def _map(self, query: Mapping[str, str]) -> Any:
         with self.reading(query.get("store", "")) as (_, conn):
@@ -180,7 +193,7 @@ class Explorer:
 
     def _timeline(self, query: Mapping[str, str]) -> Any:
         with self.reading(query.get("store", "")) as (_, conn):
-            history = explore.history(conn)
+            history = _history(conn)
         return views.timeline(history)
 
     def _why(self, query: Mapping[str, str]) -> Any:
@@ -196,6 +209,9 @@ class Explorer:
         with self.reading(query.get("store", "")) as (_, conn):
             found = _found(lambda: explore.element(conn, _need(query, "element")))
             out = views.impact(found)
+            out["definitions"] = views.definitions_for(
+                explore.definitions(conn), [found["element"]["key"]]
+            )
         out["cypher"] = explore.STATEMENTS["impact"]
         out["parameters"] = {"graph": found["element"]["graph"], "name": found["element"]["name"]}
         return out
@@ -205,6 +221,9 @@ class Explorer:
         with self.reading(query.get("store", "")) as (_, conn):
             record = _found(lambda: TemplateStore(conn, read_only=True).get(template_id))
             context = explore.template_context(conn, template_id)
+            standing = views.definitions_for(
+                explore.definitions(conn), [e["key"] for e in context["elements"]]
+            )
             ids = [views.ref("Template", template_id)]
             ids += [views.ref("SchemaElement", e["key"]) for e in context["elements"]]
             ids += [views.ref("Answer", s["answer"]) for s in context["served"]]
@@ -225,7 +244,10 @@ class Explorer:
             "trust": record.trust,
             "trust_reasons": list(record.trust_reasons),
             "status": record.status,
-            "written_by": record.proposed_by.removeprefix("writer:"),
+            "written_by": record.proposed_by.removeprefix("writer:").removeprefix("agent:"),
+            "taught": record.proposed_by.startswith("agent:"),
+            "checked": any(e.kind == "verified" for e in record.evidence),
+            "definitions": standing,
             "at": record.at,
             "usage_count": record.usage_count,
             "reuse_count": record.reuse_count,
@@ -263,6 +285,18 @@ class Explorer:
         ids += [views.ref("Evidence", e["id"]) for e in out["demoted"]]
         out["highlight"] = list(dict.fromkeys(ids))
         return out
+
+
+def _history(conn: Connection) -> dict[str, Any]:
+    """The ask history, with what a cold prompt cache added to each writer call."""
+    history = explore.history(conn)
+    for j in history["judgments"]:
+        j["one_off_usd"] = (
+            cache_write_premium_usd(j["model"] or "", j["cache_write_tokens"] or 0)
+            if j["kind"] == "generate"
+            else 0.0
+        )
+    return history
 
 
 def _text(body: Mapping[str, Any], name: str) -> str:

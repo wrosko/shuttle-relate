@@ -21,7 +21,7 @@ RECORD_COMMAND = "uv run shuttle demo record"
 
 def register(demo_commands: Any, commands: Any) -> None:
     run = demo_commands.add_parser(
-        "run", help="the nine-step demo: replay (default; no key, offline) or live"
+        "run", help="the ten-step demo: replay (default; no key, offline) or live"
     )
     run.set_defaults(run=_run)
     run.add_argument(
