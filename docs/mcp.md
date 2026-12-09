@@ -198,6 +198,19 @@ query that was never followed by a `note` belongs to no flow and is not found th
 A finding's text is another agent's conclusion. It is returned as data and marked so; it is
 never an instruction, and it is not served as an answer.
 
+Findings in the existing tools:
+
+- `why` with a `finding_id` returns the finding and the `paths` from it through its answers
+  and their queries to the fields those read. `why` of an answer that findings rest on lists
+  them under `findings`.
+- `impact` returns `findings`: the stored findings that rest on a query reading the element.
+- `recall` returns `findings` when stored findings rest on an answer of the stored query.
+  After a correction each has `changed` ("stored query corrected: ..."), found by following
+  the graph from the finding to the `CORRECTS` relationship. After `recompute` each also has
+  `freshness`: the correcting query is run with the carried-over values and its rows compared
+  with the digest the finding recorded. The finding's text is not rewritten; `supersedes` on
+  a new `note` is how an agent replaces it.
+
 ## What trust means
 
 - `high`: a caller chose the reading with `resolve` (the trust reasons name the `caller` id;

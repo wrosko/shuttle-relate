@@ -180,6 +180,20 @@ def with_findings(data: dict[str, Any], hits: Sequence[Hit]) -> dict[str, Any]:
     return {**data, "findings": brief_findings(hits), "findings_note": BRIEF_NOTE}
 
 
+def why_dict(trail: dict[str, Any]) -> dict[str, Any]:
+    """`why` of a finding: the finding, and the distinct paths from it to the fields its
+    queries read (each as the names along the path and the relationship types)."""
+    paths, seen = [], set()
+    for path in trail["paths"]:
+        if path["nodes"][-1]["label"] != "SchemaElement":
+            continue
+        names = [f"{n['label']}: {str(n['name'])[:80]}" for n in path["nodes"]]
+        if tuple(names) not in seen:
+            seen.add(tuple(names))
+            paths.append({"path": names, "types": list(path["types"])})
+    return {"finding": finding_dict(trail["finding"]), "paths": paths}
+
+
 def rerun_dict(done: Rerun) -> dict[str, Any]:
     """The outcome of `rerun`."""
     steps = []

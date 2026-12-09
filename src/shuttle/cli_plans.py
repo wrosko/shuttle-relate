@@ -7,7 +7,7 @@ import argparse
 import json
 from typing import Any
 
-from shuttle import cli_targets
+from shuttle import cli_findings, cli_targets, findings
 from shuttle.config import load_settings
 from shuttle.errors import ConfigError, ShuttleError
 from shuttle.graph import drift, provenance
@@ -126,10 +126,23 @@ def _why(args: argparse.Namespace) -> None:
     from shuttle import cli
 
     ledger = cli._ledger(args, load_settings(), write=False)
+    if findings.is_finding(ledger, args.answer_id):  # a finding id: its own trail
+        found = findings.why_dict(findings.why(ledger, args.answer_id))
+        if args.json:
+            return _dump(found)
+        for line in cli_findings.finding_lines(found["finding"]):
+            print(line)
+        for path in found["paths"]:
+            print("  path: " + " -> ".join(path["path"]))
+        return None
     trail = provenance.why(ledger.conn, args.answer_id)
+    resting = findings.resting_on_answer(ledger, args.answer_id)
     if args.json:
-        _dump(trail)
-        return
+        _dump({**trail, "findings": resting} if resting else trail)
+        return None
+    for item in resting:
+        print(f'finding {item["finding_id"][:8]} rests on this answer: "{item["title"]}" '
+              f"(by {item['by']})")  # fmt: skip
     print(f"question: {trail['question']}")
     print(f"status: {trail['status']}"
           + (f" via {trail['path']}; trust: {trail['trust']}; {trail['row_count']} rows"
@@ -190,15 +203,20 @@ def _impact(args: argparse.Namespace) -> None:
         )
         return _dump(found) if args.json else cli_meanings.print_rests_on(found)
     reach = provenance.impact(ledger.conn, graph, args.element)
+    resting = findings.resting_on_element(ledger, graph, args.element)
     if args.json:
-        _dump(reach)
+        _dump({**reach, "findings": resting})
         return
+    for item in resting:
+        print(f'finding {item["finding_id"][:8]}  through {", ".join(item["through"])}  '
+              f'"{item["title"]}" (by {item["by"]})')  # fmt: skip
     for row in reach["detail"]:
         print(f"template {row['template']}  through {row['through']}  {row['question']}")
     print(f"{len(reach['templates'])} templates, {len(reach['answers'])} past answers and "
           f"{len(reach['plans'])} plans depend on {args.element}"
           + (f" (via {', '.join(sorted(reach['via']))})" if reach["via"] else "")
-          + "; past answers are those served from the templates")  # fmt: skip
+          + "; past answers are those served from the templates"
+          + (f"; {len(resting)} findings rest on it" if resting else ""))  # fmt: skip
     if not reach["templates"]:
         print(f"(no stored template of {graph} uses {args.element}; names are case-sensitive: "
               "Label, REL_TYPE or Label.property)")  # fmt: skip

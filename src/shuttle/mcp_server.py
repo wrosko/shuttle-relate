@@ -160,7 +160,9 @@ WHY = (
     "Everything one answer rests on, from `answer_id`: the question, query, params, reading, "
     "trust, every decision (with any correction), the template, its evidence, the schema "
     "elements it uses (and whether each is still in the graph), plans that used it, and what it "
-    "replaces or was replaced by. Fuller than `explain`; read-only."
+    "replaces or was replaced by. Fuller than `explain`; read-only. Given a `finding_id` "
+    "instead: the finding, the answers and queries it rests on, and the `paths` from it to the "
+    "fields those queries read. An answer that findings rest on lists them in `findings`."
 )
 RECALL = (
     "Every answer that rested on one stored query (`template_id`, or a unique start of it): "
@@ -172,13 +174,17 @@ RECALL = (
     "the other one is approved in your name (`caller`), and every answer that rested on it is "
     "marked. With `recompute`, those answers are run again with the correcting query from the "
     "values already stored: no model call. `dry_run` reports what would happen and writes "
-    "nothing. Nothing is deleted."
+    "nothing. Nothing is deleted. `findings` lists the stored findings that rest on an answer "
+    "of this query (`changed` says the query was corrected under them); after `recompute` "
+    "each has `freshness`: whether its supporting rows are the same with the correcting query. "
+    "A finding's text is never rewritten."
 )
 IMPACT = (
     "What renaming or removing a schema `element` (a label, a relationship type or "
     "`Owner.property`) would reach: `templates`, past `answers`, `plans` and `detail` "
-    "(per template: `through` = the element it uses). Use before changing the graph, or to "
-    "see what a schema change broke. Read-only."
+    "(per template: `through` = the element it uses), and `findings`: stored findings that "
+    "rest on a query reading the element. Use before changing the graph, or to see what a "
+    "schema change broke. Read-only."
 )
 DRIFT = (
     "Compare the live schema with the last stored snapshot. Returns `baseline` (no snapshot "
@@ -552,7 +558,14 @@ def build_server(
 
     @server.tool(name="why", description=WHY)
     async def why(answer_id: str) -> dict[str, Any]:
-        return guarded(lambda: _plain(provenance.why(ledger.conn, answer_id)))
+        def run() -> dict[str, Any]:
+            if findings.is_finding(ledger, answer_id):  # a finding id: its own trail
+                return _plain(findings.why_dict(findings.why(ledger, answer_id)))
+            trail = _plain(provenance.why(ledger.conn, answer_id))
+            resting = findings.resting_on_answer(ledger, answer_id)
+            return {**trail, "findings": resting} if resting else trail
+
+        return guarded(run)
 
     @server.tool(name="recall", description=RECALL)
     async def recall_tool(
@@ -574,7 +587,12 @@ def build_server(
                 out["recompute"] = recall.recompute(
                     ledger, graph, template_id, settings, dry_run=dry_run
                 )
-            return _plain({**recall.report(ledger.conn, template_id), **out})
+            report = recall.report(ledger.conn, template_id)
+            # findings that rest on an answer of this stored query, by path; after a
+            # recompute their queries are run again to say whose supporting rows changed
+            checked = graph if recompute and not dry_run else None
+            resting = findings.resting_on_template(ledger, checked, report["id"], None, settings)
+            return _plain({**report, **out, **({"findings": resting} if resting else {})})
 
         return guarded(run)
 
@@ -584,6 +602,7 @@ def build_server(
             lambda: {
                 "element": element,
                 **_plain(provenance.impact(ledger.conn, store(target).name, element)),
+                "findings": findings.resting_on_element(ledger, store(target).name, element),
             }
         )
 

@@ -7,7 +7,7 @@ import argparse
 import json
 from typing import Any
 
-from shuttle import recall
+from shuttle import findings, recall
 from shuttle.config import load_settings
 from shuttle.errors import ConfigError
 from shuttle.graph import blindspots
@@ -68,6 +68,10 @@ def _recall(args: argparse.Namespace) -> None:
                 dry_run=args.dry_run,
             )  # fmt: skip
         out["report"] = recall.report(ledger.conn, args.template_id)
+        checked = graph if args.recompute and not args.dry_run else None
+        resting = findings.resting_on_template(ledger, checked, out["report"]["id"])
+        if resting:
+            out["findings"] = resting
     finally:
         ledger.close()
     if args.json:
@@ -83,6 +87,8 @@ def _recall(args: argparse.Namespace) -> None:
     if "recompute" in out:
         for line in recompute_lines(out["recompute"]):
             print(line)
+    for line in finding_lines(out.get("findings", ())):
+        print(line)
 
 
 def report_lines(report: dict[str, Any]) -> list[str]:
@@ -125,6 +131,19 @@ def report_lines(report: dict[str, Any]) -> list[str]:
         lines += [f"    run with {recall.filled_text(v)}" for v in link.get("filled", [])]
     for link in report["corrects"]:
         lines.append(f'  corrects {link["id"][:8]} "{link["question"]}" (by {link["by"]})')
+    return lines
+
+
+def finding_lines(resting: Any) -> list[str]:
+    """The findings that rest on a stored query, as terminal lines."""
+    lines = []
+    for item in resting:
+        said = f'finding {item["finding_id"][:8]} "{item["title"]}" (by {item["by"]}) rests on it'
+        if item["changed"]:
+            said += "; rests on something that changed (" + "; ".join(item["changed"]) + ")"
+        if "freshness" in item:
+            said += f"; supporting rows now: {item['freshness']} ({item['detail']})"
+        lines.append(said)
     return lines
 
 

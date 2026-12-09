@@ -691,6 +691,8 @@ def resting_on_template(
     for row in store.on_template(ledger.conn, template_id):
         item = {"finding_id": row["id"], "title": row["title"], "kind": row["kind"],
                 "by": ", ".join(row["by"]), "at": row["at"], "answers": row["answers"]}  # fmt: skip
+        marks = finding_of(store.get(ledger.conn, row["id"])).changed
+        item["changed"] = sorted({f"{c.what}: {c.name}" for c in marks})
         if graph is not None:
             fresh = freshness(row["id"], graph, ledger, settings, ask_settings)
             item["freshness"] = fresh.status
@@ -722,6 +724,17 @@ def why(ledger: Ledger, ref: str) -> dict[str, Any]:
     answers and their queries to the fields those read."""
     finding = get(ledger, ref)
     return {"finding": finding, "paths": store.why_paths(ledger.conn, finding.id)}
+
+
+def is_finding(ledger: Ledger, ref: str) -> bool:
+    """Whether `ref` names a stored finding (an id or a unique start of one)."""
+    if len(ref or "") < 6:
+        return False
+    try:
+        store.resolve(ledger.conn, ref)
+    except LedgerError:
+        return False
+    return True
 
 
 # --------------------------------------------------------------------------- rerun

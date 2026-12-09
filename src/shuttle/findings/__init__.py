@@ -8,6 +8,7 @@ from shuttle.findings.flow import (
     for_brief,
     freshness,
     get,
+    is_finding,
     listed,
     note,
     rerun,
@@ -41,6 +42,7 @@ from shuttle.findings.present import (
     hit_dict,
     noted_dict,
     rerun_dict,
+    why_dict,
     with_findings,
 )
 
@@ -70,6 +72,7 @@ __all__ = [
     "freshness",
     "freshness_dict",
     "get",
+    "is_finding",
     "hit_dict",
     "listed",
     "note",
@@ -80,5 +83,6 @@ __all__ = [
     "resting_on_element",
     "resting_on_template",
     "why",
+    "why_dict",
     "with_findings",
 ]
