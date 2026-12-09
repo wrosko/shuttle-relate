@@ -21,10 +21,11 @@ from shuttle.contracts import (
 )
 from shuttle.errors import ProviderError, QuotaError, ReplayMissError
 from shuttle.providers.base import Provider
+from shuttle.providers.embedding import LocalEmbedding
 from shuttle.providers.replay import ReplayProvider
 
 
-class RecordedFirstProvider:
+class RecordedFirstProvider(LocalEmbedding):
     """Serves each judgment from recorded decisions when one exists, else asks `live`.
 
     Used to recompile after a correction: unchanged decisions (and the human correction, which
@@ -63,7 +64,7 @@ class RecordedFirstProvider:
             return self._live.generate(prompt, schema)
 
 
-class CachedDecisions:
+class CachedDecisions(LocalEmbedding):
     """An on-disk cache in front of a `decide` backend, with a hard spend cap.
 
     One JSON line per call, keyed by model + state + questions, so a rerun of an evaluation
@@ -150,7 +151,7 @@ class CachedDecisions:
         return self._inner.generate(prompt, schema)
 
 
-class CachedGenerations:
+class CachedGenerations(LocalEmbedding):
     """An on-disk cache in front of a `generate` backend, with a hard spend cap.
 
     The counterpart of `CachedDecisions`: one JSON line per call, keyed by model + prompt +

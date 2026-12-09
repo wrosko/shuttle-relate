@@ -7,7 +7,7 @@ is imported anywhere else. Cost and latency come back with every result.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from shuttle.contracts import (
@@ -25,6 +25,9 @@ from shuttle.errors import ProviderError
 @runtime_checkable
 class Provider(Protocol):
     name: str
+    embedding_model: str
+
+    def embed(self, texts: Sequence[str]) -> tuple[tuple[float, ...], ...]: ...
 
     def decide(self, state: str, questions: tuple[DecisionQuestion, ...]) -> DecisionResult: ...
 

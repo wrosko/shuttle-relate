@@ -16,13 +16,14 @@ from shuttle.contracts import (
     Prompt,
 )
 from shuttle.errors import ProviderError
+from shuttle.providers.embedding import HashEmbedding
 
 Scripted = str | bool | float | tuple[str, float] | None
 DecisionScript = Mapping[str, Scripted] | Callable[[str, DecisionQuestion], Scripted]
 GenerationScript = Sequence[Mapping[str, Any] | None] | Callable[[Prompt], Mapping[str, Any] | None]
 
 
-class FakeProvider:
+class FakeProvider(HashEmbedding):
     """Answers from a script.
 
     `decisions` maps a question id to a choice: an option id, `(option id, probability)`, a

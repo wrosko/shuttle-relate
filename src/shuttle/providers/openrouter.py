@@ -23,13 +23,14 @@ from shuttle.contracts import (
 )
 from shuttle.errors import ProviderError, QuotaError
 from shuttle.providers.base import check_questions, local_answer
+from shuttle.providers.embedding import LocalEmbedding
 
 URL = "https://openrouter.ai/api/alpha/decisions"
 MAX_OPTION_ID = 128  # longer ids are rejected upstream for some models
 RETRY_STATUS = {408, 429, 500, 502, 503, 504}
 
 
-class OpenRouterDecisions:
+class OpenRouterDecisions(LocalEmbedding):
     name = "openrouter"
 
     def __init__(

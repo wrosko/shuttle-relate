@@ -16,6 +16,7 @@ import anthropic
 
 from shuttle.contracts import DecisionQuestion, DecisionResult, GenerationResult, Prompt, Usage
 from shuttle.errors import ProviderError, QuotaError
+from shuttle.providers.embedding import LocalEmbedding
 
 # USD per token: (input, output, cache read). Cache writes (5 min) cost 1.25x input.
 # claude-haiku-5-5 has a second rate card for prompts over 100K tokens.
@@ -44,7 +45,7 @@ def cost_usd(model: str, usage: Usage) -> float:
     )
 
 
-class AnthropicGenerate:
+class AnthropicGenerate(LocalEmbedding):
     name = "anthropic"
 
     def __init__(

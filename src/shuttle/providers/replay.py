@@ -17,11 +17,12 @@ from shuttle.contracts import (
 )
 from shuttle.errors import ReplayMissError
 from shuttle.providers.base import check_questions
+from shuttle.providers.embedding import LocalEmbedding
 
 GENERATE_KIND = "generate"
 
 
-class ReplayProvider:
+class ReplayProvider(LocalEmbedding):
     """Looks each request up by its replay key (state + question, or prompt + schema).
 
     Build it from `Ledger.iter_decisions()`. Superseded records are skipped, so a human

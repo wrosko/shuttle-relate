@@ -15,13 +15,14 @@ from shuttle.contracts import (
 )
 from shuttle.errors import ConfigError, MissingKeyError, ProviderError
 from shuttle.providers.base import Provider
+from shuttle.providers.embedding import LocalEmbedding
 from shuttle.providers.fake import FakeProvider
 from shuttle.providers.replay import ReplayProvider
 
 __all__ = ["FakeProvider", "Provider", "ReplayProvider", "RoutedProvider", "build_provider"]
 
 
-class LazyGenerate:
+class LazyGenerate(LocalEmbedding):
     """A `generate` backend built on first use, so a run the registry answers needs no writer
     key. A missing key surfaces as a ProviderError (a refusal that names the variable)."""
 
@@ -43,7 +44,7 @@ class LazyGenerate:
         return self._inner.generate(prompt, schema)
 
 
-class RoutedProvider:
+class RoutedProvider(LocalEmbedding):
     """One Provider made of a `decide` backend and a `generate` backend."""
 
     def __init__(self, decider: Provider, generator: Provider):

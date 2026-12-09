@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 import relate
 
 from shuttle.graph.ledger import Ledger
+
+# Tests never load embedding weights; opt in with SHUTTLE_EMBEDDER unset and SHUTTLE_REAL_EMBED=1.
+if os.environ.get("SHUTTLE_REAL_EMBED") != "1":
+    os.environ["SHUTTLE_EMBEDDER"] = "hash"
 
 MOVIES = [
     """CREATE (keanu:Person:Actor {name: 'Keanu Reeves', born: 1964}),

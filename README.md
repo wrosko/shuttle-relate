@@ -242,6 +242,120 @@ uv run python scripts/stream.py --store northwind.rl --questions northwind.jsonl
 `--generator recorded.jsonl` plugs a recorded miss path (`question`, `cypher`, `params` per
 line) into the generator rung, so `--order registry,generator` can be measured the same way.
 
+## Compound questions, provenance and drift
+
+Complex questions are built from recurring lookups, so reuse pays most at the sub-question
+level. `shuttle compound` (Python: `shuttle.plan.ask_compound`) takes one question and returns
+every sub-answer with its path, trust, reading and rows as one machine-readable bundle. It does
+not write a prose answer unless `--synthesize` is given: the caller is an agent.
+
+1. **route** (one decision call): is the question compound, and which registered template does
+   lookup 1..6 (one `choice` per lookup over the template list, plus "none" and "unlisted").
+2. **expand** (one decision call): which grounded values the question gives for each routed
+   template's parameters, one yes/no per value, so "compare A and B" becomes the same lookup
+   twice. A parameter with no value in the question is filled from an earlier step's rows by
+   one more decision (sequential dependencies).
+3. Each sub-question, phrased as the template's own question with the values in place, goes
+   through `ask` (registry, then writers, then refusal), so it is recorded, explained and
+   reused like any other answer.
+4. Only when a part has no template or cannot be instantiated does one `generate` call
+   (`claude-haiku-5-5`, stable instructions and schema first for prompt caching) write the
+   sub-questions, with `{{s1.column}}` placeholders for values an earlier step finds.
+
+The plan is stored in the ledger store as a graph: `(:Plan)-[:PLANS]->(:Question)`,
+`(:Plan)-[:HAS_STEP]->(:Step)-[:ANSWERED_BY]->(:Answer)`, `(:Step)-[:DEPENDS_ON]->(:Step)`,
+`(:Step)-[:ROUTED_TO]->(:Template)`, `(:Plan)-[:RESTS_ON]->(:Decision)`. A judgment the ledger
+already holds for the same state is served from it, so asking a compound question again makes
+no model call while the registry is unchanged.
+
+```sh
+uv run shuttle compound "Between A and B, who has the larger ARR, and what does each owe?" \
+    --store graph.rl [--json] [--synthesize] [--no-proposer] [--dry-run]
+uv run shuttle plan show PLAN_ID            # the step DAG: dependencies, reuse, trust
+uv run shuttle plan list
+uv run shuttle plan replay --store graph.rl # re-derive every plan: zero model calls
+uv run shuttle why ANSWER_ID [--json]       # decisions, template, evidence, schema elements, plans
+uv run shuttle impact Customer.region --graph NAME   # templates, past answers and plans it reaches
+uv run shuttle drift --store graph.rl [--dry-run]    # diff the live schema against the snapshot
+```
+
+`why`, `impact`, the "what to recompute after a correction" query and the plan DAG are each
+one Cypher statement over the ledger store (`shuttle.graph.provenance`: quantified path
+patterns such as `-[:SUPERSEDES]->+` and `<-[:PROPERTY_OF]-{0,1}`, `SHORTEST 1`,
+`CALL (x) { ... UNION ... }`, and `COLLECT {}` / `COUNT {}` / `EXISTS {}` subqueries).
+
+`drift` keeps a snapshot of the data graph's schema in the ledger store as `SchemaElement`
+nodes (the same nodes templates point at with `USES`), with a description and sampled values
+for every property. A later run diffs the live schema against it, proposes renames (a removed
+and an added property of one owner whose sampled values overlap by 80% or more), records
+"contradiction" evidence by `schema-drift` on every template that uses a removed element (its
+trust drops to low and `ask` stops serving it), marks the elements as gone and takes a new
+snapshot. `--dry-run` only reads.
+
+For large registries a hybrid shortlist runs before the template decision
+(`shuttle.graph.retrieval`): one Cypher statement that fuses a full-text `SEARCH`, a vector
+`SEARCH` and a schema-graph source (schema elements matched by name and sample values, then
+`USES`) by reciprocal rank, with the servable filter applied before each `LIMIT`. It is used
+only above `RetrievalSettings.above` templates (default 150); below that the decision model
+sees every template, which measured best. Embeddings are local and optional:
+`uv sync --extra embed` installs `model2vec` (`minishlab/potion-base-8M`, 256 dimensions);
+without it a deterministic hashed bag-of-words stands in, and the full-text and schema-graph
+sources need no embedder at all.
+
+### Compound questions, measured
+
+Measured on 2026-12-09 on the synthetic company graph (about 5,000 nodes) with
+`google/gemini-decision-1`, default settings, each condition run once. 40 compound questions
+(10 kinds, 2 to 4 gold lookups each, 92 gold lookups, 168 gold key facts) written by a
+separate evaluation harness; the registry was seeded with the gold query of one other question
+per shape (73 templates; no seed question is in the evaluated sets). The writer and the
+proposer were off for this run (no generative model was available), so a part without a
+usable template was refused. Thresholds were not tuned on these questions; wiring was checked
+on 4 other hand-written questions. Nobody checked answers by hand.
+
+| | pass 1 | pass 2 (same questions again) |
+| --- | --- | --- |
+| questions | 40 | 40 |
+| templates used = gold shapes (exact set) | 40 (100%) | 40 |
+| same lookups with the same parameters | 31 (77.5%) | 31 |
+| gold lookups whose rows a step returned | 85 of 92 (92.4%) | 85 of 92 |
+| steps answered from the registry | 90 of 97 (92.8%) | 90 of 97 |
+| every step answered | 34 (85%) | 34 |
+| key facts in the bundle as a cell | 128 of 168 (76.2%) | same |
+| key facts as a cell, a row count or a column sum | 142 of 168 (84.5%) | same |
+| questions with every key fact found | 22 (55%) | 22 |
+| decision calls per question | 5.9 | 0 |
+| generation calls per question | 0 | 0 |
+| cost per question | $0.0030 | $0 |
+| latency, median / p95 | 1.98 s / 3.62 s | 0.12 s / 0.18 s |
+
+Pass 2 is served from recorded judgments. The harness's "repeat" set contains 23 of these
+questions verbatim; asked afterwards they also made no model call. `plan replay` re-derived
+all 103 plans with 0 divergences and 0 model calls. The key facts not found are mostly
+comparisons and differences the calling agent is meant to compute from the rows (which entity
+is larger, a difference of two totals); the misses in lookups are a value expansion that produced extra lookups (3 questions), a
+refused sub-question in the four "generally available features" questions, one date boundary
+filled a day off, and two other questions with a refused step. The causes were not analysed
+further.
+
+Schema drift on a copy of the same store and ledger: `Customer.region` renamed to `geo` and
+every `Repo` node deleted. `drift` reported 1 element added, 9 removed, the rename (overlap
+100%), and demoted 8 of 73 templates; a question the registry had answered at high trust
+before the change was refused after it; a second `drift` run reported no change.
+
+```sh
+uv run python scripts/compound_eval.py --store company.rl --seed-questions questions.jsonl \
+    --compound compound.jsonl --exclude-sources single.jsonl repeat.jsonl dev.jsonl --passes 2 \
+    --follow repeat.jsonl --cache ~/.cache/shuttle-eval/compound-decisions.jsonl --out out.jsonl
+# with a generative model available, also measure the proposer and the writers (cached, capped):
+#   ... --proposer --writer --generate-cache ~/.cache/shuttle-eval/compound-generations.jsonl
+uv run shuttle drift --store copy/company.rl --ledger copy/ledger.rl   # before and after a change
+```
+
+Not measured: the proposer (sub-questions written by the generative model), the writers on
+sub-questions with no template, and the prose synthesis. They are covered by tests with a
+scripted provider only.
+
 Layout:
 
 - `src/shuttle/contracts.py`: the frozen dataclasses every layer exchanges.
@@ -249,12 +363,14 @@ Layout:
 - `src/shuttle/providers/`: the only place model APIs are called (`decide`, `generate`);
   `layered.py` adds recorded-first lookup and the on-disk decision cache.
 - `src/shuttle/graph/`: the only place Cypher is written (store access, schema reader, value
-  grounding, ledger, template registry store).
+  grounding, ledger, template registry store, plans, provenance, drift, retrieval).
 - `src/shuttle/registry/`: template parsing, registration, shortlist, matching, slot filling.
 - `src/shuttle/misspath/`: the writers (prompt, checks, repair, agreement).
 - `src/shuttle/trust.py`, `compare.py`, `present.py`: the trust rule, result comparison, and
   outcomes as JSON.
 - `src/shuttle/mcp_server.py`, `docs/mcp.md`: the MCP server and how to connect an agent.
 - `src/shuttle/grammar/`: the optional slot grammar (plan, pure compiler, decision rounds).
+- `src/shuttle/plan/`: compound questions (decompose, run, replay, scoring); `cli_plans.py`:
+  their commands. `src/shuttle/retrieve.py`: the optional hybrid shortlist.
 - `src/shuttle/pipeline.py`: `ask`, `resolve`, `explain`, `correct`, `recompile`, `replay`.
 - `src/shuttle/evaluation.py`, `scripts/eval.py`, `scripts/stream.py`: measurement.

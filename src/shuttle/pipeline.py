@@ -89,6 +89,7 @@ from shuttle.registry import (
     verify_result,
 )
 from shuttle.registry.match import STATE
+from shuttle.retrieve import RetrievalSettings, shortlist_templates
 from shuttle.text import content_tokens
 from shuttle.trust import standing
 
@@ -108,6 +109,7 @@ class AskSettings:
     statement_timeout_s: int = 10
     row_cap: int = 200
     writer: WriterSettings | None = None
+    retrieval: RetrievalSettings | None = field(default_factory=RetrievalSettings)
 
 
 def settings_json(settings: AskSettings) -> str:
@@ -131,6 +133,7 @@ def settings_from_json(text: str) -> AskSettings:
         statement_timeout_s=raw.get("statement_timeout_s", 10),
         row_cap=raw.get("row_cap", 200),
         writer=build(WriterSettings, raw["writer"]) if raw.get("writer") else None,
+        retrieval=build(RetrievalSettings, raw["retrieval"]) if raw.get("retrieval") else None,
     )
 
 
@@ -267,6 +270,10 @@ def ask(
         settings_id = ledger.record_settings(settings_json(settings))
     declined: list[tuple[str, Declined]] = []
     templates = TemplateStore(ledger.conn, read_only=True).list(graph.name, as_of=as_of)
+    templates = shortlist_templates(
+        question, templates, ledger.conn, provider, settings.retrieval,
+        writable=record and not ledger.read_only,
+    )  # fmt: skip
     order = settings.order
     gate = (  # one more decision after a registry miss, before a paid writer is called
         built_in
