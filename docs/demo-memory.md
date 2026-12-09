@@ -135,13 +135,14 @@ numbers before its ten-step replay.
 
 | # | Step | True numbers |
 | --- | --- | --- |
-| 1 | The memory: what three agents built, as one graph | 3 agents, 225 asks, 66 stored queries, 95 of 242 answers from memory |
-| 2 | Asked once, known to all: an agent asks, the memory answers, and the path says why | the most reused stored query answered 18 questions from 3 agents |
-| 3 | A blind spot: one agent read a word its own way | 5 answers rested on it, given to 2 agents |
-| 4 | A second opinion: another agent read the same word differently | 2 hops away, through `Subscription.billing_cycle` |
-| 5 | Corrected once | 5 answers marked, 5 recomputed with segment Enterprise, 0 model calls |
+| 0 | Landing: one sentence and five boxes | 3 agents, 225 questions, 66 stored queries |
+| 1 | Reuse: an agent asks, the memory answers, and the path says why | the most reused stored query answered 18 questions from 3 agents |
+| 2 | A note: one agent read a word its own way | 5 answers used it, given to 2 agents |
+| 3 | The other reading: another agent read the same word differently | 2 hops away, through `Subscription.billing_cycle` |
+| 4 | One correction | 5 answers marked, 5 recomputed with segment Enterprise, 0 model calls; the two readings sum to ARR 209,706 and 187,404 |
+| 5 | The whole memory, as one graph | 66 stored queries, 95 of 242 answers from memory |
 | 6 | A field is renamed: `Customer.name` | 20 stored queries read it, 13 past answers came from them, 20 stopped |
-| 7 | Ask it yourself | live with keys; without keys the recorded questions play |
+| 7 | Try it | live with keys; without keys the recorded questions come first |
 
 The older seven-step story (two writers agree, reuse, why, rename, no guessing, teaching)
-replays a separate ten-step recording and is under "Step by step".
+replays a separate ten-step recording and is under "More", as "The pipeline, step by step".

@@ -19,17 +19,20 @@ from __future__ import annotations
 
 import shutil
 from dataclasses import dataclass, field
+from dataclasses import field as _field
 from pathlib import Path
 from typing import Any
 
 from shuttle import recall
-from shuttle.errors import ShuttleError
+from shuttle.contracts import CompiledQuery, QuerySource
+from shuttle.errors import ShuttleError, StoreError
 from shuttle.explorer import views
 from shuttle.explorer.server import weave_of
 from shuttle.graph import blindspots, connect, demo_change, drift, explore, weave
 from shuttle.graph.dumpio import load_dump
 from shuttle.graph.ledger import Ledger
 from shuttle.graph.registry import TemplateStore, element_key
+from shuttle.graph.store import run_query
 from shuttle.pipeline import AskSettings, open_graph
 
 DUMP_NAME = "memory.jsonl.gz"
@@ -75,6 +78,7 @@ class Tour:
     graph: str = ""
     stopped: int = 0
     stopped_answers: int = 0
+    readings: list[dict[str, Any]] = _field(default_factory=list)  # what each reading returns
 
 
 def subject_of(conn: Any) -> dict[str, Any] | None:
@@ -141,8 +145,69 @@ def tour(memory: Path, graph_store: Path, workdir: Path) -> Tour:
         finally:
             ledger.close()
             graph.conn.close()
+        out.readings = readings(main, graph_store, out.subject, out.recomputed)
     if out.field and "." in out.field:
         _rename(out, memory, graph_store, workdir / RENAMED)
+    return out
+
+
+def _summed(columns: tuple[str, ...], rows: tuple[tuple[Any, ...], ...]) -> dict[str, float]:
+    """Each column whose values are all numbers, summed over the rows. Pure."""
+    out: dict[str, float] = {}
+    for i, name in enumerate(columns):
+        values = [row[i] for row in rows]
+        if values and all(isinstance(v, int | float) and not isinstance(v, bool) for v in values):
+            out[name] = round(sum(values), 2)
+    return out
+
+
+def readings(
+    memory: Path, graph_store: Path, subject: dict[str, Any], done: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """What the corrected stored query and the one that replaced it return for the same
+    question: each is run once, read-only, with the values its answers were run with (the
+    first recomputed answer's). Rows and the numeric columns summed; nothing is recorded.
+    Empty when there is nothing recomputed or a query does not run."""
+    items = (done or {}).get("recomputed") or []
+    if not items:
+        return []
+    first = items[0]
+    old_params = next(
+        (row["params"] for row in subject["served"] if row["answer"] == first["answer"]), None
+    )
+    conn = connect(memory, read_only=True)
+    try:
+        old = recall.find_template(conn, done["old"])
+        new = recall.find_template(conn, done["new"])
+    finally:
+        conn.close()
+    if old_params is None:
+        return []
+    old_values = {**{p.name: p.example for p in old.parameters}, **old_params}
+    data = connect(graph_store, read_only=True)
+    out = []
+    try:
+        for record, values, filled in (
+            (old, old_values, recall.by_field(old, old_values)),
+            (new, dict(first["params"]), first["filled"]),
+        ):
+            query = CompiledQuery(record.template.text, values, record.template.target,
+                                  QuerySource.REGISTRY, record.id)  # fmt: skip
+            try:
+                rows = run_query(data, query)
+            except StoreError:
+                return []
+            out.append({
+                "id": record.id,
+                "filled": filled,
+                "columns": list(rows.columns),
+                "rows": [[round(v, 2) if isinstance(v, float) else v for v in r]
+                         for r in rows.rows[:8]],  # fmt: skip
+                "row_count": len(rows.rows),
+                "summed": _summed(rows.columns, rows.rows),
+            })  # fmt: skip
+    finally:
+        data.close()
     return out
 
 
@@ -199,7 +264,13 @@ def facts(tour: Tour) -> dict[str, Any]:
         "renamed_to": f"{tour.field.rpartition('.')[0]}.{tour.renamed_to}" if tour.renamed else "",
         "stopped": tour.stopped,
         "stopped_answers": tour.stopped_answers,
+        "readings": tour.readings,
     }
+
+
+def number(value: float) -> str:
+    """A summed value as the page shows it: whole numbers plain, others with two decimals."""
+    return f"{int(value):,}" if float(value).is_integer() else f"{value:,.2f}"
 
 
 def _n(count: int, one: str, many: str = "") -> str:
@@ -259,6 +330,11 @@ def lines(tour: Tour) -> list[str]:
                 f"  {len(done['recomputed'])} recomputed from the values already stored, with "
                 f"no model call ({len(done['skipped'])} skipped)",
                 *[f"  run with {text}" for text in _runs(done)],
+                *[f"  {r['id'][:8]} returns, run once read-only with "
+                  f"{recall.filled_text(r['filled'])}: "
+                  + ", ".join(f"{k} {number(v)}" for k, v in r["summed"].items())
+                  + " (summed over its rows)"
+                  for r in tour.readings],
                 "  a second reading, not ground truth: a person or agent still decides "
                 "whether it is right",
                 f"  the same from the command line: shuttle recall {sub['id'][:8]} "

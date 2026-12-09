@@ -117,7 +117,8 @@ shortlist at any size, read-only, and prints each hit's score and which arms fou
 
 ### Blind spots, second opinions and correcting once
 
-What one agent gets wrong, the memory can find and fix for all. None of this calls a model.
+When a stored query turns out to be wrong, the answers that used it can be listed and
+recomputed. None of this calls a model.
 
 **Blind-spot notes.** When a stored query compares a field with fixed values (a string in the
 query text, or a `$parameter` compared with `=`, `IN` or `<>`), shuttle compares those values

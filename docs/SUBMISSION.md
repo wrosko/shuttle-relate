@@ -6,8 +6,7 @@ with its n and caveats.
 
 ## Tagline
 
-Agents that learn from each other, mistakes included: a shared memory of how a company's
-agents query its data, kept in one Relate graph.
+A shared memory of the queries agents write over company data.
 
 ## Description (about 200 words)
 

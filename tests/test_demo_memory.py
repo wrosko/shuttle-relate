@@ -209,6 +209,35 @@ def test_facts_are_ids_names_and_counts_read_from_the_tour(world, toured):
     assert facts["counts"] == result.counts
 
 
+def test_the_two_readings_are_each_run_once_read_only_and_their_numbers_summed(toured):
+    """The corrected stored query and the one that replaced it are run once on the data, with
+    the values their answers were run with; the data and the memory are left as they were."""
+    result, _, before, after = toured
+    assert before == after
+    old, new = result.readings
+    assert old["id"] == result.subject["id"] and new["id"] == result.opinion["id"]
+    first = result.recomputed["recomputed"][0]
+    assert new["filled"] == first["filled"]
+    for reading in result.readings:
+        assert reading["columns"] and reading["row_count"] >= len(reading["rows"])
+        numeric = [i for i, c in enumerate(reading["columns"]) if c in reading["summed"]]
+        for i in numeric:
+            total = sum(row[i] for row in reading["rows"])
+            assert abs(reading["summed"][reading["columns"][i]] - total) < 0.01
+    assert demo.facts(result)["readings"] == result.readings
+    text = "\n".join(demo.lines(result))
+    for reading in result.readings:
+        assert f"{reading['id'][:8]} returns, run once read-only" in text
+
+
+def test_only_columns_of_numbers_are_summed():
+    columns = ("product", "n", "arr", "flag")
+    rows = (("a", 2, 10.25, True), ("b", 1, 0.5, False))
+    assert demo._summed(columns, rows) == {"n": 3, "arr": 10.75}
+    assert demo._summed(columns, ()) == {}
+    assert demo.number(209706.0) == "209,706" and demo.number(1234.5) == "1,234.50"
+
+
 def test_the_numbers_of_the_tour_are_those_of_the_weave(toured):
     result, *_ = toured
     conn = connect(result.memory, read_only=True)
@@ -375,6 +404,10 @@ def test_the_committed_memory_loads_and_its_tour_tells_the_documented_story(tmp_
     asked = {str(v).casefold() for row in subject["served"] for v in row["params"].values()}
     assert filled and filled <= asked
     assert "run with" in text and "a second reading, not ground truth" in text
+    # the two readings give different results on the same data, both read from it
+    old, new = result.readings
+    assert old["id"] == subject["id"] and new["id"] == other["id"]
+    assert old["summed"] and old["summed"] != new["summed"]
 
 
 def test_the_documented_statements_are_the_ones_in_the_code():

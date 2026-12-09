@@ -43,25 +43,25 @@ Who asked is shown wherever the store has it. A first ask's one-off prompt-cache
 shown apart from its cost and left out of the first-against-again comparison, which is
 worded for the one pair on screen.
 
-Steps that the store cannot show are left out. The last step leads to "Ask it yourself":
+Steps that the store cannot show are left out. The last step leads to "Try it":
 with model keys, a live ask box that runs the real pipeline on one worker thread, shows the
 steps as they happen, the rows, the query, this ask's time and cost against the first, and
 refuses further asks at a spend cap. Without keys the box is off and names the variables.
 Three reference views sit behind the story: every question, what breaks if, what is kept.
 
 Plain words on screen (stored query, memory, reason to trust, model judgment, field); the
-"Relate names" switch shows node labels and relationship types instead. The Cypher behind
+"Show Relate labels" switch (under "More") shows node labels and relationship types instead. The Cypher behind
 each picture is one click away. The first ask is stated as slower and dearer than an agent
 writing its own query; no number appears that the loaded store does not hold.
 
-## The graph: the landing view of `--demo`
+## The graph: step 5 of the `--demo` story
 
 `shuttle ui --demo` opens on a recorded memory: three named agents that asked a stream of
 questions about the demo company, with the stored queries they worked out or taught. The
-first step of its story is the weave (the nav calls it "The graph", route `#/weave`). It
-is the whole memory in one picture, and what it says is the sentence above: what one agent
-works out, every agent reuses, and what one agent gets wrong, the memory finds and fixes for
-all.
+weave (the nav calls it "The graph", route `#/weave`) is the whole memory in one picture:
+what one agent works out, every agent reuses, and when a stored query turns out to be wrong,
+the answers that used it can be listed and recomputed. It is step 5 of the story, shown after
+the reader knows what a stored query is, with the story's stored query already lit.
 
 Three columns: questions grouped by agent, the stored queries, and the fields they read. The
 lines between them are the real relationships (an answer from a stored query, a stored query
@@ -79,15 +79,20 @@ if" for a field. Click keeps a node lit; Escape lets go.
 one stored query are one node, as tall as the number of questions, so the left column stays
 readable. A button switches to one node per question. With fewer, every question is a node.
 
-**Marks and legend.** A legend sits above the picture. The marks, all drawn from the memory:
-a stored query that has a blind-spot note (an outline), one that has been corrected and is no
+**Marks and legend.** A legend sits above the picture. At rest it shows two marks (a stored
+query, and the outline for one with a note); "All marks" opens the others. The marks, all
+drawn from the memory: a stored query that has a note (an outline), one that has been corrected and is no
 longer served (hollow, in the stop colour), one that corrects another (a ring), one that is
 kept but not served because trust is low (grey), and a question that nothing stored answered
 (an empty bar). A thread that carries answers with a note is drawn in the ink colour when
 lit.
 
 **Replay.** A slider shows how the memory filled up, answer by answer, and a button plays it.
-Under reduced motion the button jumps to the end.
+Under reduced motion the button jumps to the end. The slider, the button and "Show every
+question" sit behind one "More controls" disclosure. The side panel for a stored query says
+who wrote it, how many answers used it, its note and one link; the questions it was asked as
+and the fields it reads are folded to counts. Trust levels are left to the recall page,
+where the evidence behind them is listed.
 
 **Keyboard.** The picture is one tab stop. Inside it the arrow keys move: up and down within a
 column, right and left across to the nearest connected node; Enter or space keeps a node lit,
@@ -114,26 +119,33 @@ no stored query reads, grouped by the kind of record they belong to, and the que
 asked and refused rather than guessed, with how often and by whom (`weave.UNREAD`,
 `weave.REFUSED`).
 
-### The six-step story, and "Step by step"
+### The landing step, the six-step story, and "More"
 
-With the recorded memory the story (`#/tour/1`) has six steps, each from the loaded stores and
-nothing hard-coded: the memory (the graph above); asked once, known to all (one agent gets
-an answer from a query another agent worked out, with the path to why); a blind spot (a stored
-query that leaves values of a field out, how many answers rested on it); a second opinion (the
-nearest other reading, a few hops away); corrected once (a correction on a copy of the memory
-that reaches every answer that rested on the query, with the answers recomputed and no model
-call); a field is renamed (what breaks, on another copy). A step is left out when the memory
-cannot show it. `shuttle demo run` prints the same tour before its ten replay steps.
+The top bar has four items: Story, The graph, Try it, More. With the recorded memory the page
+opens (`#/`) on one sentence, a five-box sketch drawn from the store (the agents, the memory
+with its count of stored queries, the data) and one button. The story then has six steps
+(`#/step/1` to `#/step/6`), each from the loaded stores and nothing hard-coded: reuse (one
+agent gets an answer from a query another agent worked out); a note (the word a stored query
+reads one way, and the two fields it is a value of); the other reading (the nearest one, a
+few hops away); one correction (on a copy of the memory, reaching every answer that used the
+query, recomputed with no model call, with what each reading returns when run once on the
+data); the whole memory (the graph above); a field is renamed (what reads it, on another
+copy). Each step shows a headline, one sentence, one picture, one number and one button;
+everything else is under one "Show more". A step is left out when the memory cannot show it.
+The story's older addresses `#/tour/1` to `#/tour/6` open the step they named.
+`shuttle demo run` prints the same numbers before its ten replay steps.
 
-The older ten-step replay (the guided story described under "Shape" above) stays under the
-nav item "Step by step".
+"More" (`#/more`) lists the reference pages (every question, what breaks if, not known yet,
+what is kept), the older ten-step replay as "The pipeline, step by step", and the two
+switches. Without keys, "Try it" leads with recorded questions and names the keys in one line.
 
 ## Principles taken from the design reference
 
 The owner pointed to the front-end design guidance in `google-gemini/demolab` as the bar.
 What this page takes from it, in our own words and inside our constraints:
 
-1. Open directly on the content. No landing banner: the first screen is the first story step.
+1. Open directly on the content. No landing banner: the first screen is a story step with one
+   sentence, a five-box picture drawn from the store and one button.
 2. One headline, one or two sentences, one primary action per screen. The headline carries
    the scale; everything else stays quiet.
 3. Three text sizes below the headline (17, 15, 13), nothing smaller, sentence case

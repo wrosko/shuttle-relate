@@ -769,3 +769,22 @@ def test_suggested_questions_come_from_the_loaded_schema(explorer):
     assert made[-1]["hint"] == "the data cannot answer this"
     empty = explorer_live.suggestions(type(graph.schema)(graph="g"))
     assert [s["hint"] for s in empty] == ["the data cannot answer this"]
+
+
+def test_the_top_bar_has_four_items_and_the_other_pages_sit_under_more():
+    """Story, The graph, Try it and More; the reference pages and the two switches are one
+    click away on the More page, and every old address still opens."""
+    html = page().decode("utf-8")
+    header = html[html.index("<header>") : html.index("</header>")]
+    links = re.findall(r'<a href="([^"]+)" data-view="(\w+)"( hidden)?>([^<]+)</a>', header)
+    assert [label for *_, label in links] == ["Story", "Story", "The graph", "Try it", "More"]
+    assert [hidden for _, _, hidden, _ in links].count(" hidden") == 1  # one story at a time
+    more = html[html.index('<template id="more-page">') : html.index("</template>")]
+    for view in ("#/questions", "#/breaks", "#/frontier", "#/map", "#/story/1"):
+        assert f'href="{view}"' in more, view
+    assert 'id="names"' in more and 'id="theme"' in more
+    for view in ("VIEWS.step = ", "VIEWS.tour = ", "VIEWS.more = "):
+        assert view in html, view
+    # the story's addresses before the landing step was added keep their meaning
+    assert 'const OLD_TOUR = ["memory", "reuse", "note", "reading", "correction", "rename"]' in html
+    assert html.count('h("summary", {}, "Show more")') == 1  # one disclosure, used by every step

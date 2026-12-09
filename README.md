@@ -1,11 +1,12 @@
 # shuttle
 
 shuttle is the shared memory of how a company's agents query its data: what one agent works
-out, every agent can reuse, every answer comes with the path to why, and what one gets wrong,
-the memory finds and fixes for all. The memory is one [Relate](https://relatedb.ai) graph in
-a single file. An entry for the Relate by Neo4j Hackathon.
+out, every agent can reuse, every answer comes with the path to why, and when a stored query
+turns out to be wrong, the answers that used it can be listed and recomputed. The memory is
+one [Relate](https://relatedb.ai) graph in a single file. An entry for the Relate by Neo4j
+Hackathon.
 
-![The memory of three agents as one graph, with the stored query behind one mistake lit](docs/weave.png)
+![The first screen: three agents, a memory of 66 stored queries, and the company data it reads](docs/landing.png)
 
 ```sh
 git clone https://github.com/wrosko/shuttle && cd shuttle
@@ -35,12 +36,16 @@ model that has to be designed up front; here they are the relationships already 
 
 ## The story on the page, in six steps
 
-1. **The memory.** Drawn as three columns of threads ("the weave"): questions by agent, the stored queries that answered them, the fields those read. Hover anything.
-2. **Asked once, known to all.** One agent's question is answered from a query another agent worked out. The path says why.
-3. **A blind spot.** support-bot read "Enterprise" as a plan tier. The memory served that query for 5 answers to 2 agents.
-4. **A second opinion.** Two hops away, finance-bot's stored query reads the same word as the customer's segment.
-5. **Corrected once.** One correction marks all 5 answers and recomputes them with the other reading. No model call.
+The page opens on one sentence and a five-box sketch (three agents, the memory, the data); "Follow one question" starts the story. Each step has one picture and one number; the rest is under "Show more".
+
+1. **Reuse.** One agent's question is answered from a query another agent worked out. The path says why.
+2. **A note.** support-bot read "Enterprise" as a plan tier. The memory served that query for 5 answers to 2 agents.
+3. **The other reading.** Two hops away, finance-bot's stored query reads the same word as the customer's segment.
+4. **One correction.** One correction marks all 5 answers and recomputes them with the other reading. No model call. Run once each on the data, the two readings sum to different totals (ARR 209,706 against 187,404, printed by `shuttle demo run`); that shows they differ, not which is right.
+5. **The whole memory.** Drawn as three columns: questions by agent, the stored queries that answered them, the fields those read, with the story's stored query lit. Hover anything.
 6. **A field is renamed.** 20 stored queries read `Customer.name`. All 20 are stopped before they serve a stale answer.
+
+The story's addresses are `#/step/1` to `#/step/6`; the older `#/tour/N` links still open the step they named.
 
 `uv run shuttle demo run` prints the same story in the terminal. How the memory was recorded,
 and what the correction fixed and did not: [docs/demo-memory.md](docs/demo-memory.md).
