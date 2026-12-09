@@ -1,0 +1,16 @@
+[project]
+name = "shuttle-agent-bench"
+version = "0.1.0"
+description = "Head-to-head benchmark: an agent writing its own Cypher vs the same agent with shuttle"
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.18.0",
+    "relate-db>=1.6.0",
+    "shuttle",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+shuttle = { path = "../", editable = true }

@@ -111,17 +111,23 @@ Answers are scored by comparing rows with a gold query's rows. The agent is
 
 | What was measured | n | Result | Where shuttle does not win |
 | --- | --- | --- | --- |
-| First asks, empty memory: agent with Relate's stock MCP server / agent with a plain run-query tool and the full schema / agent with shuttle | 70 | 54 (77.1%) at $0.0025 / 62 (88.6%) at $0.0017 / 63 (90.0%) at $0.0018 per question | Level with the plain agent: one question apart is noise. The stock server's schema is sampled at the size the agent chose; a full sample would likely close most of its gap (see What we learned, 3). |
-| Later asks of the same kinds, in other words | 68 | stock 54 (79.4%), plain 58 (85.3%), shuttle 61 (89.7%) at $0.0015; 35% answered from memory | Only about a third came from memory, so the saving is small. |
+| First asks, empty memory: agent with Relate's stock MCP server / agent with a plain run-query tool and the full schema / agent with shuttle | 70 | 54 (77.1%) at $0.0025 / 62 (88.6%) at $0.0017 / 63 (90.0%) at $0.0018 per question | Level with the plain agent: one question apart is noise. A re-run with `bench/` as committed gave plain 62 and shuttle 59 (84.3%, $0.0020): read it as level or a few points below. The stock server's schema is sampled at the size the agent chose; a full sample would likely close most of its gap (see What we learned, 3). |
+| Later asks of the same kinds, in other words | 68 | stock 54 (79.4%), plain 58 (85.3%), shuttle 61 (89.7%) at $0.0015; 35% answered from memory | Only about a third came from memory, so the saving is small. The `bench/` re-run gave shuttle 56 (82.4%) at $0.0016, 40% from memory. |
 | The same 70 questions asked again | 70 | 62 right at $0.0011 per question, 4.7 s median (plain agent: $0.0017, 7.8 s); 57% from memory | 4 of the 40 answers from memory were wrong: taught wrong, served again. |
 | A second, differently prompted agent on the memory the first one taught | 70 | 25 answers (36%) came from memory, 24 of them right | It was right on 60 of 70 overall, below the plain agent's 62. |
 | Badly named schema (cryptic twin of the same graph): plain agent / shuttle / shuttle with drafted field meanings / asked again | 100 | 60 / 63 / 77 / 80 right; drafting cost $0.37 once; 200 of 225 drafted meanings right (graded by a model) | Each cold question costs more ($0.0094 against $0.0017 for the plain agent). |
-| One question in five wordings, 16 kinds of question: right answers, and kinds that got one answer for all five | 80 | shuttle 70 right, 11 of 16 kinds; plain agent 63 right, 9 of 16 | Five kinds still got more than one answer. shuttle ran with its writers here, at $0.0078 per question. |
+| One question in five wordings, 16 kinds of question: right answers, and kinds that got one answer for all five | 80 | shuttle 70 right, 11 of 16 kinds; plain agent 61 to 63 right, 9 or 10 of 16 in each of three repetitions | Five kinds still got more than one answer. shuttle ran with its writers here, at $0.0078 per question. |
 | Without an agent (two writers), empty memory, then the same questions again | 282 | 221 right (78.4%) at $0.0040; again 226 right at $0.0003, 0.02 s median | In the agent comparison this mode was no more accurate than the plain agent (61 against 62 of 70) at six times the cost. It is for callers that cannot write queries. |
 | Questions across the graph and a SQLite store: nothing stored / with stored queries | 20 | 13 of 20 / 20 of 20 right | On a public graph (Northwind) the whole loop got 12 of 30 exactly right. |
 
-The agent comparisons used a harness that is not in this repository; its tables are copied
-into [docs/measurements.md](docs/measurements.md#an-agent-with-relates-stock-mcp-server).
+The agent comparisons are reproducible with the benchmark in [bench/](bench/README.md):
+the agent loop, the four tool sets (plain, shuttle writers, shuttle teach, Relate's stock MCP
+server), the scorer, the question sets with gold and the consistency metric. For example:
+`cd bench && uv run python -m agent_bench run --arm shuttle --mode teach --set single`. Every
+command has `--dry-run`, which prints the expected cost. Summary tables of all recorded runs
+are in `bench/summary/`. The full head-to-head is in
+[docs/measurements.md](docs/measurements.md#the-agent-benchmark): writers mode, Haiku and
+Sonnet, compound questions, the repeat stream and a hand check.
 
 ## How shuttle uses Relate
 

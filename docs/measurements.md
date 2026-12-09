@@ -14,10 +14,14 @@ What is in the repository and what is not:
 - In the repository: the synthetic company graph (as a dump), its 483 single-store questions
   with gold Cypher (`data/questions.jsonl`), the 45 SQL-only and 20 cross-store questions with
   gold (`data/questions-sql.jsonl`, `data/questions-cross.jsonl`) and the demo recording.
-- Not in the repository: the 40 compound questions and their companion sets (`compound.jsonl`,
-  `single.jsonl`, `repeat.jsonl`, `dev.jsonl`, written by a separate evaluation harness), and
-  the public benchmark graphs and questions (movies, northwind, nba). The commands for those
-  sections are listed for completeness; they need those files.
+- Also in the repository: the agent benchmark (`bench/`, its own uv project; commands, costs
+  and caveats in [bench/README.md](../bench/README.md)). It holds the agent loop and its tool
+  arms, the scorer, the consistency metric, the 40 compound questions and their companion sets
+  (`bench/sets/`: `single`, `single2`, `compound`, `repeat`, `consistency`, `sonnet40`,
+  `sonnet40p`, `dev`, all with gold), and summary tables of every agent run
+  (`bench/summary/`).
+- Not in the repository: the public benchmark graphs and questions (movies, northwind, nba).
+  The commands for those sections are listed for completeness; they need those files.
 
 Paths below assume `uv run shuttle demo setup` has built `data/company.rl` and
 `data/finance.sqlite`.
@@ -40,15 +44,15 @@ One row per measurement; the sections below give the detail. Each row is one run
 | Schema notes on against off | no measurable effect on a graph with clear names: 80 against 83 right (86 against 85 with the first reading picked); 11 against 7 ambiguous | 100 | `scripts/stream.py --sample 100`, with `SHUTTLE_SCHEMA_NOTES=off` | clear names; one run each |
 | Badly named schema (cryptic twin): drafted field meanings | 77 of 100 right with drafted meanings against 63 without and 60 for a tool-loop agent writing its own Cypher; asked again 80 against 68; held-out paraphrases 36 of 43 against 26 of 43; drafting cost $0.37 once | 100 (43 paraphrases) | `shuttle demo cryptic`, `shuttle describe`, `scripts/stream.py --sample 100` | synthetic twin; one run each; baseline agent built for this test |
 | Drafted meanings against the hidden mapping | 200 of 225 right, 19 partly, 6 wrong; 137 of 141 high-confidence ones right, 0 wrong | 225 | `shuttle describe` on the twin | graded by a model with a written rubric, no person |
-| Agent in the loop, first asks, empty memory: plain agent / shuttle `writers` / shuttle `teach` | 62 / 61 / 63 of 70 right; $0.0017 / $0.0102 / $0.0018 per question; median 7.8 / 10.2 / 7.9 s | 70 | head-to-head harness (not in this repository); `SHUTTLE_MISS=teach uv run shuttle mcp` | haiku agent; one run each; plain and writers rows are the harness's recorded runs |
-| Agent in the loop, later asks of the same kinds: plain / `writers` / `teach` | 58 / 59 / 61 of 68 right; $0.0017 / $0.0075 / $0.0015; 7.8 / 8.2 / 6.6 s; from memory 41% (`writers`), 35% (`teach`) | 68 | same | answers from memory cost $0.0011 and 5 s; the rest cost a first ask; 2 memory-served answers scored wrong in teach, 3 in writers |
+| Agent in the loop, first asks, empty memory: plain agent / shuttle `writers` / shuttle `teach` | 62 / 61 / 63 of 70 right; $0.0017 / $0.0102 / $0.0018 per question; median 7.8 / 10.2 / 7.9 s; re-run with `bench/`: plain 62, teach 59 of 70 at $0.0016 / $0.0020 | 70 | `bench/`: `uv run python -m agent_bench run --arm plain` / `--arm shuttle --mode writers` / `--arm shuttle --mode teach`, `--set single` | haiku agent; one run each; plain and writers rows are the harness's recorded runs; teach re-run with `bench/` in [The agent benchmark](#the-agent-benchmark) |
+| Agent in the loop, later asks of the same kinds: plain / `writers` / `teach` | 58 / 59 / 61 of 68 right; $0.0017 / $0.0075 / $0.0015; 7.8 / 8.2 / 6.6 s; from memory 41% (`writers`), 35% (`teach`); teach re-run with `bench/`: 56 of 68 at $0.0016, 40% from memory | 68 | same | answers from memory cost $0.0011 and 5 s; the rest cost a first ask; 2 memory-served answers scored wrong in teach, 3 in writers |
 | Agent in the loop, the same 70 questions again, `teach` | 62 of 70 right; $0.0011 per question, median 4.7 s; 40 (57%) from memory at $0.0006 and 3.9 s each | 70 | same | 4 of the 40 memory-served answers scored wrong: taught queries that were wrong the first time, served again |
 | A second, differently prompted agent on the memory the first one taught | 25 of 70 answered from memory, 24 right, $0.0009 each; 60 of 70 right overall | 70 | same | its rewording of questions cost accuracy on the ones it wrote itself (36 of 45) |
 | Registry only, company graph, test split | 203 of 292 correct (69.5%), 0 silently wrong, 20 of 20 unanswerable refused, $0.00061 per question | 292 | `scripts/eval.py` | templates are the gold queries of other paraphrases |
 | The same, on questions of registered shapes | 92.7% correct | 219 | same | same |
 | Answerability decision | 31 of 32 unanswerable questions refused before a writer is called; about 8 of 451 answerable ones refused wrongly | 483 | same | threshold chosen on the dev split |
-| Compound questions, proposer and writers on | 89 of 92 gold lookups returned, 39 of 40 complete, $0.0056 per question; a repeated compound question made about two decision calls (2.15 on average, $0.0020) | 40 | `scripts/compound_eval.py --proposer --writer` | registry seeded with gold queries; templates the writers add change the routing state, so a repeat pays again; question files not included |
-| Compound questions, writers off | 40 of 40 routed to the gold templates; 85 of 92 gold lookups returned; repeats made no call only because the registry never changed | 40 | `scripts/compound_eval.py` | registry seeded with gold queries; question files not included |
+| Compound questions, proposer and writers on | 89 of 92 gold lookups returned, 39 of 40 complete, $0.0056 per question; a repeated compound question made about two decision calls (2.15 on average, $0.0020) | 40 | `scripts/compound_eval.py --proposer --writer --compound bench/sets/compound.jsonl` | registry seeded with gold queries; templates the writers add change the routing state, so a repeat pays again |
+| Compound questions, writers off | 40 of 40 routed to the gold templates; 85 of 92 gold lookups returned; repeats made no call only because the registry never changed | 40 | `scripts/compound_eval.py --compound bench/sets/compound.jsonl` | registry seeded with gold queries |
 | Schema drift | 1 rename inferred (overlap 100%), 8 of 73 templates demoted, a high-trust question refused afterwards | 1 store, 1 hand-made change | `uv run shuttle drift` | one change |
 | Two stores, SQL-only questions, gold templates seeded | 44 of 45 right, 0 wrong | 45 | `scripts/sql_eval.py` | the fallback for "several" is exercised by 7 questions |
 | Two stores, SQL written by the writers, nothing seeded | 37 of 45 right, 3 wrong, 5 unanswered; asked again 38 right, all from the registry | 45 | `scripts/sql_eval.py --writer` | |
@@ -326,7 +330,7 @@ refused wrongly.
 ## Compound questions
 
 40 compound questions on the company graph (10 kinds, 2 to 4 gold lookups each, 92 gold
-lookups, 168 gold key facts), written by a separate evaluation harness. The registry was
+lookups, 168 gold key facts; `bench/sets/compound.jsonl`). The registry was
 seeded with the gold query of one other question per shape (73 templates; no seed question is
 in the evaluated sets). The writer and the proposer were off (no generative model was
 available), so a part without a usable template was refused. Thresholds were not tuned on
@@ -577,9 +581,80 @@ pass 660 usage records sat on 131 definitions (89 templates), consolidated into 
 in six steps, but (d) differs from (c) by the registry as well, and from (b) by the drafted
 meanings as well. One run per condition; the pipeline is not deterministic.
 
+## The agent benchmark
+
+`bench/` ([bench/README.md](../bench/README.md)) is the harness behind every agent-in-the-loop
+row in this file. One loop and one scorer serve every arm; only the tools change. Summary
+tables with n per row are in `bench/summary/`.
+
+The table below covers the whole head-to-head on the company graph. It compares a plain agent
+(A: complete schema plus a read-only Cypher tool) with the same agent given shuttle in writers
+mode, prompt V2:
+
+- **B:** cold, an empty memory;
+- **C:** warm, the memory B left.
+
+These rows were recorded against shuttle before teach mode existed. Dollars are per question.
+
+| Model | Set | n | A right | A $ | B/C right | B/C $ | A / B/C median s |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| haiku | single, first asks (B) | 70 | 62 | 0.0017 | 61 | 0.0102 | 7.8 / 10.2 |
+| haiku | single2, other wordings (C) | 68 | 58 | 0.0017 | 59 | 0.0075 | 7.8 / 8.2 |
+| haiku | compound (B) | 40 | 38 | 0.0019 | 38 | 0.0145 | 9.2 / 15.0 |
+| haiku | repeat stream, in order (B to C) | 120 | 93 | 0.0015 | 89 | 0.0057 | 8.7 / 6.7 |
+| sonnet | sonnet40, first asks (B) | 40 | 35 | 0.0211 | 37 | 0.0148 | 6.1 / 9.3 |
+| sonnet | sonnet40p, other wordings (C) | 30 | 27 | 0.0204 | 27 | 0.0103 | 7.9 / 4.8 |
+
+- **Accuracy is level.** No difference is outside one-run noise.
+- **Cost with Haiku:** the writers (Opus + Haiku) are 64 to 80% of shuttle's cost. Questions
+  served from memory cost about what the plain agent costs, $0.0011 to $0.0022, at a lower
+  median latency of 4 to 5 s.
+- **Cost with Sonnet:** the agent's own tokens dominate, and shuttle roughly halves the turns.
+  It is 30% cheaper cold and 50% cheaper warm.
+- **Cheap writer pair** (`--mode cheap`): cold single at 61 of 70 for $0.0025 per question.
+- **First prompt (V1, `--prompt v1`):** it invited the agent to reword questions into schema
+  terms. Only 7 of 115 asks were verbatim, so stored queries were rarely matched: 57 of 70
+  right at $0.0154 per question. V2 tells the agent to pass the question as asked.
+
+Hand check, by one rater, of all 40 questions on which the arms disagreed plus 25 random
+agreements:
+
+- **Scorer misses:** the scorer had marked 25 correct answers wrong, 14 plain and 11 shuttle, and
+  no wrong answer right. Corrected, A and B/C are 63 and 64 on single, 61 and 61 on single2,
+  101 and 94 on repeat, 36 and 37 on sonnet40, and 28 and 28 on sonnet40p.
+- **shuttle's repeat stream:** 6 of B/C's 10 real errors in the disagreements come from one
+  stored template. It answered every "invoice status mix" question with paid, open and overdue
+  only, so reuse spread its blind spot.
+
+Re-run with `bench/` as committed, on the current build, Haiku, one run each:
+
+| Condition | n | Right | Agent $ | shuttle $ | Total $ | Median s | From memory |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| plain, single | 70 | 62 (88.6%) | 0.0016 | - | 0.0016 | 7.2 | - |
+| shuttle teach, single, cold | 70 | 59 (84.3%) | 0.0015 | 0.0004 | 0.0020 | 8.4 | 8 |
+| shuttle teach, single2, warm | 68 | 56 (82.4%) | 0.0012 | 0.0004 | 0.0016 | 6.8 | 27 |
+
+The plain row reproduces the recorded one: 62 of 70 right, $0.0016 against $0.0017. The teach
+rows come in 4 and 5 questions below the teach rows in [Teach mode](#teach-mode) (63 of 70 and
+61 of 68). Those rows were measured with an earlier version of this loop whose teach prompt was
+not kept. The prompt here (`SYSTEM_SHUTTLE_TEACH` in `bench/agent_bench/prompts.py`) is new.
+All 23 misses are on the scorer's terms (22 mismatches, 1 refusal) and were not hand-checked.
+Until a second run shows otherwise, read teach mode as level with the plain agent or a few
+points below it, at the plain agent's cost.
+
+```sh
+cd bench
+uv run python -m agent_bench run --arm plain --set single
+uv run python -m agent_bench run --arm shuttle --mode teach --set single --name teach-single
+uv run python -m agent_bench run --arm shuttle --mode teach --set single2 \
+    --memory runs/memory/teach-single.rl --name teach-single2
+```
+
+Spend for the re-run: Anthropic $0.29 (agent only), OpenRouter $0.06 (decisions).
+
 ## Teach mode
 
-An agent in the loop, measured with a head-to-head harness kept outside this repository: a
+An agent in the loop, measured with the agent benchmark in `bench/` ([bench/README.md](../bench/README.md)): a
 `claude-haiku-5-5` agent (Messages API, manual tool loop, prompt caching, a final structured
 answer scored with the required-columns scorer) on the small company graph, schema notes
 off, decisions `google/gemini-decision-1`, the hashed bag-of-words embedder (no embedding
@@ -671,11 +746,14 @@ answers a nearby question with plausible rows passes, as above. Not measured: an
 deliberately teaching wrong queries; exact shares under a learned embedding model; more than
 one run per condition.
 
-Commands (the harness and its question files are not in this repository; the store is
-`shuttle demo setup --scale small`):
+Commands (the store is the one `shuttle demo setup` builds):
 
 ```sh
-# what the harness's teach arm calls, per question, through the MCP tools
+# the benchmark's teach arm: cold on S, then warm on P with the same memory (from bench/)
+uv run python -m agent_bench run --arm shuttle --mode teach --set single --name teach-single
+uv run python -m agent_bench run --arm shuttle --mode teach --set single2 \
+    --memory runs/memory/teach-single.rl --name teach-single2
+# what the teach arm calls, per question, through the MCP tools
 SHUTTLE_MISS=teach uv run shuttle mcp --store company.rl --ledger memory.rl
 # the same steps from the command line
 uv run shuttle ask QUESTION --store company.rl --ledger memory.rl --miss teach --json
@@ -687,7 +765,8 @@ Spend for these runs: Anthropic $0.49 (the haiku agent; no writer model was call
 
 ## An agent with Relate's stock MCP server
 
-The same head-to-head harness as in [Teach mode](#teach-mode) (not in this repository), with
+The same agent benchmark as in [Teach mode](#teach-mode) (`bench/`, `--arm relate-mcp` with
+`RELATE_BIN` set to the binary), with
 one more arm: the same `claude-haiku-5-5` agent, prompt, scorer and questions, but its two
 tools are the ones Relate's own MCP server lists in read-only mode (`read_cypher` and
 `get_schema`, relate-mcp 1.6.0), with the server's names, descriptions and results passed
@@ -722,20 +801,49 @@ reads them once and keeps the result in the memory graph.
 
 ## One question in five wordings
 
-16 kinds of question, each asked in 5 wordings (80 asks), same harness, `claude-haiku-5-5`
-agent. Counted: right answers, and kinds for which all five wordings got the same result
-set.
+16 kinds of question, each asked in 5 wordings (80 asks, `bench/sets/consistency.jsonl`), same
+benchmark, `claude-haiku-5-5` agent. Counted: right answers, and kinds for which all five
+wordings got the same result set (an answer the scorer accepts is the result set "gold").
 
 | Arm | Right of 80 | Kinds with one result set, of 16 | Mean distinct result sets per kind | Cost per question |
 | --- | --- | --- | --- | --- |
-| Plain agent (first of three repetitions) | 63 (78.7%) | 9 | 1.88 | not summarised |
-| Agent with shuttle, writers mode | 70 (87.5%) | 11 | 1.44 | $0.0078 |
+| Plain agent, repetition 1 | 63 (78.7%) | 9 | 1.88 | $0.0016 |
+| Plain agent, repetition 2 | 61 (76.2%) | 10 | 2.00 | $0.0016 |
+| Plain agent, repetition 3 | 63 (78.7%) | 9 | 2.00 | $0.0013 |
+| Plain agent, repetitions 1 to 3 pooled (15 answers per kind) | 187 of 240 (77.9%) | 8 | 3.25 | |
+| Agent with shuttle, writers mode, one memory, one pass | 70 (87.5%) | 11 | 1.44 | $0.0078 |
 
-One run of shuttle against the first repetition of the plain agent; the other two
-repetitions were run but not summarised when this was written. shuttle ran in writers mode
-here, which costs several times more per question than teach mode; the same test was not
-run in teach mode. A stored query fixes one reading, which is more consistent but not
-more correct unless that reading is the right one.
+The per-repetition rows compare like with like (5 answers per kind). shuttle had one pass:
+with its memory, a second pass is a different condition. Of the plain agent's 8 kinds with
+more than one result set (pooled), 6 differ in how the question was read:
+
+- ARR or MRR, and active or all subscriptions;
+- whether a trial customer counts as active, which affects two kinds;
+- whether pending or resolved tickets are open;
+- tickets via features, via incidents or both;
+- one ARR ranking done by MRR.
+
+The other 2 differ only in presentation (invoice rows or per-customer totals; one list the
+scorer did not accept).
+
+Of shuttle's 5 such kinds, 3 differ in reading:
+
+- ARR by product, where no arm was right;
+- 5 active or 6 accounts including a churned one;
+- one answer grouped per feature.
+
+The other 2 differ in presentation (a total or the invoice list; one compound answer with
+extra columns). The split is one rater's reading.
+
+shuttle ran in writers mode here, which costs several times more per question than teach
+mode; the same test was not run in teach mode. A stored query fixes one reading, which is more
+consistent but not more correct unless that reading is the right one.
+
+```sh
+uv run python -m agent_bench run --arm plain --set consistency --name plain-consistency-1   # and -2, -3
+uv run python -m agent_bench run --arm shuttle --mode writers --set consistency --name writers-consistency
+uv run python -m agent_bench consistency runs/plain-consistency-*.jsonl
+```
 
 ## Hybrid template shortlist against every template in the decision state
 

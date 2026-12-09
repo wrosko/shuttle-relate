@@ -1,0 +1,4 @@
+condition,n,strict,lenient,turns,tool_calls,agent_usd,shuttle_usd,total_usd,wall_p50,wall_p95,failures,cache_read_share,from_memory
+"haiku, single, plain (A), bench re-run",70,0.886,0.886,4.13,4.39,0.0016,0.0000,0.0016,7.2,15.2,0,0.73,0
+"haiku, single, shuttle teach, cold, bench",70,0.843,0.843,3.89,2.96,0.0015,0.0004,0.0020,8.4,12.7,0,0.81,8
+"haiku, single2, shuttle teach, warm, bench",68,0.824,0.824,3.22,2.24,0.0012,0.0004,0.0016,6.8,12.0,0,0.81,27

@@ -48,6 +48,8 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 "src/shuttle/demo/builder.py" = ["E501"]
 "src/shuttle/graph/demo_shapes.py" = ["E501"]
 "src/shuttle/graph/dumpio.py" = ["E501"]
+# Benchmark prompts are kept verbatim as measured: long prose lines are data.
+"bench/agent_bench/prompts.py" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
