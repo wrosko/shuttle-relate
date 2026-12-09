@@ -9,6 +9,10 @@
     (:Step)-[:ROUTED_TO]->(:Template)            the template the router chose for the step
     (:Step)-[:ANSWERED_BY {reused, path, trust}]->(:Answer)
     (:Step)-[:DEPENDS_ON {parameter, value}]->(:Step)   a value taken from an earlier result
+    (:Plan)-[:HAS_JOIN]->(:Join {id, how, left_key, right_key, fed, overlap, row_count,
+                                 columns, rows_digest})   two step results combined on a key
+    (:Join)-[:LEFT]->(:Step)   (:Join)-[:RIGHT]->(:Step)
+    (:Join)-[:ON_KEY {side}]->(:SchemaElement)          the schema elements the key stands for
 
 Sub-answers are ordinary ledger answers, written by the pipeline; a plan only links to them.
 Nothing is updated in place. Every value is passed as a parameter.
@@ -63,6 +67,31 @@ _LINK_DEPENDENCIES = """
 UNWIND $edges AS e
 MATCH (later:Step {id: e.later}), (earlier:Step {id: e.earlier})
 CREATE (later)-[:DEPENDS_ON {parameter: e.parameter, value: e.value}]->(earlier)
+"""
+_CREATE_JOINS = """
+MATCH (p:Plan {id: $plan_id})
+UNWIND $joins AS j
+MATCH (left:Step {id: j.left}), (right:Step {id: j.right})
+CREATE (p)-[:HAS_JOIN]->(x:Join)
+SET x = j.props
+CREATE (x)-[:LEFT]->(left)
+CREATE (x)-[:RIGHT]->(right)
+WITH x, j
+CALL (x, j) {
+  UNWIND j.keys AS k
+  MATCH (e:SchemaElement {key: k.key})
+  CREATE (x)-[:ON_KEY {side: k.side}]->(e)
+  RETURN count(e) AS keyed
+}
+RETURN count(x) AS joins
+"""
+_JOINS = """
+MATCH (p:Plan {id: $plan_id})-[:HAS_JOIN]->(x:Join)
+MATCH (x)-[:LEFT]->(left:Step), (x)-[:RIGHT]->(right:Step)
+RETURN properties(x) AS join, left.ord AS left_step, right.ord AS right_step,
+       COLLECT { MATCH (x)-[k:ON_KEY]->(e:SchemaElement)
+                 RETURN {side: k.side, target: e.graph, element: e.name} } AS keys
+ORDER BY right_step
 """
 _PLANS = """
 MATCH (p:Plan)-[:PLANS]->(q:Question)
@@ -152,6 +181,41 @@ class PlanStore:
         if edges:
             self._run(_LINK_DEPENDENCIES, edges=edges)
         return plan_id
+
+    def record_joins(self, plan_id: str, joins: Sequence[Mapping[str, Any]]) -> int:
+        """Store the joins of a recorded plan. Each is a mapping with `left` and `right` (step
+        ords), `how`, `left_key`, `right_key`, `fed`, `overlap`, `row_count`, `columns`,
+        `rows_digest` and `keys`: (side, schema element key) pairs for the key columns."""
+        if not joins:
+            return 0
+        rows = self._run(
+            _CREATE_JOINS,
+            plan_id=plan_id,
+            joins=[
+                {
+                    "left": f"{plan_id}-{j['left']}",
+                    "right": f"{plan_id}-{j['right']}",
+                    "props": {
+                        "id": f"{plan_id}-join-{n}",
+                        "how": j["how"],
+                        "left_key": j["left_key"],
+                        "right_key": j["right_key"],
+                        "fed": j.get("fed", ""),
+                        "overlap": float(j.get("overlap", 0.0)),
+                        "row_count": int(j.get("row_count", 0)),
+                        "columns": list(j.get("columns", ())),
+                        "rows_digest": j.get("rows_digest", ""),
+                    },
+                    "keys": [{"side": side, "key": key} for side, key in j.get("keys", ())],
+                }
+                for n, j in enumerate(joins, 1)
+            ],
+        )
+        return rows[0]["joins"] if rows else 0
+
+    def joins(self, plan_id: str) -> list[dict[str, Any]]:
+        """The joins of a plan, with the steps they combine and their key elements."""
+        return self._run(_JOINS, plan_id=plan_id)
 
     def get(self, plan_id: str) -> dict[str, Any]:
         rows = self._run(_PLANS, id=plan_id, graph=None)

@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 from typing import Any
 
+from shuttle import cli_targets
 from shuttle.config import load_settings
 from shuttle.errors import ConfigError, ShuttleError
 from shuttle.graph import drift, provenance
@@ -26,6 +26,9 @@ def register(commands: Any, add: Any) -> None:
     command.add_argument("--synthesize", action="store_true", help="add a prose answer")
     command.add_argument("--no-proposer", action="store_true",
                          help="never call the generative model to write sub-questions")  # fmt: skip
+    cli_targets.add_sql(command)
+    command.add_argument("--join", choices=("inner", "left"), default="inner",
+                         help="how a cross-store plan joins a fed step to its source")  # fmt: skip
 
     command = add(commands, "why", _why, "what an answer rests on", store=False, dry_run=False)
     command.add_argument("answer_id")
@@ -37,10 +40,12 @@ def register(commands: Any, add: Any) -> None:
     command.add_argument("--graph", help="graph name")
     command.add_argument("--store", help="the graph's store (its file name is the graph name)")
     command.add_argument("--json", action="store_true")
+    cli_targets.add_sql(command)
 
     text = "diff the live schema against the stored snapshot"
     command = add(commands, "drift", _drift, text, store=True, dry_run=True)
     command.add_argument("--json", action="store_true")
+    cli_targets.add_sql(command)
 
     plan = commands.add_parser("plan", help="recorded plans of compound questions")
     sub = plan.add_subparsers(dest="plan_command", required=True)
@@ -59,6 +64,9 @@ def _dump(value: Any) -> None:
 
 def _compound(args: argparse.Namespace) -> None:
     from shuttle import cli
+
+    if args.sql:  # more than one store: a cross-store plan
+        return cli_targets.compound(args)
 
     settings = load_settings()
     ask_settings = cli._ask_settings(args, settings)
@@ -155,9 +163,11 @@ def _why(args: argparse.Namespace) -> None:
 def _impact(args: argparse.Namespace) -> None:
     from shuttle import cli
 
-    graph = args.graph or (Path(args.store).stem if args.store else "")
+    graph = cli_targets.impact_graph(args)
     if not graph:
-        raise ConfigError("give --graph NAME or --store PATH to say which graph")
+        raise ConfigError(
+            "give --graph NAME or --store PATH to say which graph (or --sql PATH for a SQL store)"
+        )
     ledger = cli._ledger(args, load_settings(), write=False)
     reach = provenance.impact(ledger.conn, graph, args.element)
     if args.json:
@@ -173,6 +183,8 @@ def _impact(args: argparse.Namespace) -> None:
 def _drift(args: argparse.Namespace) -> None:
     from shuttle import cli
 
+    if args.sql:  # every store: snapshot or drift-check each, and record the map
+        return cli_targets.drift(args)
     settings = load_settings()
     graph = cli._graph(args)
     ledger = cli._ledger(args, settings, write=True)
@@ -180,6 +192,10 @@ def _drift(args: argparse.Namespace) -> None:
     if args.json:
         _dump(report.__dict__)
         return
+    _print_drift(report)
+
+
+def _print_drift(report: drift.DriftReport) -> None:
     prefix = "dry run: " if report.dry_run else ""
     if report.baseline:
         print(f"{prefix}no snapshot yet; "

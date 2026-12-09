@@ -27,8 +27,9 @@ from shuttle.contracts import (
 from shuttle.errors import RegistryError, StoreError
 from shuttle.graph.ledger import Ledger
 from shuttle.graph.registry import LABEL, PROPERTY, RELATIONSHIP, TemplateStore
-from shuttle.graph.store import Connection, check_read_only, run_query
+from shuttle.graph.store import Connection
 from shuttle.registry.parse import ParsedQuery, describe, parse
+from shuttle.targets import check_read_only, run_query
 from shuttle.text import dates_in, numbers_in
 
 
@@ -106,7 +107,7 @@ def build_template(
 
 def register_template(
     templates: TemplateStore,
-    conn: Connection,
+    conn: Connection | Any,
     schema: SchemaSummary,
     question: str,
     text: str,
@@ -124,7 +125,8 @@ def register_template(
     dry_run: bool = False,
     fix_unmentioned: bool = False,
 ) -> TemplateRecord:
-    """Check a query against the graph and store it as a template.
+    """Check a query against the graph and store it as a template. `conn` is the Relate
+    connection of the graph being questioned, or a `shuttle.targets.Target` for another store.
 
     `proposed_by` says who or what wrote it ("generator:<model>", "grammar", a person).
     `approved_by`, when given, stores it as approved by that person or named approver;
@@ -145,7 +147,8 @@ def register_template(
     if not check.ok:
         raise RegistryError(f"the query is not a read-only query: {check.error}")
     try:
-        run_query(conn, CompiledQuery(parsed.text, parsed.params), timeout_s=timeout_s, row_cap=1)
+        compiled = CompiledQuery(parsed.text, parsed.params, schema.target)
+        run_query(conn, compiled, timeout_s=timeout_s, row_cap=1)
     except StoreError as exc:
         raise RegistryError(f"the query does not run with its example values: {exc}") from None
     record = TemplateRecord(
@@ -173,7 +176,7 @@ def register_template(
 def register_from_answer(
     ledger: Ledger,
     templates: TemplateStore,
-    conn: Connection,
+    conn: Connection | Any,
     schema: SchemaSummary,
     answer_id: str,
     *,

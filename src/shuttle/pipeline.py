@@ -79,8 +79,7 @@ from shuttle.grammar import GrammarSettings, compile_question
 from shuttle.graph.ledger import Ledger, timestamp
 from shuttle.graph.registry import TemplateStore
 from shuttle.graph.schema import load_schema_notes, notes_beside, read_schema
-from shuttle.graph.store import Connection, connect, run_query
-from shuttle.graph.values import stored_values
+from shuttle.graph.store import Connection, connect
 from shuttle.misspath import WriterSettings, writer
 from shuttle.providers.base import Provider
 from shuttle.providers.layered import RecordedFirstProvider
@@ -90,12 +89,14 @@ from shuttle.registry import (
     RegistrySettings,
     match_template,
     register_from_answer,
+    template_trust,
     verify_result,
 )
 from shuttle.registry.match import STATE
 from shuttle.retrieve import RetrievalSettings, shortlist_templates
+from shuttle.targets import SqliteTarget, run_query, stored_values
 from shuttle.text import content_tokens
-from shuttle.trust import standing
+from shuttle.trust import at_least, standing
 
 REGISTRY, GRAMMAR, GENERATOR = "registry", "grammar", "generator"
 RUNGS = (REGISTRY, GRAMMAR, GENERATOR)
@@ -143,11 +144,28 @@ def settings_from_json(text: str) -> AskSettings:
 
 @dataclass(frozen=True)
 class Graph:
-    """An open graph being questioned: its connection, its name and its schema."""
+    """An open store being questioned: its connection, its name and its schema.
 
-    conn: Connection
+    For a Relate graph `conn` is its connection and `target` is None, as it has always been.
+    For any other store (`open_sql`) `conn` is None and `target` is the `shuttle.targets.Target`
+    that runs its queries. `handle` is whichever of the two runs queries.
+    """
+
+    conn: Connection | None
     name: str
     schema: SchemaSummary
+    target: Any = None
+
+    @property
+    def handle(self) -> Any:
+        return self.target if self.target is not None else self.conn
+
+
+def open_sql(path: str | Path, name: str | None = None) -> Graph:
+    """Open a SQLite file read-only as a store to question. The name (default: the file's
+    stem) is the target id its schema elements and templates carry in the memory graph."""
+    target = SqliteTarget(path, name)
+    return Graph(None, target.name, target.describe(), target)
 
 
 def open_graph(
@@ -272,8 +290,12 @@ def ask(
     record: bool = True,
     recompiled_from: str | None = None,
     as_of: str = "",
+    prior_decisions: tuple[str, ...] = (),
 ) -> Answer | Refusal | Ambiguous:
     """Answer a question of a graph, refuse with a reason, or return the readings to choose from.
+
+    `prior_decisions` are ledger decisions made before this call that the outcome also rests on
+    (the choice of this store among several: `shuttle.targets.router`).
 
     The "generator" rung is `generator` if given, else the built-in miss path when
     `settings.writer` is set, else skipped. `record=False` writes nothing (used by `replay`).
@@ -291,6 +313,7 @@ def ask(
     asked_at = timestamp()
     started = time.perf_counter()
     recorder = Recorder(ledger, provider, asked, record)
+    recorder.decision_ids.extend(prior_decisions)
     settings_id = ""
     if record:
         ledger.record_question(asked, graph.schema.fingerprint)
@@ -315,7 +338,7 @@ def ask(
     registry_settings = dataclasses.replace(settings.registry, exact_repeats=repeats)
 
     def ground(kind: str, owner: str, prop: str, text: str) -> tuple[Any, ...]:
-        return stored_values(graph.conn, kind, owner, prop, text, content_tokens(text))
+        return stored_values(graph.handle, kind, owner, prop, text, content_tokens(text))
 
     def elapsed() -> float:
         return time.perf_counter() - started
@@ -373,7 +396,7 @@ def ask(
                 continue
             try:
                 rows = run_query(
-                    graph.conn,
+                    graph.handle,
                     outcome,
                     timeout_s=settings.statement_timeout_s,
                     row_cap=settings.row_cap,
@@ -450,6 +473,87 @@ def ask(
         refusal, recompiled_from=recompiled_from, settings_id=settings_id, asked_at=asked_at
     )
     return dataclasses.replace(refusal, answer_id=stored.id)
+
+
+def serve_template(
+    question: str,
+    template: TemplateRecord,
+    params: Mapping[str, Any],
+    graph: Graph,
+    ledger: Ledger,
+    settings: AskSettings | None = None,
+    *,
+    decision_ids: tuple[str, ...] = (),
+    record: bool = True,
+) -> Answer | Refusal:
+    """Serve one stored template with the given parameter values, as a plan step does when
+    the plan (not the registry rung) chose the template and its values: a list parameter fed
+    from an earlier step's rows cannot be re-derived from question text. The template must be
+    servable (trust at or above the registry's minimum). The outcome is an ordinary recorded
+    answer (path "registry", `INSTANCE_OF` the template), so `why`, `impact`, contradiction
+    detection and reuse counting treat it like any other. No model is called."""
+    settings = settings or AskSettings()
+    asked = Question(question, graph.name)
+    asked_at = timestamp()
+    started = time.perf_counter()
+    settings_id = ""
+    if record:
+        ledger.record_question(asked, graph.schema.fingerprint)
+        settings_id = ledger.record_settings(settings_json(settings))
+
+    def refuse(reason: RefusalReason, detail: str) -> Refusal:
+        refusal = Refusal(asked, reason, detail, decision_ids=decision_ids,
+                          latency_s=time.perf_counter() - started)  # fmt: skip
+        if not record:
+            return refusal
+        stored = ledger.record_answer(refusal, settings_id=settings_id, asked_at=asked_at)
+        return dataclasses.replace(refusal, answer_id=stored.id)
+
+    trust = template_trust(template, graph.schema, settings.registry)
+    servable = settings.registry.serve_proposed or at_least(
+        trust.level, settings.registry.min_trust
+    )
+    if not servable:
+        return refuse(
+            RefusalReason.NOT_APPROVED,
+            f"template {template.id} is not trusted enough to serve "
+            f"(trust {trust.level}: {'; '.join(trust.reasons)})",
+        )
+    query = CompiledQuery(
+        template.template.text, dict(params), template.template.target, QuerySource.REGISTRY,
+        template.id,
+    )  # fmt: skip
+    try:
+        rows = run_query(
+            graph.handle, query, timeout_s=settings.statement_timeout_s, row_cap=settings.row_cap
+        )
+    except NotReadOnlyError as exc:
+        return refuse(RefusalReason.NOT_READ_ONLY, str(exc))
+    except QueryTimeoutError as exc:
+        return refuse(RefusalReason.TIMEOUT, str(exc))
+    except StoreError as exc:
+        return refuse(RefusalReason.INVALID_QUERY, str(exc))
+    scalars = {k: v for k, v in params.items() if not isinstance(v, list | tuple)}
+    reading = reading_for(template, scalars)
+    lists = [f"{k}: {len(v)} values" for k, v in params.items() if isinstance(v, list | tuple)]
+    if lists:
+        reading += f" ({'; '.join(lists)} taken from an earlier step)"
+    answer = Answer(
+        question=asked,
+        query=query,
+        rows=rows,
+        decision_ids=tuple(dict.fromkeys(decision_ids)),
+        latency_s=time.perf_counter() - started,
+        path=PATH_REGISTRY,
+        reused=True,
+        reading=reading,
+        trust=trust.level,
+        trust_reasons=("the plan chose this stored template for the step", *trust.reasons),
+        template_id=template.id,
+    )
+    if not record:
+        return answer
+    return _record_answer(answer, graph, ledger, settings, settings_id, None, None, asked_at)
 
 
 def reading_for(template: TemplateRecord, params: Mapping[str, Any]) -> str:
@@ -582,7 +686,7 @@ def _register(
     template id, or "" when the query cannot be read as a template."""
     try:
         record = register_from_answer(
-            ledger, store, graph.conn, graph.schema, answer_id,
+            ledger, store, graph.handle, graph.schema, answer_id,
             proposed_by=f"writer:{draft.model}", approved_by=approver, literals=True,
             reading=draft.reading, timeout_s=settings.statement_timeout_s,
         )  # fmt: skip
@@ -725,7 +829,7 @@ def resolve(
     query = CompiledQuery(recorded.text, recorded.params, recorded.target, QuerySource.GENERATED)
     try:
         rows = run_query(
-            graph.conn, query, timeout_s=settings.statement_timeout_s, row_cap=settings.row_cap
+            graph.handle, query, timeout_s=settings.statement_timeout_s, row_cap=settings.row_cap
         )
     except StoreError as exc:
         return refuse(RefusalReason.INVALID_QUERY, str(exc))
@@ -968,7 +1072,7 @@ def _apply_choice(
         return Refusal(outcome.question, RefusalReason.NOT_APPROVED)
     try:
         rows = run_query(
-            graph.conn, chosen.query, timeout_s=settings.statement_timeout_s,
+            graph.handle, chosen.query, timeout_s=settings.statement_timeout_s,
             row_cap=settings.row_cap,
         )  # fmt: skip
     except StoreError:

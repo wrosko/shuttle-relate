@@ -27,9 +27,8 @@ from typing import Any
 class QueryTarget:
     """Which kind of store a query, template or schema summary is for.
 
-    Only Relate/Cypher is implemented. The descriptor exists so registry and ledger records
-    (which always live in Relate) can later reference templates for another store without a
-    contract change.
+    Relate/Cypher and SQLite/SQL are implemented (`shuttle.targets`). Registry and ledger
+    records always live in Relate, whichever store their query runs on.
     """
 
     kind: str = "relate"
@@ -37,6 +36,7 @@ class QueryTarget:
 
 
 RELATE = QueryTarget()
+SQLITE = QueryTarget(kind="sqlite", dialect="sql")
 
 # --------------------------------------------------------------------------- questions
 
@@ -148,6 +148,8 @@ class SchemaSummary:
 
     def describe(self) -> str:
         """Deterministic text rendering for prompts (stable bytes: safe before a cache marker)."""
+        if self.target.dialect == "sql":
+            return _describe_tables(self)
         lines = [f"Target: {self.target.kind} ({self.target.dialect})", "Node labels:"]
         for n in self.nodes:
             lines.append(
@@ -164,6 +166,8 @@ class SchemaSummary:
     def compact(self) -> str:
         """Names only (labels with property names, relationship patterns): the schema context
         decision models did best with."""
+        if self.target.dialect == "sql":
+            return _compact_tables(self)
         lines = ["Graph schema. Nodes (properties):"]
         for n in self.nodes:
             names = ", ".join(p.name + _note(p.description) for p in n.properties)
@@ -232,6 +236,35 @@ class SchemaNotes:
 
 def _note(description: str) -> str:
     return f" -- {description}" if description else ""
+
+
+def _foreign_keys(schema: SchemaSummary) -> list[str]:
+    """A SQL schema's foreign keys, one line each. A foreign key is a relationship whose type
+    is "table.column->table.column" (see `shuttle.targets.sqlite`)."""
+    return [f"- {r.type.replace('->', ' -> ')}{_note(r.description)}" for r in schema.relationships]
+
+
+def _describe_tables(schema: SchemaSummary) -> str:
+    """`SchemaSummary.describe()` for a SQL store: tables with typed columns, then foreign keys."""
+    lines = [f"Target: {schema.target.kind} ({schema.target.dialect})", "Tables:"]
+    for n in schema.nodes:
+        lines.append(
+            f"- {n.label} ({n.count} rows){_note(n.description)}: {_describe_props(n.properties)}"
+        )
+    lines.append("Foreign keys:")
+    lines.extend(_foreign_keys(schema))
+    return "\n".join(lines)
+
+
+def _compact_tables(schema: SchemaSummary) -> str:
+    """`SchemaSummary.compact()` for a SQL store: table and column names only."""
+    lines = [f"SQL database schema ({schema.graph}). Tables (columns):"]
+    for n in schema.nodes:
+        names = ", ".join(p.name + _note(p.description) for p in n.properties)
+        lines.append(f"- {n.label}({names}){_note(n.description)}")
+    lines.append("Foreign keys:")
+    lines.extend(_foreign_keys(schema))
+    return "\n".join(lines)
 
 
 def _describe_props(props: tuple[PropertyInfo, ...]) -> str:

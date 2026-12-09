@@ -270,17 +270,23 @@ def schema_elements(conn: Connection, graph: str) -> list[dict[str, Any]]:
 
 
 def check_drift(
-    data: Connection,
+    data: Connection | None,
     ledger: Connection,
     graph: str,
     *,
     dry_run: bool = False,
     min_overlap: float = 0.8,
     exclude: tuple[str, ...] = (),
+    elements: list[dict[str, Any]] | None = None,
 ) -> DriftReport:
     """Diff the live schema of `data` against the latest snapshot in `ledger`; see the module
-    docstring. `ledger` may be read-only when `dry_run` is set."""
-    elements = live_elements(data, graph, exclude=exclude)
+    docstring. `ledger` may be read-only when `dry_run` is set.
+
+    `elements`, when given, is the live schema already read as element records (a store that
+    is not a Relate graph reads its own: `shuttle.targets`); `data` is then not used. The
+    snapshot, the diff, the renames and the demotions are the same statements either way."""
+    if elements is None:
+        elements = live_elements(data, graph, exclude=exclude)
     latest = latest_snapshot(ledger, graph)
     if latest is None:
         snapshot_id = "" if dry_run else take_snapshot(ledger, graph, elements)

@@ -90,8 +90,13 @@ def parse(
     """Read `text` as a template for the given schema.
 
     `params` are the example values the query was approved with. With `literals=True`, inline
-    literals are first turned into parameters.
+    literals are first turned into parameters. A schema of a SQL store is read by the SQL
+    reader (`shuttle.targets.sqlparse`), which returns the same `ParsedQuery`.
     """
+    if schema.target.dialect == "sql":
+        from shuttle.targets.sqlparse import parse_sql
+
+        return parse_sql(text, params, schema, literals=literals)
     text = normalise(text)
     params = dict(params)
     if literals:

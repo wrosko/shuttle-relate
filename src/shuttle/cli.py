@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from shuttle import cli_demo, cli_plans, cli_ui
+from shuttle import cli_demo, cli_plans, cli_targets, cli_ui
 from shuttle.config import Settings, load_settings
 from shuttle.contracts import Ambiguous, Answer, QuerySource, Refusal, TemplateRecord
 from shuttle.errors import ConfigError, ShuttleError
@@ -83,6 +83,7 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("question")
     command.add_argument("--order", help="rungs to try, e.g. registry,grammar,generator")
     command.add_argument("--json", action="store_true", help="print the outcome as JSON")
+    cli_targets.add_sql(command, target=True)
 
     command = add(commands, "resolve", _resolve, "choose a reading of an ambiguous question",
                   store=True, dry_run=True)  # fmt: skip
@@ -162,8 +163,10 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--store", help="store to write (default: <data>/company.rl)")
     command.add_argument("--force", action="store_true", help="replace an existing store")
     command.add_argument("--dry-run", action="store_true", help="parse and checksum only")
+    command.add_argument("--no-sql", action="store_true", help="skip the SQLite finance store")
 
     cli_demo.register(demo_commands, commands)
+    cli_targets.register(demo_commands)
 
     store = commands.add_parser("store", help="portable dump and load of Relate stores")
     store_commands = store.add_subparsers(dest="store_command", required=True)
@@ -184,8 +187,9 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--check", action="store_true", help="load in memory and verify only")
     command.add_argument("--dry-run", action="store_true", help="parse and checksum only")
 
-    add(commands, "mcp", _mcp, "serve the tools to an AI agent over MCP (stdio)", store=True,
-        dry_run=False)  # fmt: skip
+    command = add(commands, "mcp", _mcp, "serve the tools to an AI agent over MCP (stdio)",
+                  store=True, dry_run=False)  # fmt: skip
+    cli_targets.add_sql(command)
     cli_plans.register(commands, add)
     cli_ui.register(commands)
     return parser
@@ -283,6 +287,8 @@ def _print_template(record: TemplateRecord) -> None:
 
 
 def _ask(args: argparse.Namespace) -> None:
+    if args.sql or args.target:  # more than one store: route, or ask the named one
+        return cli_targets.ask(args)
     settings = load_settings()
     ask_settings = _ask_settings(args, settings)
     graph = _graph(args)
@@ -439,6 +445,8 @@ def _demo_setup(args: argparse.Namespace) -> None:
     print(
         f"{result.nodes} nodes, {result.rels} relationships, {state}, {result.seconds:.1f}s{where}"
     )
+    if not args.no_sql:
+        cli_targets.setup_sql(data, result.store, force=args.force, dry_run=args.dry_run)
     if result.store is None:
         print("dry run: nothing written")
         return
@@ -494,8 +502,11 @@ def _mcp(args: argparse.Namespace) -> None:
 
     settings = load_settings()
     ledger = _ledger(args, settings, write=True)
-    build_server(_graph(args), ledger, _provider(settings, ledger),
-                 _ask_settings(args, settings)).run("stdio")  # fmt: skip
+    server = build_server(
+        _graph(args), ledger, _provider(settings, ledger), _ask_settings(args, settings),
+        others=cli_targets.sql_graphs(args),
+    )  # fmt: skip
+    server.run("stdio")
 
 
 def _replay(args: argparse.Namespace) -> None:

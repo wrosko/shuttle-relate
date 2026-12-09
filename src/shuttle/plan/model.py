@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from shuttle.contracts import HIGH, LOW, MEDIUM, Ambiguous, Answer, Refusal
+from shuttle.contracts import HIGH, LOW, MEDIUM, Ambiguous, Answer, QueryRows, Refusal
 
 SINGLE, COMPOUND = "single", "compound"
 ROUTED, PROPOSED = "routed", "proposed"  # how the steps were found
@@ -80,6 +80,41 @@ class StepAnswer:
 
 
 @dataclass(frozen=True)
+class Joined:
+    """Two step results combined by the plan runner on a declared key: the rows of step `left`
+    joined ("inner" or "left") with the rows of step `right` where `left_key` equals
+    `right_key` (column names of the two results). `fed` is the parameter of the right step
+    that was filled with the left key's values; `overlap` is the share of those values the
+    right step's store holds. `left_element` / `right_element` are the memory-graph schema
+    element keys the two key columns stand for, when known."""
+
+    left: int
+    right: int
+    left_key: str
+    right_key: str
+    how: str
+    rows: QueryRows
+    fed: str = ""
+    overlap: float = 0.0
+    left_element: str = ""
+    right_element: str = ""
+
+    def as_dict(self, row_cap: int) -> dict[str, Any]:
+        return {
+            "left_step": self.left,
+            "right_step": self.right,
+            "left_key": self.left_key,
+            "right_key": self.right_key,
+            "how": self.how,
+            "fed_parameter": self.fed,
+            "key_overlap": self.overlap,
+            "columns": list(self.rows.columns),
+            "rows": [list(row) for row in self.rows.rows[:row_cap]],
+            "row_count": len(self.rows.rows),
+        }
+
+
+@dataclass(frozen=True)
 class CompoundAnswer:
     """The result of `ask_compound`: every sub-answer with its path, trust, reading and rows.
 
@@ -100,6 +135,7 @@ class CompoundAnswer:
     notes: tuple[str, ...] = ()
     synthesis: str = ""
     bundle_rows: int = 50
+    joins: tuple[Joined, ...] = ()  # cross-store plans: step results combined on a key
 
     @property
     def complete(self) -> bool:
@@ -114,6 +150,12 @@ class CompoundAnswer:
 
     @property
     def bundle(self) -> dict[str, Any]:
+        out = self._bundle()
+        if self.joins:  # only a cross-store plan has them; other bundles are unchanged
+            out["joins"] = [j.as_dict(self.bundle_rows) for j in self.joins]
+        return out
+
+    def _bundle(self) -> dict[str, Any]:
         return {
             "question": self.question,
             "kind": self.kind,

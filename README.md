@@ -117,6 +117,10 @@ Claude Code, put this in `.mcp.json` at the repository root:
 }
 ```
 
+Add `--sql data/finance.sqlite` to serve a SQL store as well: `ask`, `ask_compound` and `schema`
+then take an optional `target` (a store name); left empty, `ask` lets one decision choose the
+store and `ask_compound` plans across both.
+
 The tool table, what the trust levels mean and a generic stdio configuration are in
 [docs/mcp.md](docs/mcp.md). The server needs the two keys above (or replay backends and a
 ledger that already holds the judgments).
@@ -187,6 +191,7 @@ Relate is used directly; all Cypher is in `src/shuttle/graph/`.
 | Read-only classification before any generated query runs | `graph/store.py` (`check_read_only`, `run_query`) | `conn.classify(query, params).query_type` must be `"r"`; a write or schema change is refused before execution |
 | Single-file stores | `graph/store.py`, `graph/ledger.py` | the data graph is one `.rl` file opened read-only; the memory store (ledger, registry, plans, evidence, schema snapshots) is another |
 | Portable dumps | `graph/dumpio.py` (`shuttle store dump` / `load`) | a gzip of JSON lines with index and constraint statements and id-independent content hashes; `demo setup` loads and verifies one |
+| One memory graph over several stores | `graph/targets.py`, `graph/plans.py`, `graph/provenance.py` | `(:SchemaElement)-[:IN_TARGET]->(:Target)`, `REFERENCES` for SQL foreign keys, proposed `JOINS_TO` edges between a SQL column and a graph property, `(:Plan)-[:HAS_JOIN]->(:Join)-[:ON_KEY]->(:SchemaElement)`; `impact` and `why` are the same path queries whichever store the element belongs to |
 | Indexes | `graph/retrieval.py`, `graph/ledger.py` | `CREATE FULLTEXT INDEX ... IF NOT EXISTS`, `CREATE VECTOR INDEX ... OPTIONS {indexConfig: ...}` |
 
 ## AI tools used
@@ -245,6 +250,8 @@ Not measured yet:
   reading names the original values (the parameters shown are the ones used).
 - One `.rl` file admits one open connection, used from the thread that opened it: one process
   per memory store, one call at a time.
+- The second store is SQLite only, and SQL written by the writers has not been measured live
+  (see "More than one store").
 - The demo data is synthetic; the evaluation sets are generated paraphrases, not real users'
   questions.
 - The decision model is non-deterministic across runs; every reported number is a single run.
@@ -602,6 +609,143 @@ Not measured: the proposer (sub-questions written by the generative model), the 
 sub-questions with no template, and the prose synthesis. They are covered by tests with a
 scripted provider only.
 
+## More than one store: Relate as the map
+
+A company's facts live in more than one store. shuttle can answer over a SQL store as well as
+the Relate graph, and Relate stays the single memory and map: the SQL store's schema, the
+templates written for it, every answer and every cross-store plan are nodes in the same memory
+graph, so one path query says what a schema change in either store reaches.
+
+```sh
+uv run shuttle demo setup        # also builds data/finance.sqlite (4 tables, 4,919 rows, 0.37 MB)
+# map both stores into the memory graph and register the gold templates of the SQL demo
+uv run shuttle demo seed-stores --store data/company.rl --sql data/finance.sqlite --ledger data/memory.rl
+
+S="--store data/company.rl --sql data/finance.sqlite --ledger data/memory.rl"
+uv run shuttle ask $S "What is the lifetime payment total for account CUS-00072?"
+uv run shuttle compound $S "How much has each Enterprise customer paid us in total?"
+```
+
+The second command is a cross-store plan. Its output, from a live run (two decision calls,
+$0.0005, no writer):
+
+```
+compound question, 2 step(s) (routed); complete: yes; trust: high; model calls: 2 decide, 0 generate; cost $0.00046
+[1] (company) Which customers are in the Enterprise segment?
+    customer_id	customer
+    "CUS-00008"	"Nettle Holdings Summit"
+[2] (finance) Total amount paid by each customer in a given list of customers (customer_ids: 1 values of column customer_id of step 1)
+    customer_id	total_paid	payments
+    "CUS-00008"	604891.0	49
+join (inner): step 1.customer_id = step 2.customer_id; 1 rows
+    customer_id	customer	total_paid	payments
+    "CUS-00008"	"Nettle Holdings Summit"	604891.0	49
+```
+
+### What a schema change reaches, across stores
+
+Rename a column in a copy of the SQL file, then ask the memory graph:
+
+```sh
+cp data/finance.sqlite /tmp/finance-v2.sqlite
+uv run shuttle demo rename-column /tmp/finance-v2.sqlite payments.amount amount_usd
+uv run shuttle drift --store data/company.rl --sql finance=/tmp/finance-v2.sqlite --ledger data/memory.rl --dry-run
+uv run shuttle impact payments.amount --sql data/finance.sqlite --ledger data/memory.rl
+```
+
+```
+== store company (relate)
+dry run: no schema change since snapshot 4e89a40e…
+== store finance (sqlite)
+dry run: schema changed since snapshot ead60ecc…
+added:   payments.amount_usd
+removed: payments.amount
+renamed? payments.amount -> payments.amount_usd (sampled values overlap 100%)
+would be demoted: 25ea6fbc…  uses payments.amount  (1 past answers)  Total amount paid by each customer in a given list of customers
+would be demoted: fa4f8341…  uses payments.amount  (1 past answers)  How much has customer CUS-00045 paid us in total?
+… (6 templates would be demoted)
+
+6 templates, 3 past answers and 1 plans depend on payments.amount (via template)
+```
+
+`impact` is the same single path query as for a graph property (`graph/provenance.py`): from
+the `SchemaElement` of the column, through `USES` to the stored SQL templates, to the answers
+compiled from them and the plans whose steps were routed to them, here a plan whose other step
+ran on the Relate graph. Without `--dry-run`, `drift` demotes the six templates (they are no
+longer served) exactly as it does for a renamed graph property.
+
+### How it works
+
+- **Targets.** `src/shuttle/targets/` holds a `Target` protocol (`describe`, `check_read_only`,
+  `run`, `values`, a `dialect`). The Relate behaviour sits behind it unchanged; `SqliteTarget`
+  is the second implementation (standard-library `sqlite3`, no ORM, no query builder). SQL text
+  is only in `targets/sqlite.py` (and the demo's gold queries in `targets/demo_sql.py`); Cypher
+  stays in `graph/`.
+- **Read-only SQL.** The file is opened with `mode=ro`; the session sets `query_only`, turns
+  `trusted_schema` off and allows no attached database; an authorizer permits only `SELECT`,
+  reads of the main database and functions outside a denylist; before that, the statement is
+  tokenised and must be one `SELECT`/`WITH` statement with named parameters only. Values are
+  always bound. A list parameter (`IN (:ids)`) is expanded to numbered named parameters. A
+  progress handler enforces the statement timeout; results are capped.
+- **The schema map.** `shuttle drift --sql` snapshots the SQL schema into the memory graph:
+  tables as label elements, columns as property elements, foreign keys as relationship elements
+  with `REFERENCES` between their tables, every element tied to its `(:Target)`. Columns whose
+  sampled identifiers are all values of one graph property get a proposed `JOINS_TO` edge
+  (`payments.customer_id` to `Customer.id`, `payments.invoice_id` to `Invoice.id` in the demo).
+  A small SQL reader (`targets/sqlparse.py`) says which tables and columns a template uses;
+  when it cannot tell which table a column belongs to it links the table only.
+- **Routing.** With more than one store, one decision-model call chooses the store from
+  compact schema descriptions, or says the question needs several. Registry candidates are
+  then that store's templates only. "Several" and a low-confidence choice are refusals that
+  name the next step (`shuttle compound`, or `--target NAME`); nothing is guessed.
+- **Writers.** For a SQL store the writers get the SQL dialect rules and the tables in the
+  cached part of the prompt and return SQLite SQL with named parameters; agreement compares
+  result sets as before. The prompts of the Relate-only path are byte-for-byte unchanged (the
+  recorded demo still replays).
+- **Cross-store plans.** `shuttle compound --sql ...` routes the parts of a question over the
+  stored templates of every store. A step whose template takes a list parameter is fed from
+  the column of an earlier step's result that its store holds, and the two results are joined
+  in Python on that key (`--join inner|left`). The join is a `(:Join)` node in the plan graph
+  with `LEFT`/`RIGHT` steps and `ON_KEY` schema elements; `shuttle why <answer id>` shows it.
+  Cross-store plans are assembled from stored templates only: a part with no template is
+  reported, not written.
+
+### Measured (two stores, no writer)
+
+One live run with the decision model only (`google/gemini-decision-1`, $0.028 in total) over
+the demo's 45 SQL-only questions (12 shapes), 40 graph questions and 20 cross-store questions
+(5 shapes), with one gold template seeded per shape. Single run; gold is exact.
+
+| Measure | Result |
+| --- | --- |
+| Store routing, SQL-only questions | 39 of 45 to the SQL store; 6 sent to "several" (questions about "customers", which the graph also holds) |
+| Store routing, graph questions | 38 of 40 to the graph; 2 sent to "several" |
+| Store routing, cross-store questions | 20 of 20 to "several" |
+| SQL-only questions, registry path, first ask | 37 of 45 right (right template, right parameters, gold rows); 8 refused (6 "several", 2 low confidence); 0 wrong; median 0.70 s, mean $0.00027 |
+| The same, asked again | 37 of 45, median 0.29 s |
+| Cross-store questions, plan runner, first ask | 20 of 20 right plans and joined rows equal to gold; median 0.65 s, mean $0.00045 |
+| The same, asked again | 20 of 20, no model call, median 0.04 s |
+
+```sh
+uv run python scripts/sql_eval.py --store data/company.rl --sql data/finance.sqlite \
+    --cache ~/.cache/shuttle-sql-eval/decisions.jsonl --out /tmp/sql-eval.jsonl
+```
+
+Not measured: the SQL writers. No generative-model budget was available, so SQL written by
+the writers, their agreement and the repair turn are covered by tests with a scripted provider
+only. With an Anthropic key, the live commands are:
+
+```sh
+uv run shuttle ask --store data/company.rl --sql data/finance.sqlite --ledger /tmp/m.rl \
+    --target finance "Which payment method brought in the most money in March 2026?"
+uv run shuttle resolve <answer id> --ledger /tmp/m.rl --approve   # if the writers disagreed
+```
+
+Limits of this part: SQLite only; one join kind per plan and sequential feeds only; a
+cross-store plan needs a stored template for every part; join-key proposals come from sampled
+value overlap and stay "proposed"; the SQL reader is conservative, so a column in an unusual
+construct is linked through its table only.
+
 ## Layout
 
 - `src/shuttle/contracts.py`: the frozen dataclasses every layer exchanges.
@@ -623,5 +767,9 @@ scripted provider only.
 - `src/shuttle/grammar/`: the optional slot grammar (plan, pure compiler, decision rounds).
 - `src/shuttle/plan/`: compound questions (decompose, run, replay, scoring); `cli_plans.py`:
   their commands. `src/shuttle/retrieve.py`: the optional hybrid shortlist.
+- `src/shuttle/targets/`: the `Target` protocol, the Relate and SQLite targets, the SQL
+  reader, the store router and the schema map; `cli_targets.py`: `--sql` and the SQL demo
+  commands. `src/shuttle/plan/cross.py`: cross-store plans. `scripts/sql_eval.py`: their
+  measurement.
 - `src/shuttle/pipeline.py`: `ask`, `resolve`, `explain`, `correct`, `recompile`, `replay`.
 - `src/shuttle/evaluation.py`, `scripts/eval.py`, `scripts/stream.py`: measurement.

@@ -50,6 +50,11 @@ RETURN q.text AS question, a.status AS status, a.path AS path, a.trust AS trust,
   COUNT { (t)<-[:INSTANCE_OF]-(:Query)<-[:FROM_QUERY]-(:Answer) } AS template_answers,
   COLLECT { MATCH (a)<-[:ANSWERED_BY]-(s:Step)<-[:HAS_STEP]-(p:Plan)-[:PLANS]->(pq:Question)
             RETURN {plan: p.id, step: s.ord, question: pq.text} } AS plans,
+  COLLECT { MATCH (a)<-[:ANSWERED_BY]-(s:Step)<-[side:LEFT|RIGHT]-(j:Join)<-[:HAS_JOIN]-(p:Plan)
+            MATCH (j)-[:LEFT|RIGHT]->(o:Step) WHERE o <> s
+            RETURN {plan: p.id, step: s.ord, side: toLower(type(side)), with_step: o.ord,
+                    how: j.how, left_key: j.left_key, right_key: j.right_key,
+                    row_count: j.row_count} } AS joins,
   COLLECT { MATCH (a)-[:RECOMPILED_FROM]->+(old:Answer) RETURN old.id } AS replaces,
   COLLECT { MATCH (new:Answer)-[:RECOMPILED_FROM]->+(a) RETURN new.id } AS replaced_by
 """

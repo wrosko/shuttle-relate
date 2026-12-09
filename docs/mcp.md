@@ -74,3 +74,13 @@ Approval is automatic and evidence-based: two query writers agreeing, the caller
 `resolve`, reuse, and contradictions (which demote a template). There is no human approval
 step. A person may inspect or override with the CLI (`shuttle explain`, `shuttle correct`,
 `shuttle templates approve`).
+
+## More than one store
+
+Started with `--sql [NAME=]PATH` (repeatable), the server also answers over SQLite files,
+read-only. `ask`, `ask_compound` and `schema` then accept an optional `target`: the name of
+one store (`schema` lists them in `stores`). With `target` empty, `ask` asks one routing
+decision and returns `store` with the outcome (or refuses when the question needs several
+stores: use `ask_compound`), and `ask_compound` plans across every store and returns `joins`
+(the combined rows of a step fed by another step's result). `impact` takes the same
+`target`. Without `--sql` every tool behaves as described above.

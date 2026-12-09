@@ -60,6 +60,8 @@ def describe_schema(schema: SchemaSummary) -> str:
 
 
 def stable_text(schema: SchemaSummary, settings: WriterSettings) -> str:
+    if schema.target.dialect == "sql":  # a SQL store: its own instructions, tables and keys
+        return settings.instructions + schema.describe()
     return settings.instructions + describe_schema(schema)
 
 
@@ -74,7 +76,8 @@ def writer_prompt(
     if examples:
         content += "\nApproved queries on this graph for similar questions (style hints only):\n"
         for record in examples:
-            content += f"- Q: {record.canonical_question}\n  Cypher: {record.template.text}\n"
+            language = "SQL" if schema.target.dialect == "sql" else "Cypher"
+            content += f"- Q: {record.canonical_question}\n  {language}: {record.template.text}\n"
     return Prompt(stable_text(schema, settings), content, model)
 
 
@@ -115,6 +118,8 @@ def parse_output(data: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """The writer's JSON as plain fields, or None when it is missing or malformed."""
     if data is None:
         return None
+    if "cypher" not in data and "sql" in data:  # a SQL writer's output (`targets.sqlprompt`)
+        data = {**data, "cypher": data["sql"]}
     try:
         params = {
             str(p["name"]).lstrip("$"): typed(p["value"], str(p["type"])) for p in data["params"]

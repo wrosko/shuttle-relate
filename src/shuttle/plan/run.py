@@ -36,7 +36,6 @@ from shuttle.errors import ProviderError
 from shuttle.graph.ledger import Ledger
 from shuttle.graph.plans import PlanStore
 from shuttle.graph.registry import TemplateStore
-from shuttle.graph.values import stored_values
 from shuttle.pipeline import AskSettings, Graph, Recorder, ask, settings_from_json, settings_json
 from shuttle.plan.decompose import (
     DecomposeSettings,
@@ -56,6 +55,7 @@ from shuttle.providers.base import Provider
 from shuttle.providers.layered import RecordedFirstProvider
 from shuttle.providers.replay import ReplayProvider
 from shuttle.registry import candidates
+from shuttle.targets import stored_values
 from shuttle.text import content_tokens
 
 SYNTHESIS_INSTRUCTIONS = (
@@ -176,7 +176,7 @@ def ask_compound(
     by_id = {t.id: t for t in servable}
 
     def ground(kind: str, owner: str, prop: str, text: str) -> tuple[Any, ...]:
-        return stored_values(graph.conn, kind, owner, prop, text, content_tokens(text))
+        return stored_values(graph.handle, kind, owner, prop, text, content_tokens(text))
 
     try:
         plan = decompose(

@@ -32,7 +32,6 @@ from shuttle.contracts import (
     Written,
 )
 from shuttle.errors import ConfigError, NotReadOnlyError, QueryTimeoutError, StoreError
-from shuttle.graph.store import run_query
 from shuttle.misspath.prompt import OUT_SCHEMA, parse_output, repair_prompt, writer_prompt
 from shuttle.misspath.settings import (
     AGREEMENT,
@@ -45,6 +44,8 @@ from shuttle.misspath.settings import (
 )
 from shuttle.registry.match import RegistrySettings, candidates
 from shuttle.registry.parse import normalise, parse
+from shuttle.targets import run_query
+from shuttle.targets.sqlprompt import SQL_INSTRUCTIONS, SQL_INSTRUCTIONS_ALTERNATE, SQL_OUT_SCHEMA
 
 if TYPE_CHECKING:
     from shuttle.pipeline import RungContext
@@ -159,6 +160,9 @@ def _draft(
             examples = tuple(reversed(examples))
     if alternate:
         settings = dataclasses.replace(settings, instructions=settings.second_instructions)
+    if context.graph.schema.target.dialect == "sql":  # a SQL store has its own instructions
+        wording = SQL_INSTRUCTIONS_ALTERNATE if alternate else SQL_INSTRUCTIONS
+        settings = dataclasses.replace(settings, instructions=wording)
     prompt = writer_prompt(context.graph.schema, context.question.text, model, settings, examples)
     draft, output = _attempt(context, prompt, model, settings)
     needs_repair = draft.answerable and (not draft.usable or draft.empty)
@@ -174,20 +178,26 @@ def _draft(
 def _attempt(
     context: RungContext, prompt: Prompt, model: str, settings: WriterSettings
 ) -> tuple[Draft, dict | None]:
-    result = context.recorder.generate(prompt, OUT_SCHEMA)
+    sql = context.graph.schema.target.dialect == "sql"
+    result = context.recorder.generate(prompt, SQL_OUT_SCHEMA if sql else OUT_SCHEMA)
     model = model or result.model
     output = parse_output(result.data)
     if output is None:
         return Draft(model, problem=f"produced no usable output ({result.stop_reason})"), None
     reading = output["reading"]
-    if not output["answerable"] or not output["cypher"]:
+    written = output["cypher"]
+    if sql:  # what a repair turn shows the writer names the field as the writer did
+        output = {("sql" if key == "cypher" else key): value for key, value in output.items()}
+    if not output["answerable"] or not written:
         missing = output["missing"] or reading
         return Draft(model, reading, answerable=False, missing=missing), output
-    text = normalise(output["cypher"])
+    text = normalise(written)
     params = output["params"]
-    query = CompiledQuery(text, params, source=QuerySource.GENERATED)
     graph = context.graph
     parsed = parse(text, params, graph.schema)
+    if sql:  # parameters are stored as :name whichever prefix the writer used
+        text = parsed.text
+    query = CompiledQuery(text, params, graph.schema.target, QuerySource.GENERATED)
     unbound = [p.name for p in parsed.parameters if p.name not in params]
     problem = ""
     if parsed.unknown:
@@ -198,7 +208,7 @@ def _attempt(
         return Draft(model, reading, problem=problem), output
     try:  # run_query refuses anything that is not provably read-only before running it
         rows = run_query(
-            graph.conn,
+            graph.handle,
             query,
             timeout_s=context.settings.statement_timeout_s,
             row_cap=max(settings.compare_row_cap, context.settings.row_cap),

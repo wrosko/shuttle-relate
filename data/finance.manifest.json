@@ -1,0 +1,23 @@
+{
+ "_note": "Synthetic. Written by `shuttle demo generate-sql --manifest`; verifies the SQLite file `shuttle demo setup` generates.",
+ "seed": 7,
+ "scale": "small",
+ "tables": {
+  "billing_accounts": {
+   "rows": 74,
+   "sha256": "61d7d8cb1b2230cbf2406837edd9a1c356429489624046ecc70c8ad49d199261"
+  },
+  "nps_responses": {
+   "rows": 297,
+   "sha256": "911ba57d8568ed44b6ddc832816ae1330c0ba7c436bf21997d7d9c27749f6eb6"
+  },
+  "payments": {
+   "rows": 1484,
+   "sha256": "2c70f6c4921e337908b293bdaf2377924dfa84cf60ee5809a9a90be5c21efec2"
+  },
+  "usage_daily": {
+   "rows": 3064,
+   "sha256": "ad7493fcc80b683a1de7f072394a6ccaee493073a9d86186cb4f60208a4649d0"
+  }
+ }
+}

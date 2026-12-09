@@ -11,6 +11,9 @@ dataset, and any resemblance to real entities is coincidence.
 | --- | --- | --- |
 | `company-small.jsonl.gz` | portable dump of the small-scale graph (5,098 nodes, 9,250 relationships), with index and constraint statements and verification hashes | about 0.15 MB |
 | `questions.jsonl` | 451 answerable questions with gold read-only Cypher, 75 shapes, plus 32 unanswerable ones (`answerable: false`) | about 0.33 MB |
+| `finance.manifest.json` | row counts and table hashes of the SQL store `demo setup` generates (`finance.sqlite`: billing accounts, payments, daily usage and NPS responses for the same customers; 4 tables, 4,919 rows, 0.37 MB, git-ignored) | under 1 kB |
+| `questions-sql.jsonl` | 45 SQL-only questions with gold SQLite SQL, 12 shapes | 24 kB |
+| `questions-cross.jsonl` | 20 cross-store questions, 5 shapes: the gold graph query, the gold SQL fed with its customer ids, and the joined gold rows | 33 kB |
 | `SCHEMA.md` | labels, properties and relationship types | |
 | `demo/script.json` | the questions of the nine-step demo (`shuttle demo run`) | under 1 kB |
 | `demo/decisions.jsonl`, `demo/generations.jsonl`, `demo/manifest.json` | the recorded demo run: 16 decision-model calls, 4 writer calls, and the result of every step | about 33 kB |
@@ -30,6 +33,8 @@ uv run shuttle demo setup        # builds data/company.rl from the dump, verifie
 uv run shuttle demo generate --scale small --seed 7 --out data/company.rl --force
 uv run shuttle demo questions --store data/company.rl --out data/questions.jsonl
 uv run shuttle store dump data/company.rl --out data/company-small.jsonl.gz --name company-small --force
+uv run shuttle demo generate-sql --out data/finance.sqlite --manifest data/finance.manifest.json --force
+uv run shuttle demo store-questions --store data/company.rl --sql data/finance.sqlite --out data
 ```
 
 The same seed and scale always give the same graph (checked in `tests/test_demo.py`). "Now" is

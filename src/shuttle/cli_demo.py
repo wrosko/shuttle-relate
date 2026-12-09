@@ -214,6 +214,10 @@ def _doctor(args: argparse.Namespace) -> None:
             "store_exists": (data / STORE_NAME).exists(),
             "recording": recording.recording_state(data / FOLDER, script),
         }
+    from shuttle import cli_targets
+
+    demo_data = None if "problem" in report["demo"] else data
+    report["targets"] = cli_targets.doctor_lines(settings.ledger_path, demo_data)
     if args.json:
         print(json.dumps(report, ensure_ascii=False))
         return
@@ -225,6 +229,8 @@ def _doctor(args: argparse.Namespace) -> None:
         )
     print(f"ledger     {report['ledger'] or '(SHUTTLE_LEDGER not set; the demo needs none)'}")
     demo = report["demo"]
+    for line in report["targets"]:
+        print(line)
     if "problem" in demo:
         print(f"demo data  {demo['problem']}")
         return
