@@ -389,3 +389,112 @@ def test_build_provider_fake_and_replay_need_no_key(tmp_path, ledger):
     provider = build_provider(replay, ledger.iter_decisions())
     assert provider.decider is provider.generator
     assert provider.decide("state", (START,)).answers[0].choice == "Movie"
+
+
+# ----------------------------------------------------------------------------- miss-path support
+
+
+def test_a_prompt_can_name_its_writer_model_and_is_priced_and_keyed_by_it():
+    client = _Client(_Response('{"cypher": "RETURN 1"}', usage=USAGE))
+    provider = AnthropicGenerate("unused", client=client)
+    named = Prompt("s", "c", "claude-opus-5-5")
+    result = provider.generate(named, OUT_SCHEMA)
+    assert client.messages.calls[0]["model"] == "claude-opus-5-5"
+    assert result.cost_usd == pytest.approx(40 * 4e-6 + 2000 * 0.2e-6 + 100 * 20e-6)
+    assert cost_usd("claude-sonnet-5-5", Usage(0, 0, 1000, 1000)) == pytest.approx(
+        1000 * 0.1e-6 + 1000 * 2.5e-6
+    )
+    assert named.key(OUT_SCHEMA) != Prompt("s", "c").key(OUT_SCHEMA)
+    assert named.key(OUT_SCHEMA) != Prompt("s", "c", "claude-haiku-5-5").key(OUT_SCHEMA)
+
+
+def test_generation_cache_makes_reruns_free_and_enforces_the_cap(tmp_path):
+    import dataclasses
+
+    from shuttle.providers.layered import CachedGenerations
+
+    class Priced(FakeProvider):
+        def generate(self, prompt, schema):
+            result = super().generate(prompt, schema)
+            return dataclasses.replace(result, cost_usd=0.02, usage=Usage(10, 5, 90, 0))
+
+    path = tmp_path / "cache" / "generations.jsonl"
+    inner = Priced(generations=lambda prompt: {"cypher": prompt.content})
+    cached = CachedGenerations(inner, path, max_spend_usd=0.03)
+    first = cached.generate(Prompt("s", "a", "claude-opus-5-5"), OUT_SCHEMA)
+    assert cached.generate(Prompt("s", "a", "claude-opus-5-5"), OUT_SCHEMA).data == first.data
+    assert (cached.misses, cached.hits, len(inner.generate_calls)) == (1, 1, 1)
+    cached.generate(Prompt("s", "a", "claude-haiku-5-5"), OUT_SCHEMA)  # another writer: a miss
+    assert cached.fresh_cost_usd == pytest.approx(0.04)
+    with pytest.raises(ProviderError, match="spend cap reached"):
+        cached.generate(Prompt("s", "b"), OUT_SCHEMA)
+
+    again = CachedGenerations(Priced(), path, max_spend_usd=1.0)
+    replayed = again.generate(Prompt("s", "a", "claude-opus-5-5"), OUT_SCHEMA)
+    assert replayed.data == {"cypher": "a"} and replayed.cost_usd == pytest.approx(0.02)
+    assert replayed.usage == Usage(10, 5, 90, 0) and again.fresh_cost_usd == 0.0
+    assert again.usage == {"fake-model": [10, 5, 90, 0]}
+
+
+def test_openrouter_counts_rate_limits_and_backs_off(monkeypatch):
+    waits = []
+    monkeypatch.setattr("shuttle.providers.openrouter.time.sleep", waits.append)
+    responses = iter(
+        [
+            httpx.Response(429, headers={"retry-after": "3"}, text="slow down"),
+            httpx.Response(429, text="slow down"),
+            httpx.Response(200, json={"answers": {"in_scope": {"type": "noul", "noul": 0.8}}}),
+        ]
+    )
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: next(responses)))
+    provider = OpenRouterDecisions("test-key", client=client)
+    result = provider.decide("s", (IN_SCOPE,))
+    assert result.answers[0].p_true == pytest.approx(0.8)
+    assert provider.rate_limited == 2 and waits == [3.0, 3.0]
+
+
+def test_lazy_generate_turns_a_missing_key_into_a_provider_error(tmp_path):
+    settings = _settings(tmp_path, SHUTTLE_DECIDE_BACKEND="fake")
+    provider = build_provider(settings, lazy_generate=True)  # no key needed to build
+    assert provider.decide("s", (START,)).answers[0].choice == "Person"
+    with pytest.raises(ProviderError, match="ANTHROPIC_API_KEY is not set"):
+        provider.generate(Prompt("s", "c"), OUT_SCHEMA)
+
+
+def test_an_exhausted_account_is_a_typed_one_line_quota_error():
+    import anthropic
+
+    from shuttle.errors import QuotaError, ShuttleError
+
+    request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    limit = anthropic.BadRequestError(
+        "You have reached your specified API usage limits.\nYou will regain access later.",
+        response=httpx.Response(400, request=request),
+        body=None,
+    )
+    client = _Client(limit)
+    with pytest.raises(QuotaError) as info:
+        AnthropicGenerate("unused", client=client).generate(Prompt("s", "c"), OUT_SCHEMA)
+    assert isinstance(info.value, ShuttleError) and info.value.provider == "Anthropic"
+    assert "\n" not in str(info.value) and "usage limit" in str(info.value)
+    assert len(client.messages.calls) == 1  # no retry storm
+    # an ordinary bad request is still an ordinary provider error
+    bad = anthropic.BadRequestError(
+        "messages: field required", response=httpx.Response(400, request=request), body=None
+    )
+    with pytest.raises(ProviderError) as info:
+        AnthropicGenerate("unused", client=_Client(bad)).generate(Prompt("s", "c"), OUT_SCHEMA)
+    assert not isinstance(info.value, QuotaError)
+
+    calls = []
+
+    def no_credit(request):
+        calls.append(request)
+        return httpx.Response(402, text="Insufficient credits")
+
+    provider = OpenRouterDecisions(
+        "test-key", client=httpx.Client(transport=httpx.MockTransport(no_credit))
+    )
+    with pytest.raises(QuotaError, match="OpenRouter is not accepting calls"):
+        provider.decide("s", (IN_SCOPE,))
+    assert len(calls) == 1

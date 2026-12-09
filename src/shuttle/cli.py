@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import json
 import sys
 from pathlib import Path
 from typing import Any
 
 from shuttle.config import Settings, load_settings
-from shuttle.contracts import Answer, QuerySource, Refusal, TemplateRecord
+from shuttle.contracts import Ambiguous, Answer, QuerySource, Refusal, TemplateRecord
 from shuttle.errors import ConfigError, ShuttleError
 from shuttle.graph import Ledger, TemplateStore, connect
 from shuttle.graph.store import MEMORY
+from shuttle.misspath import WriterSettings
 from shuttle.pipeline import (
     AskSettings,
     Graph,
@@ -24,9 +24,16 @@ from shuttle.pipeline import (
     open_graph,
     recompile,
     replay,
+    resolve,
 )
+from shuttle.present import outcome_dict
 from shuttle.providers import build_provider
-from shuttle.registry import candidates, register_from_answer, register_template
+from shuttle.registry import (
+    RegistrySettings,
+    candidates,
+    register_from_answer,
+    register_template,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -66,6 +73,14 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--order", help="rungs to try, e.g. registry,grammar,generator")
     command.add_argument("--json", action="store_true", help="print the outcome as JSON")
 
+    command = add(commands, "resolve", _resolve, "choose a reading of an ambiguous question",
+                  store=True, dry_run=True)  # fmt: skip
+    command.add_argument("answer_id")
+    command.add_argument("choice", help="the number of a candidate reading, or 'none'")
+    command.add_argument("--by", default="caller", help="who is choosing")
+    command.add_argument("--note", default="")
+    command.add_argument("--json", action="store_true", help="print the outcome as JSON")
+
     command = add(commands, "explain", _explain, "the decision trail", store=False, dry_run=False)
     command.add_argument("answer_id")
 
@@ -78,7 +93,7 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--no-recompile", action="store_true")
 
     command = add(commands, "replay", _replay, "re-run the ledger", store=True, dry_run=False)
-    command.add_argument("--order", help="the rungs the answers were recorded with")
+    command.add_argument("--order", help="replay with this rung order in place of the recorded one")
 
     templates = commands.add_parser("templates", help="the template registry")
     sub = templates.add_subparsers(dest="templates_command", required=True)
@@ -127,50 +142,50 @@ def _ask_settings(args: argparse.Namespace, settings: Settings) -> AskSettings:
     order = settings.order
     if getattr(args, "order", None):
         order = tuple(part.strip() for part in args.order.split(",") if part.strip())
+    writer = None
+    if settings.writer_mode != "off":
+        writer = WriterSettings(
+            primary_model=settings.writer_primary,
+            second_model=settings.writer_second,
+            mode=settings.writer_mode,
+            on_disagree=settings.on_disagree,
+        )
     return AskSettings(
-        order=order, statement_timeout_s=settings.statement_timeout_s, row_cap=settings.row_cap
+        order=order,
+        registry=RegistrySettings(min_trust=settings.min_trust),
+        statement_timeout_s=settings.statement_timeout_s,
+        row_cap=settings.row_cap,
+        writer=writer,
     )
 
 
 def _provider(settings: Settings, ledger: Ledger) -> Any:
-    # Only `decide` is used until a miss-path generator is plugged in, so no generate key is
-    # required here.
-    decide_only = dataclasses.replace(settings, generate_backend="fake")
-    return build_provider(decide_only, ledger.iter_decisions())
+    # The writer's backend is built on first use: a question the registry answers needs no
+    # writer key, and a missing key becomes a refusal that names the variable.
+    return build_provider(settings, ledger.iter_decisions(), lazy_generate=True)
 
 
-def _outcome_dict(outcome: Answer | Refusal) -> dict[str, Any]:
-    if isinstance(outcome, Refusal):
-        return {
-            "status": "refused",
-            "answer_id": outcome.answer_id,
-            "reason": str(outcome.reason),
-            "detail": outcome.detail,
-            "missing": list(outcome.missing),
-            "cost_usd": outcome.cost_usd,
-        }
-    return {
-        "status": "answered",
-        "answer_id": outcome.answer_id,
-        "path": str(outcome.query.source),
-        "template_id": outcome.query.template_id,
-        "query": outcome.query.text,
-        "params": dict(outcome.query.params),
-        "columns": list(outcome.rows.columns),
-        "rows": [list(row) for row in outcome.rows.rows],
-        "truncated": outcome.rows.truncated,
-        "cost_usd": outcome.cost_usd,
-    }
-
-
-def _print_outcome(outcome: Answer | Refusal) -> None:
-    data = _outcome_dict(outcome)
+def _print_outcome(outcome: Answer | Refusal | Ambiguous) -> None:
+    data = outcome_dict(outcome)
     if isinstance(outcome, Refusal):
         print(f"refused ({data['reason']}): {data['detail']}")
         if outcome.missing:
             print("missing: " + ", ".join(outcome.missing))
+    elif isinstance(outcome, Ambiguous):
+        print(f"ambiguous: {data['detail']}")
+        for candidate in data["candidates"]:
+            print(f"  [{candidate['choice']}] {candidate['reading']}")
+            print(f"      {candidate['query']}")
+            first = json.dumps(candidate["preview"][:3], ensure_ascii=False, default=str)
+            print(f"      {candidate['row_count']} rows; first: {first}")
+        print(f"choose with: shuttle resolve {outcome.answer_id} CHOICE --store ...")
     else:
-        print(f"answered via {data['path']}: {data['query']}")
+        reused = "a stored template" if outcome.reused else "a new query"
+        print(f"answered via {data['path']} ({reused}); trust: {data['trust']}"
+              f" ({'; '.join(data['trust_reasons'])})")  # fmt: skip
+        if outcome.reading:
+            print(f"reading: {outcome.reading}")
+        print(f"query: {data['query']}")
         print(f"params: {json.dumps(data['params'], ensure_ascii=False, default=str)}")
         print("\t".join(data["columns"]))
         for row in data["rows"]:
@@ -184,6 +199,7 @@ def _print_outcome(outcome: Answer | Refusal) -> None:
 def _print_template(record: TemplateRecord) -> None:
     who = f"approved by {record.approved_by}" if record.approved_by else "not approved"
     print(f"{record.id}  {record.status} ({who}; written by {record.proposed_by or 'unknown'})")
+    print(f"  trust: {record.trust} ({'; '.join(record.trust_reasons)})")
     print(f"  question: {record.canonical_question}")
     print(f"  query:    {record.template.text}")
     print(f"  graph: {record.template.graph}  used: {record.usage_count}")
@@ -200,15 +216,34 @@ def _ask(args: argparse.Namespace) -> None:
     if args.dry_run:
         print(settings.describe())
         store = TemplateStore(ledger.conn, read_only=True)
-        shortlist = candidates(args.question, store.list(graph.name), ask_settings.registry)
+        shortlist = candidates(
+            args.question, store.list(graph.name), ask_settings.registry, graph.schema
+        )
         print(f"dry run: would try {' -> '.join(ask_settings.order)}; nothing called or written")
-        print(f"registry shortlist ({len(shortlist)} approved templates):")
+        print(f"registry candidates ({len(shortlist)} approved templates):")
         for record in shortlist:
             print(f"  {record.id}  {record.canonical_question}")
         return
     outcome = ask(args.question, graph, ledger, _provider(settings, ledger), ask_settings)
     if args.json:
-        print(json.dumps(_outcome_dict(outcome), ensure_ascii=False, default=str))
+        print(json.dumps(outcome_dict(outcome), ensure_ascii=False, default=str))
+    else:
+        _print_outcome(outcome)
+
+
+def _resolve(args: argparse.Namespace) -> None:
+    settings = load_settings()
+    ledger = _ledger(args, settings, write=True)
+    if args.dry_run:
+        offered = ledger.candidates(args.answer_id)
+        print(f"dry run: would record choice {args.choice} of {len(offered)} candidates")
+        for candidate in offered:
+            print(f"  [{candidate['choice']}] {candidate['reading']}")
+        return
+    outcome = resolve(args.answer_id, args.choice, _graph(args), ledger, by=args.by,
+                      note=args.note)  # fmt: skip
+    if args.json:
+        print(json.dumps(outcome_dict(outcome), ensure_ascii=False, default=str))
     else:
         _print_outcome(outcome)
 
@@ -221,7 +256,10 @@ def _explain(args: argparse.Namespace) -> None:
     if answer.query_id is None:
         print(f"refused ({answer.refusal_reason}): {answer.detail}")
     elif trail.query is not None:
-        print(f"answered via {trail.query.source}: {answer.row_count} rows")
+        print(f"answered via {answer.path or trail.query.source}: {answer.row_count} rows"
+              + (f"; trust: {answer.trust}" if answer.trust else ""))  # fmt: skip
+        if answer.reading:
+            print(f"reading: {answer.reading}")
         print(f"query:  {trail.query.text}")
         print(f"params: {json.dumps(dict(trail.query.params), ensure_ascii=False, default=str)}")
     if trail.template is not None:
@@ -270,7 +308,10 @@ def _correct(args: argparse.Namespace) -> None:
 def _replay(args: argparse.Namespace) -> None:
     settings = load_settings()
     ledger = _ledger(args, settings, write=False)
-    report = replay(_graph(args), ledger, _ask_settings(args, settings))
+    order = None
+    if args.order:
+        order = tuple(part.strip() for part in args.order.split(",") if part.strip())
+    report = replay(_graph(args), ledger, order=order)
     for item in report.items:
         print(f"{'same    ' if item.same else 'DIVERGED'}  {item.answer_id}  {item.question}")
         if not item.same:

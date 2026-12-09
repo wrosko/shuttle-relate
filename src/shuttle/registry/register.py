@@ -2,8 +2,9 @@
 
 A template enters the registry only after the automatic checks pass: every label, relationship
 type and property it names exists in the live schema, the query is read-only, and it runs with
-the values it was approved with. It is stored as "proposed" unless `approved_by` names the
-person or automatic approver who confirmed it.
+the values it was written with. `approved_by`, when given, records positive evidence by that
+approver ("agreement:<model>+<model>", "caller", or a person's or tool's name); without it the
+template has no evidence yet, so its trust is low and it is not served by default.
 """
 
 from __future__ import annotations
@@ -86,6 +87,7 @@ def register_template(
     source: QuerySource = QuerySource.HUMAN,
     source_answer_id: str | None = None,
     source_decision_ids: tuple[str, ...] = (),
+    reading: str = "",
     timeout_s: int = 10,
     dry_run: bool = False,
 ) -> TemplateRecord:
@@ -121,6 +123,7 @@ def register_template(
         approved_by=approved_by,
         source_answer_id=source_answer_id,
         source_decision_ids=source_decision_ids,
+        reading=reading,
     )
     if dry_run:
         return record
@@ -144,6 +147,8 @@ def register_from_answer(
     approved_by: str = "",
     literals: bool = False,
     description: str = "",
+    reading: str = "",
+    timeout_s: int = 10,
     dry_run: bool = False,
 ) -> TemplateRecord:
     """Turn a recorded answer's query into a template, keeping its provenance.
@@ -171,5 +176,7 @@ def register_from_answer(
         source=query.source,
         source_answer_id=answer.id,
         source_decision_ids=query.decision_ids,
+        reading=reading or answer.reading,
+        timeout_s=timeout_s,
         dry_run=dry_run,
     )

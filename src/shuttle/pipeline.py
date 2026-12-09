@@ -1,65 +1,96 @@
-"""The pipeline: one question in, an Answer or a Refusal out, everything recorded.
+"""The pipeline: one question in; an Answer, a Refusal or an Ambiguous outcome out; everything
+recorded.
 
 `ask` tries the rungs named in `AskSettings.order`, in order, and stops at the first one that
 produces a query that runs:
 
-    registry    an approved template matched by a decision model, parameters filled from the graph
-    generator   the miss path: a callable supplied by another package (skipped when absent)
+    registry    a trusted template matched by a decision model, parameters filled from the graph
+    generator   the miss path (`AskSettings.writer`, or a callable passed as `generator`): one or
+                two LLM writers, approved by agreement; skipped when neither is given
     grammar     the slot grammar (optional; off by default)
 
-If no rung answers, the result is a Refusal that says why. Every decision, query and outcome
-goes to the ledger, so `explain` can show the trail, `correct` + `recompile` can re-derive the
-answers a corrected decision affected, and `replay` can re-run recorded questions with zero
-model calls.
+Every Answer carries its path, whether a stored template was reused, the reading it implements
+and a trust level. When two writers disagree the outcome is `Ambiguous`: the caller picks a
+reading with `resolve`. If no rung answers, the result is a Refusal that says why. Every
+decision, query and outcome goes to the ledger together with the settings used, so `explain`
+can show the trail, `correct` + `recompile` can re-derive the answers a corrected decision
+affected, and `replay` can re-run recorded questions with zero model calls.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import json
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from shuttle.compare import rows_digest
 from shuttle.contracts import (
+    EVIDENCE_CONTRADICTION,
+    EVIDENCE_CORRECTION,
+    HIGH,
+    LOW,
+    PATH_GRAMMAR,
+    PATH_REGISTRY,
+    PATH_WRITER,
+    Ambiguous,
     Answer,
     AnswerRecord,
     AnswerStatus,
+    Candidate,
     CompiledQuery,
     DecisionQuestion,
     DecisionRecord,
     DecisionResult,
     Declined,
+    Draft,
     GenerationResult,
     Method,
     Prompt,
     QueryRecord,
+    QuerySource,
     Question,
     Refusal,
     RefusalReason,
     SchemaSummary,
     TemplateRecord,
+    Written,
+    _digest,
 )
 from shuttle.errors import (
     ConfigError,
+    LedgerError,
     NotReadOnlyError,
     ProviderError,
     QueryTimeoutError,
+    QuotaError,
     RegistryError,
+    ShuttleError,
     StoreError,
 )
 from shuttle.grammar import GrammarSettings, compile_question
-from shuttle.graph.ledger import Ledger
+from shuttle.graph.ledger import Ledger, timestamp
 from shuttle.graph.registry import TemplateStore
 from shuttle.graph.schema import read_schema
 from shuttle.graph.store import Connection, connect, run_query
 from shuttle.graph.values import stored_values
+from shuttle.misspath import WriterSettings, writer
 from shuttle.providers.base import Provider
 from shuttle.providers.layered import RecordedFirstProvider
-from shuttle.providers.replay import ReplayProvider
-from shuttle.registry import Matched, RegistrySettings, match_template
+from shuttle.providers.replay import GENERATE_KIND, ReplayProvider
+from shuttle.registry import (
+    Matched,
+    RegistrySettings,
+    match_template,
+    register_from_answer,
+    verify_result,
+)
+from shuttle.registry.match import STATE
 from shuttle.text import content_tokens
+from shuttle.trust import standing
 
 REGISTRY, GRAMMAR, GENERATOR = "registry", "grammar", "generator"
 RUNGS = (REGISTRY, GRAMMAR, GENERATOR)
@@ -67,13 +98,40 @@ RUNGS = (REGISTRY, GRAMMAR, GENERATOR)
 
 @dataclass(frozen=True)
 class AskSettings:
-    """`order` lists the rungs to try. The default leaves the grammar out."""
+    """`order` lists the rungs to try. The default leaves the grammar out. `writer` configures
+    the built-in miss path; None leaves the "generator" rung to a callable passed to `ask`
+    (or skips it). The whole object is stored with every answer (see `settings_json`)."""
 
     order: tuple[str, ...] = (REGISTRY, GENERATOR)
     registry: RegistrySettings = field(default_factory=RegistrySettings)
     grammar: GrammarSettings = field(default_factory=GrammarSettings)
     statement_timeout_s: int = 10
     row_cap: int = 200
+    writer: WriterSettings | None = None
+
+
+def settings_json(settings: AskSettings) -> str:
+    """The settings as deterministic JSON text, as stored in the ledger."""
+    return json.dumps(dataclasses.asdict(settings), sort_keys=True, ensure_ascii=False)
+
+
+def settings_from_json(text: str) -> AskSettings:
+    """Rebuild stored settings. Knobs this version no longer has are ignored; new ones take
+    their defaults."""
+
+    def build(kind: Any, values: dict[str, Any]) -> Any:
+        names = {f.name for f in dataclasses.fields(kind)}
+        return kind(**{k: v for k, v in values.items() if k in names})
+
+    raw = json.loads(text)
+    return AskSettings(
+        order=tuple(raw["order"]),
+        registry=build(RegistrySettings, raw.get("registry") or {}),
+        grammar=build(GrammarSettings, raw.get("grammar") or {}),
+        statement_timeout_s=raw.get("statement_timeout_s", 10),
+        row_cap=raw.get("row_cap", 200),
+        writer=build(WriterSettings, raw["writer"]) if raw.get("writer") else None,
+    )
 
 
 @dataclass(frozen=True)
@@ -135,12 +193,15 @@ class Recorder:
         return result
 
     def generate(self, prompt: Prompt, schema: Mapping[str, Any]) -> GenerationResult:
+        # A writer is paid once per prompt: the same prompt asked again (a question whose
+        # template is not served yet, or an unresolved ambiguous one) is read from the ledger.
+        existing = self._existing().get(prompt.key(schema))
+        if existing is not None and existing.kind == GENERATE_KIND:
+            self.decision_ids.append(existing.id)
+            return ReplayProvider([existing]).generate(prompt, schema)
         result = self.provider.generate(prompt, schema)
         self.cost_usd += result.cost_usd
         if result.method is Method.REPLAY:
-            existing = self._existing().get(prompt.key(schema))
-            if existing is not None:
-                self.decision_ids.append(existing.id)
             return result
         self.model_calls += 1
         if self.record:
@@ -163,10 +224,12 @@ class RungContext:
     recorder: Recorder  # call recorder.decide / recorder.generate so the ledger sees them
     declined: tuple[Declined, ...]  # why the earlier rungs did not answer
     settings: AskSettings
+    templates: tuple[TemplateRecord, ...] = ()  # the registry as the question saw it
 
 
-# The miss path: return a query to run (source "generated") or say why not.
-Generator = Callable[[RungContext], CompiledQuery | Declined]
+# The miss path: return what the writers produced (`Written`), a bare query to run (source
+# "generated"; served at low trust), or say why not.
+Generator = Callable[[RungContext], Written | CompiledQuery | Declined]
 
 
 def ask(
@@ -180,35 +243,61 @@ def ask(
     record: bool = True,
     recompiled_from: str | None = None,
     as_of: str = "",
-) -> Answer | Refusal:
-    """Answer a question of a graph, or refuse with a reason.
+) -> Answer | Refusal | Ambiguous:
+    """Answer a question of a graph, refuse with a reason, or return the readings to choose from.
 
-    `generator` is the miss-path seam; when it is None the "generator" rung is skipped.
-    `record=False` writes nothing (used by `replay`). `as_of` restricts the registry to the
-    templates that existed, and were approved, at that time.
+    The "generator" rung is `generator` if given, else the built-in miss path when
+    `settings.writer` is set, else skipped. `record=False` writes nothing (used by `replay`).
+    `as_of` restricts the registry to the templates, evidence and usage that existed then.
     """
     settings = settings or AskSettings()
     unknown = [rung for rung in settings.order if rung not in RUNGS]
     if unknown:
         raise ConfigError(f"unknown rung in order: {', '.join(unknown)}")
+    built_in = generator is None and settings.writer is not None
+    if built_in:
+        generator = writer(settings.writer)
     asked = Question(question, graph.name)
+    asked_at = timestamp()
     started = time.perf_counter()
     recorder = Recorder(ledger, provider, asked, record)
+    settings_id = ""
     if record:
         ledger.record_question(asked, graph.schema.fingerprint)
+        settings_id = ledger.record_settings(settings_json(settings))
     declined: list[tuple[str, Declined]] = []
+    templates = TemplateStore(ledger.conn, read_only=True).list(graph.name, as_of=as_of)
+    order = settings.order
+    gate = (  # one more decision after a registry miss, before a paid writer is called
+        built_in
+        and settings.registry.answerable_gate
+        and settings.registry.representation == STATE
+        and REGISTRY in order
+        and GENERATOR in order[order.index(REGISTRY) :]
+    )
+    answerable: float | None = None
 
     def ground(kind: str, owner: str, prop: str, text: str) -> tuple[Any, ...]:
         return stored_values(graph.conn, kind, owner, prop, text, content_tokens(text))
 
+    def elapsed() -> float:
+        return time.perf_counter() - started
+
+    def decisions() -> tuple[str, ...]:
+        return tuple(dict.fromkeys(recorder.decision_ids))
+
     try:
-        for rung in settings.order:
+        for rung in order:
+            matched: Matched | None = None
+            written: Written | None = None
             if rung == REGISTRY:
-                templates = TemplateStore(ledger.conn, read_only=True).list(graph.name, as_of=as_of)
-                matched = match_template(
-                    question, templates, graph.schema, recorder.decide, ground, settings.registry
-                )
-                outcome = matched.query if isinstance(matched, Matched) else matched
+                result = match_template(
+                    question, templates, graph.schema, recorder.decide, ground,
+                    settings.registry, ask_answerable=gate,
+                )  # fmt: skip
+                answerable = result.answerable
+                matched = result if isinstance(result, Matched) else None
+                outcome = result.query if isinstance(result, Matched) else result
             elif rung == GRAMMAR:
                 compiled = compile_question(
                     question, graph.schema, recorder.decide, ground, settings.grammar
@@ -216,11 +305,30 @@ def ask(
                 outcome = compiled if isinstance(compiled, Declined) else compiled.query
             elif generator is None:
                 continue
+            elif answerable is not None and answerable < settings.registry.min_answerable:
+                detail = (
+                    "the schema does not seem to hold what the question asks for "
+                    f"(p(answerable)={answerable:.2f}); no writer was called"
+                )
+                declined.append((rung, Declined(RefusalReason.OUT_OF_SCOPE, detail)))
+                continue
             else:
                 context = RungContext(
-                    asked, graph, recorder, tuple(d for _, d in declined), settings
+                    asked, graph, recorder, tuple(d for _, d in declined), settings, templates
                 )
-                outcome = generator(context)
+                produced = generator(context)
+                if isinstance(produced, Written):
+                    written = produced
+                    if written.ambiguous:
+                        return _ambiguous(
+                            asked, written, ledger, record, settings, settings_id,
+                            decisions(), recorder.cost_usd, elapsed(), recompiled_from, asked_at,
+                        )  # fmt: skip
+                    outcome = written.drafts[0].query or Declined(
+                        RefusalReason.INVALID_QUERY, "the writer returned no query"
+                    )
+                else:
+                    outcome = produced
             if isinstance(outcome, Declined):
                 declined.append((rung, outcome))
                 continue
@@ -240,21 +348,35 @@ def ask(
             except StoreError as exc:
                 declined.append((rung, Declined(RefusalReason.INVALID_QUERY, str(exc))))
                 continue
+            if (
+                matched is not None
+                and rows.rows
+                and matched.probability < (settings.registry.verify_below)
+            ):
+                p = verify_result(question, outcome, rows, recorder.decide, settings.registry)
+                if p is None or p < settings.registry.verify_min:
+                    detail = (
+                        "the closest template's result did not pass the cross-check "
+                        f"(p={0.0 if p is None else p:.2f})"
+                    )
+                    declined.append((rung, Declined(RefusalReason.LOW_CONFIDENCE, detail)))
+                    continue
             answer = Answer(
                 question=asked,
                 query=outcome,
                 rows=rows,
-                decision_ids=tuple(dict.fromkeys(recorder.decision_ids)),
+                decision_ids=decisions(),
                 cost_usd=recorder.cost_usd,
-                latency_s=time.perf_counter() - started,
+                latency_s=elapsed(),
+                **_standing(rung, matched, written),
             )
             if not record:
                 return answer
-            query_record = ledger.record_query(asked, outcome, answer.decision_ids)
-            stored = ledger.record_answer(
-                answer, query_id=query_record.id, recompiled_from=recompiled_from
+            return _record_answer(
+                answer, graph, ledger, settings, settings_id, written, recompiled_from, asked_at
             )
-            return dataclasses.replace(answer, answer_id=stored.id)
+    except QuotaError:
+        raise  # the provider is out of budget: not an answer to this question, so no refusal
     except ProviderError as exc:
         declined.append(("provider", Declined(RefusalReason.PROVIDER_ERROR, str(exc))))
 
@@ -271,14 +393,270 @@ def ask(
         reason=reason,
         detail=detail,
         missing=missing,
-        decision_ids=tuple(dict.fromkeys(recorder.decision_ids)),
+        decision_ids=decisions(),
         cost_usd=recorder.cost_usd,
-        latency_s=time.perf_counter() - started,
+        latency_s=elapsed(),
     )
     if not record:
         return refusal
-    stored = ledger.record_answer(refusal, recompiled_from=recompiled_from)
+    stored = ledger.record_answer(
+        refusal, recompiled_from=recompiled_from, settings_id=settings_id, asked_at=asked_at
+    )
     return dataclasses.replace(refusal, answer_id=stored.id)
+
+
+def _standing(rung: str, matched: Matched | None, written: Written | None) -> dict[str, Any]:
+    """Path, reuse, reading and trust of an answer, from the rung that produced it."""
+    if matched is not None:
+        template = matched.template
+        return {
+            "path": PATH_REGISTRY,
+            "reused": True,
+            "reading": template.reading or template.template.description,
+            "trust": matched.trust.level,
+            "trust_reasons": matched.trust.reasons,
+            "template_id": template.id,
+        }
+    if rung == GRAMMAR:
+        reasons = ("compiled by the slot grammar; nothing has confirmed it",)
+        return {"path": PATH_GRAMMAR, "trust": LOW, "trust_reasons": reasons}
+    if written is not None:
+        return {
+            "path": PATH_WRITER,
+            "reading": written.drafts[0].reading,
+            "trust": written.trust,
+            "trust_reasons": written.reasons,
+        }
+    reasons = ("written once; nothing has confirmed it",)
+    return {"path": PATH_WRITER, "trust": LOW, "trust_reasons": reasons}
+
+
+def _record_answer(
+    answer: Answer,
+    graph: Graph,
+    ledger: Ledger,
+    settings: AskSettings,
+    settings_id: str,
+    written: Written | None,
+    recompiled_from: str | None,
+    asked_at: str = "",
+) -> Answer:
+    """Write an answer to the ledger and update the evidence it bears on: a registry answer
+    that differs from the last one for the same template and parameters is a contradiction
+    (the template is demoted and this answer is low trust); a writer's answer becomes a
+    template, with agreement evidence when two writers agreed."""
+    store = TemplateStore(ledger.conn)
+    query = answer.query
+    digest = "" if answer.rows.truncated else rows_digest(answer.rows)
+    earlier: tuple[tuple[str, str], ...] = ()
+    if query.template_id and digest:
+        earlier = ledger.same_query_answers(query.template_id, query.id)
+    contradicts = bool(earlier) and earlier[-1][1] != digest
+    if contradicts:
+        reason = f"an earlier answer ({earlier[-1][0]}) to the same query returned something else"
+        answer = dataclasses.replace(answer, trust=LOW, trust_reasons=(reason,))
+    query_record = ledger.record_query(answer.question, query, answer.decision_ids)
+    stored = ledger.record_answer(
+        answer,
+        query_id=query_record.id,
+        recompiled_from=recompiled_from,
+        settings_id=settings_id,
+        rows_digest=digest,
+        asked_at=asked_at,
+    )
+    answer = dataclasses.replace(answer, answer_id=stored.id)
+    if contradicts and query.template_id:
+        store.add_evidence(
+            query.template_id,
+            EVIDENCE_CONTRADICTION,
+            by="pipeline",
+            note=f"answers {earlier[-1][0]} and {stored.id} differ for the same parameters",
+            answer_ids=(earlier[-1][0], stored.id),
+        )
+    if written is not None:
+        template_id = _register(
+            store, ledger, graph, stored.id, written.drafts[0], written.approver, settings
+        )
+        answer = dataclasses.replace(answer, template_id=template_id)
+    return answer
+
+
+def _register(
+    store: TemplateStore,
+    ledger: Ledger,
+    graph: Graph,
+    answer_id: str,
+    draft: Draft,
+    approver: str,
+    settings: AskSettings,
+) -> str:
+    """Register a writer's answer as a template (literals become parameters). Without an
+    approver it has no evidence and stays unserved at the default trust level. Returns the
+    template id, or "" when the query cannot be read as a template."""
+    try:
+        record = register_from_answer(
+            ledger, store, graph.conn, graph.schema, answer_id,
+            proposed_by=f"writer:{draft.model}", approved_by=approver, literals=True,
+            reading=draft.reading, timeout_s=settings.statement_timeout_s,
+        )  # fmt: skip
+        if approver and not any(e.by == approver for e in standing(record.evidence)):
+            # it existed already, and this approver has nothing standing behind it (never
+            # approved it, or a contradiction or correction came since)
+            store.approve(record.id, by=approver, note=f"answer {answer_id}")
+    except RegistryError:
+        return ""
+    return record.id
+
+
+def _candidates(written: Written, preview_rows: int) -> tuple[Candidate, ...]:
+    out = []
+    for draft in written.drafts:
+        if draft.query is None or draft.rows is None:
+            continue
+        out.append(
+            Candidate(
+                choice=str(len(out) + 1),
+                reading=draft.reading,
+                query=draft.query,
+                columns=draft.rows.columns,
+                preview=draft.rows.rows[:preview_rows],
+                row_count=len(draft.rows.rows),
+                model=draft.model,
+            )
+        )
+    return tuple(out)
+
+
+def _ambiguous(
+    asked: Question,
+    written: Written,
+    ledger: Ledger,
+    record: bool,
+    settings: AskSettings,
+    settings_id: str,
+    decision_ids: tuple[str, ...],
+    cost_usd: float,
+    latency_s: float,
+    recompiled_from: str | None,
+    asked_at: str = "",
+) -> Ambiguous:
+    preview = settings.writer.preview_rows if settings.writer else 5
+    outcome = Ambiguous(
+        question=asked,
+        candidates=_candidates(written, preview),
+        detail="two independently written queries read the question differently and returned "
+        "different results; choose one with resolve(answer_id, choice), or 'none'",
+        decision_ids=decision_ids,
+        cost_usd=cost_usd,
+        latency_s=latency_s,
+    )
+    if not record:
+        return outcome
+    query_ids = tuple(
+        ledger.record_query(asked, candidate.query, decision_ids).id
+        for candidate in outcome.candidates
+    )
+    stored = ledger.record_answer(
+        outcome,
+        recompiled_from=recompiled_from,
+        settings_id=settings_id,
+        candidate_query_ids=query_ids,
+        asked_at=asked_at,
+    )
+    return dataclasses.replace(outcome, answer_id=stored.id)
+
+
+# --------------------------------------------------------------------------- resolve
+
+NONE_OF_THESE = "none"
+
+
+def resolve(
+    answer_id: str,
+    choice: str,
+    graph: Graph,
+    ledger: Ledger,
+    settings: AskSettings | None = None,
+    *,
+    by: str = "caller",
+    note: str = "",
+) -> Answer | Refusal:
+    """Record the caller's choice between the readings of an ambiguous question and serve it.
+
+    `choice` is a candidate's number ("1", "2", ...) or "none". The choice is a Decision in
+    the ledger (method "caller"). The chosen query runs again, its answer replaces the
+    ambiguous outcome, and its template is registered with the approver "caller" (high
+    trust). "none" records a refusal. Limits come from the settings the question was asked
+    with unless `settings` is given.
+    """
+    old = ledger.get_answer(answer_id)
+    if old.status is not AnswerStatus.AMBIGUOUS:
+        raise ShuttleError(f"answer {answer_id} is not ambiguous: there is nothing to resolve")
+    if old.recompiled_by is not None:
+        raise ShuttleError(f"answer {answer_id} was already resolved (see {old.recompiled_by})")
+    asked = Question(old.question_text, graph.name)
+    if asked.id != old.question_id:
+        raise ShuttleError(f"answer {answer_id} was asked of another graph than {graph.name!r}")
+    if settings is None:
+        settings = (
+            settings_from_json(ledger.get_settings(old.settings_id))
+            if old.settings_id
+            else AskSettings()
+        )
+    offered = ledger.candidates(answer_id)
+    options = (*(c["choice"] for c in offered), NONE_OF_THESE)
+    started = time.perf_counter()
+    try:
+        decision = ledger.record_caller_choice(
+            old.question_id, "resolve", _digest("resolve", answer_id), options, str(choice),
+            by=by, note=note,
+        )  # fmt: skip
+    except LedgerError as exc:
+        raise ShuttleError(str(exc)) from None
+    decision_ids = (*old.decision_ids, decision.id)
+
+    def refuse(reason: RefusalReason, detail: str) -> Refusal:
+        refusal = Refusal(asked, reason, detail, decision_ids=decision_ids,
+                          latency_s=time.perf_counter() - started)  # fmt: skip
+        stored = ledger.record_answer(
+            refusal, recompiled_from=answer_id, settings_id=old.settings_id
+        )
+        return dataclasses.replace(refusal, answer_id=stored.id)
+
+    if decision.choice == NONE_OF_THESE:
+        return refuse(RefusalReason.NOT_APPROVED, "the caller chose none of the offered readings")
+    chosen = next(c for c in offered if c["choice"] == decision.choice)
+    recorded = ledger.get_query(chosen["query_id"])
+    query = CompiledQuery(recorded.text, recorded.params, recorded.target, QuerySource.GENERATED)
+    try:
+        rows = run_query(
+            graph.conn, query, timeout_s=settings.statement_timeout_s, row_cap=settings.row_cap
+        )
+    except StoreError as exc:
+        return refuse(RefusalReason.INVALID_QUERY, str(exc))
+    answer = Answer(
+        question=asked,
+        query=query,
+        rows=rows,
+        decision_ids=decision_ids,
+        latency_s=time.perf_counter() - started,
+        path=PATH_WRITER,
+        reading=chosen["reading"],
+        trust=HIGH,
+        trust_reasons=(f"the caller chose this reading ({by})",),
+    )
+    stored = ledger.record_answer(
+        answer,
+        query_id=recorded.id,
+        recompiled_from=answer_id,
+        settings_id=old.settings_id,
+        rows_digest="" if rows.truncated else rows_digest(rows),
+    )
+    draft = Draft(chosen["model"], chosen["reading"], query, rows)
+    template_id = _register(
+        TemplateStore(ledger.conn), ledger, graph, stored.id, draft, "caller", settings
+    )
+    return dataclasses.replace(answer, answer_id=stored.id, template_id=template_id)
 
 
 # --------------------------------------------------------------------------- explain
@@ -331,15 +709,28 @@ def affected_by(ledger: Ledger, decision_id: str) -> tuple[AnswerRecord, ...]:
 def correct(
     ledger: Ledger, decision_id: str, new_choice: str | None, *, by: str, note: str = ""
 ) -> Correction:
-    """Record a human correction of one decision. Nothing is deleted; call `recompile` next."""
+    """Record a correction of one decision. Nothing is deleted; call `recompile` next.
+
+    A template registered from the corrected decision (for example from a writer's output)
+    gets "correction" evidence, which demotes it until something confirms it again.
+    """
     decision = ledger.record_correction(decision_id, new_choice, by=by, note=note)
+    store = TemplateStore(ledger.conn)
+    corrected = tuple(i for i in (decision_id, decision.supersedes) if i)
+    for template_id in store.resting_on(corrected):
+        store.add_evidence(
+            template_id,
+            EVIDENCE_CORRECTION,
+            by=by,
+            note=f"decision {decision.supersedes} was corrected ({decision.id})",
+        )
     return Correction(decision, affected_by(ledger, decision.id))
 
 
 @dataclass(frozen=True)
 class Recompiled:
     old: AnswerRecord
-    new: Answer | Refusal
+    new: Answer | Refusal | Ambiguous
 
 
 def recompile(
@@ -407,50 +798,106 @@ def replay(
     settings: AskSettings | None = None,
     *,
     generator: Generator | None = None,
+    order: tuple[str, ...] | None = None,
 ) -> ReplayReport:
     """Re-run every recorded question of this graph from the ledger alone and compare.
 
     The only provider is a ReplayProvider, so no model can be called; a judgment the ledger
-    does not hold shows up as a divergence. Nothing is written. Each question sees the
-    registry as it was when its answer was recorded. Use the same `settings.order` the
-    answers were recorded with.
+    does not hold shows up as a divergence. Nothing is written. Each question is asked with
+    the settings stored with its answer (rung order, thresholds, writer models) and sees the
+    registry as it was then; writer calls, their checks and the agreement comparison all run
+    again. An answer that came from `resolve` replays the ambiguous outcome and then applies
+    the recorded choice. Path and trust are compared too, for answers that recorded them.
+    Pass `order` to change only the rung order of the stored settings, or `settings` to
+    replace them (to see what another configuration would have done).
     """
     provider = ReplayProvider(ledger.iter_decisions())
     items = []
     for old in ledger.iter_answers():
         if not old.stale or Question(old.question_text, graph.name).id != old.question_id:
             continue
+        origin = old
+        resolved_from = ledger.get_answer(old.recompiled_from) if old.recompiled_from else None
+        if resolved_from is not None and resolved_from.status is AnswerStatus.AMBIGUOUS:
+            origin = resolved_from
+        used = settings
+        if used is None:
+            used = (
+                settings_from_json(ledger.get_settings(origin.settings_id))
+                if origin.settings_id
+                else AskSettings()
+            )
+            if order is not None:
+                used = dataclasses.replace(used, order=order)
         recorded = _recorded_summary(ledger, old)
         new = ask(
             old.question_text,
             graph,
             ledger,
             provider,
-            settings,
+            used,
             generator=generator,
             record=False,
-            as_of=old.at,
+            as_of=origin.asked_at or origin.at,
         )
-        replayed = _outcome_summary(new)
+        if origin is not old and isinstance(new, Ambiguous):
+            new = _apply_choice(new, _recorded_choice(ledger, old), graph, used)
+        replayed = _outcome_summary(new, with_trust=bool(old.trust) and not old.recompiled_from)
         items.append(
             ReplayItem(old.id, old.question_text, recorded == replayed, recorded, replayed)
         )
     return ReplayReport(tuple(items), model_calls=0)
 
 
+def _recorded_choice(ledger: Ledger, record: AnswerRecord) -> str:
+    for decision_id in record.decision_ids:
+        decision = ledger.get_decision(decision_id)
+        if decision.slot == "resolve" and decision.method is Method.CALLER:
+            return decision.choice or NONE_OF_THESE
+    return NONE_OF_THESE
+
+
+def _apply_choice(
+    outcome: Ambiguous, choice: str, graph: Graph, settings: AskSettings
+) -> Answer | Refusal:
+    """What `resolve` would serve for a choice, without recording anything."""
+    chosen = next((c for c in outcome.candidates if c.choice == choice), None)
+    if chosen is None:
+        return Refusal(outcome.question, RefusalReason.NOT_APPROVED)
+    try:
+        rows = run_query(
+            graph.conn, chosen.query, timeout_s=settings.statement_timeout_s,
+            row_cap=settings.row_cap,
+        )  # fmt: skip
+    except StoreError:
+        return Refusal(outcome.question, RefusalReason.INVALID_QUERY)
+    return Answer(outcome.question, chosen.query, rows)
+
+
 def _recorded_summary(ledger: Ledger, record: AnswerRecord) -> str:
+    if record.status is AnswerStatus.AMBIGUOUS:
+        texts = [ledger.get_query(c["query_id"]).text for c in ledger.candidates(record.id)]
+        return "ambiguous: " + " | ".join(texts)
     if record.status is AnswerStatus.REFUSED or record.query_id is None:
         return f"refused: {record.refusal_reason}"
     query = ledger.get_query(record.query_id)
-    return _answer_summary(query.text, query.params, record.row_count, record.columns)
+    summary = _answer_summary(query.text, query.params, record.row_count, record.columns)
+    if record.trust and not record.recompiled_from:
+        summary += f" ({record.path}, trust {record.trust})"
+    return summary
 
 
-def _outcome_summary(outcome: Answer | Refusal) -> str:
+def _outcome_summary(outcome: Answer | Refusal | Ambiguous, with_trust: bool = False) -> str:
+    if isinstance(outcome, Ambiguous):
+        return "ambiguous: " + " | ".join(c.query.text for c in outcome.candidates)
     if isinstance(outcome, Refusal):
         return f"refused: {outcome.reason}"
-    return _answer_summary(
+    summary = _answer_summary(
         outcome.query.text, outcome.query.params, len(outcome.rows.rows), outcome.rows.columns
     )
+    if with_trust:
+        summary += f" ({outcome.path}, trust {outcome.trust})"
+    return summary
 
 
 def _answer_summary(

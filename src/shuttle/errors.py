@@ -28,6 +28,17 @@ class ProviderError(ShuttleError):
     """A model backend failed or was asked for a verb it does not support."""
 
 
+class QuotaError(ProviderError):
+    """A provider will take no more calls for now: the account's usage limit or credit is
+    exhausted, or a local spend cap is reached. Retrying does not help and it says nothing
+    about the question, so it is raised to the caller, never turned into a refusal."""
+
+    def __init__(self, provider: str, detail: str = ""):
+        self.provider = provider
+        text = f"{provider} is not accepting calls: usage limit or credit exhausted"
+        super().__init__(f"{text} ({detail})" if detail else text)
+
+
 class ReplayMissError(ProviderError):
     """Replay mode was asked for a judgment the ledger does not hold."""
 

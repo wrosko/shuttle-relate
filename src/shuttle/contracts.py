@@ -155,6 +155,19 @@ class SchemaSummary:
                 lines.append(f"- (:{start})-[:{r.type}{props}]->(:{end})")
         return "\n".join(lines)
 
+    def compact(self) -> str:
+        """Names only (labels with property names, relationship patterns): the schema context
+        decision models did best with."""
+        lines = ["Graph schema. Nodes (properties):"]
+        for n in self.nodes:
+            lines.append(f"- {n.label}({', '.join(p.name for p in n.properties)})")
+        lines.append("Relationships:")
+        for r in self.relationships:
+            props = f" {{{', '.join(p.name for p in r.properties)}}}" if r.properties else ""
+            for start, end in r.endpoints:
+                lines.append(f"- (:{start})-[:{r.type}{props}]->(:{end})")
+        return "\n".join(lines)
+
 
 def _describe_props(props: tuple[PropertyInfo, ...]) -> str:
     out = []
@@ -230,6 +243,7 @@ class Method(StrEnum):
 
     MODEL = "model"
     HUMAN = "human"  # a correction; outranks everything else
+    CALLER = "caller"  # the calling agent chose between readings (`resolve`)
     LOCAL = "local"  # answered without a model (e.g. only one option)
     REPLAY = "replay"  # served from a ledger
     FAKE = "fake"
@@ -288,13 +302,17 @@ class Prompt:
 
     `stable` is instructions plus graph schema: byte-identical across questions on one graph,
     nothing volatile in it. `content` is the per-question part and is sent after the cache
-    marker.
+    marker. `model` names the model that should write (empty: the backend's configured one);
+    it is part of the replay key, so two writers given the same text are recorded apart.
     """
 
     stable: str
     content: str
+    model: str = ""
 
     def key(self, schema: Mapping[str, Any]) -> str:
+        if self.model:
+            return _digest("generate", self.stable, self.content, schema, self.model)
         return _digest("generate", self.stable, self.content, schema)
 
 
@@ -379,9 +397,20 @@ class QueryRows:
 # --------------------------------------------------------------------------- outcomes
 
 
+LOW, MEDIUM, HIGH = "low", "medium", "high"  # trust levels, see `shuttle.trust`
+PATH_REGISTRY, PATH_WRITER, PATH_GRAMMAR = "registry", "writer", "grammar"
+
+
 @dataclass(frozen=True)
 class Answer:
-    """A question answered. `decision_ids` are the ledger decisions the answer rests on."""
+    """A question answered. `decision_ids` are the ledger decisions the answer rests on.
+
+    `path` says which rung answered ("registry", "writer" or "grammar"); `reused` is true when
+    a stored template was served. `reading` is the one-sentence interpretation the query
+    implements ("I read this as ..."). `trust` is "high", "medium" or "low" (rules in
+    `shuttle.trust`), with `trust_reasons` saying why. `template_id` is the template the
+    answer was served from, or the one registered from it.
+    """
 
     question: Question
     query: CompiledQuery
@@ -390,6 +419,12 @@ class Answer:
     cost_usd: float = 0.0
     latency_s: float = 0.0
     answer_id: str = ""  # the ledger Answer node, once recorded
+    path: str = ""
+    reused: bool = False
+    reading: str = ""
+    trust: str = ""
+    trust_reasons: tuple[str, ...] = ()
+    template_id: str = ""
 
 
 class RefusalReason(StrEnum):
@@ -420,6 +455,77 @@ class Refusal:
 
 
 @dataclass(frozen=True)
+class Draft:
+    """One writer's attempt at a question: its reading and, when it passed the checks
+    (read-only, schema elements exist, runs), the query and its rows. `problem` says why there
+    is no usable query. `empty` is true when the query ran and returned nothing. `rows` may be
+    capped higher than a served answer's rows; they are only compared and previewed."""
+
+    model: str
+    reading: str = ""
+    query: CompiledQuery | None = None
+    rows: QueryRows | None = None
+    problem: str = ""
+    repaired: bool = False
+    answerable: bool = True  # false when the writer said the schema cannot answer the question
+    missing: str = ""  # what the writer said the schema lacks
+
+    @property
+    def usable(self) -> bool:
+        return self.query is not None and self.rows is not None
+
+    @property
+    def empty(self) -> bool:
+        return self.rows is not None and not self.rows.rows
+
+
+@dataclass(frozen=True)
+class Written:
+    """What the miss path returns when at least one writer produced a usable query.
+
+    `drafts[0]` is the one to serve. `agreed` is true when two independent writers' result sets
+    matched; `approver` then names them ("agreement:<model>+<model>"). When `ambiguous` is
+    true the writers disagreed and the caller should choose between the usable drafts.
+    `trust` is the level a served answer gets; `reasons` say why.
+    """
+
+    drafts: tuple[Draft, ...]
+    agreed: bool = False
+    approver: str = ""
+    ambiguous: bool = False
+    trust: str = LOW
+    reasons: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One reading of an ambiguous question: what it means, the query and a preview of rows."""
+
+    choice: str  # "1", "2", ...: pass it to `resolve`
+    reading: str
+    query: CompiledQuery
+    columns: tuple[str, ...] = ()
+    preview: tuple[tuple[Any, ...], ...] = ()
+    row_count: int = 0
+    model: str = ""
+
+
+@dataclass(frozen=True)
+class Ambiguous:
+    """Two independently written queries read the question differently and returned different
+    results. Nothing is served: the caller picks a candidate with `resolve(answer_id, choice)`
+    (or "none")."""
+
+    question: Question
+    candidates: tuple[Candidate, ...]
+    detail: str = ""
+    decision_ids: tuple[str, ...] = ()
+    cost_usd: float = 0.0
+    latency_s: float = 0.0
+    answer_id: str = ""
+
+
+@dataclass(frozen=True)
 class Declined:
     """One stage (registry, grammar, miss path) could not produce a query.
 
@@ -430,6 +536,7 @@ class Declined:
     reason: RefusalReason
     detail: str = ""
     missing: tuple[str, ...] = ()
+    answerable: float | None = None  # p(the schema can answer the question), when it was asked
 
 
 # --------------------------------------------------------------------------- registry
@@ -457,15 +564,36 @@ class ParameterSpec:
     example: Any = None
 
 
+EVIDENCE_APPROVAL = "approval"  # a person or a named approver confirmed the template
+EVIDENCE_AGREEMENT = "agreement"  # two independent writers' result sets matched
+EVIDENCE_CALLER = "caller"  # the calling agent chose this reading (`resolve`)
+EVIDENCE_CONTRADICTION = "contradiction"  # same template + parameters gave a different result
+EVIDENCE_CORRECTION = "correction"  # a decision the template rests on was corrected
+POSITIVE_EVIDENCE = (EVIDENCE_APPROVAL, EVIDENCE_AGREEMENT, EVIDENCE_CALLER)
+NEGATIVE_EVIDENCE = (EVIDENCE_CONTRADICTION, EVIDENCE_CORRECTION)
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """One piece of evidence about a template, stored as a node linked to it."""
+
+    kind: str
+    by: str = ""
+    note: str = ""
+    at: str = ""
+    id: str = ""
+
+
 @dataclass(frozen=True)
 class TemplateRecord:
     """A registry entry as stored (a Template node): the template plus what it answers, who or
-    what wrote it, and from which ledger records.
+    what wrote it, from which ledger records, and the evidence about it.
 
-    `status` is "proposed" (written by a generator, the grammar or a person and passed the
-    automatic checks) or "approved" (a person or a named automatic approver confirmed it;
-    `approved_by` says who). Only approved templates are served unless a setting allows
-    proposed ones. `usage_count` is derived from the queries compiled from the template.
+    `trust` ("high" | "medium" | "low") is computed from `evidence` and `usage_count` by
+    `shuttle.trust.assess`. `status` is derived from it: "approved" at medium or above,
+    otherwise "proposed"; `approved_by` names the earliest standing positive evidence. The
+    registry serves templates at or above a configurable trust level. `usage_count` is
+    derived from the queries compiled from the template. `reading` is the writer's sentence.
     """
 
     template: QueryTemplate
@@ -479,6 +607,11 @@ class TemplateRecord:
     source_decision_ids: tuple[str, ...] = ()
     at: str = ""
     usage_count: int = 0
+    reuse_count: int = 0  # uses since the standing approval; what trust counts
+    evidence: tuple[Evidence, ...] = ()
+    trust: str = LOW
+    trust_reasons: tuple[str, ...] = ()
+    reading: str = ""
 
     @property
     def id(self) -> str:
@@ -494,6 +627,7 @@ class TemplateImpact:
     status: str = "proposed"
     via: tuple[str, ...] = ()
     answers: int = 0  # recorded answers that came from this template
+    trust: str = LOW
 
 
 # --------------------------------------------------------------------------- ledger records
@@ -554,6 +688,7 @@ class QueryRecord:
 class AnswerStatus(StrEnum):
     ANSWERED = "answered"
     REFUSED = "refused"
+    AMBIGUOUS = "ambiguous"  # candidates were offered; `resolve` records the choice
 
 
 @dataclass(frozen=True)
@@ -573,6 +708,13 @@ class AnswerRecord:
     at: str = ""
     recompiled_from: str | None = None
     recompiled_by: str | None = None  # set when a later answer replaced this one
+    path: str = ""
+    reused: bool = False
+    reading: str = ""
+    trust: str = ""
+    rows_digest: str = ""
+    settings_id: str = ""  # the Settings node holding the rung order and knobs used
+    asked_at: str = ""  # when the question came in; replay sees the registry as of then
 
     @property
     def stale(self) -> bool:

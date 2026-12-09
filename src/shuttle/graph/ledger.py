@@ -12,6 +12,12 @@
     (:Answer)-[:RECOMPILED_FROM]->(:Answer)  a recompiled answer points at the one it replaced
     (:Query)-[:INSTANCE_OF]->(:Template)     when the query came from a registry template
                                              (templates: see `shuttle.graph.registry`)
+    (:Answer)-[:ASKED_WITH]->(:Settings {id, json})   the rung order and knobs used, so replay
+                                                      can reproduce the run
+    (:Answer {status:'ambiguous'})-[:CANDIDATE {choice, reading, model, row_count}]->(:Query)
+                                             the readings offered; `resolve` records the caller's
+                                             choice as a Decision (method 'caller') and the
+                                             chosen answer points back with RECOMPILED_FROM
 
 Nothing is ever deleted or updated in place. Every value is passed as a parameter.
 """
@@ -19,6 +25,7 @@ Nothing is ever deleted or updated in place. Every value is passed as a paramete
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import uuid
 from collections.abc import Iterator, Mapping
@@ -28,6 +35,7 @@ from typing import Any
 import relate
 
 from shuttle.contracts import (
+    Ambiguous,
     Answer,
     AnswerRecord,
     AnswerStatus,
@@ -116,6 +124,29 @@ _LINK_RECOMPILED = """
 MATCH (new:Answer {id: $new}), (old:Answer {id: $old})
 CREATE (new)-[:RECOMPILED_FROM]->(old)
 """
+_MERGE_SETTINGS = "MERGE (s:Settings {id: $id}) ON CREATE SET s.json = $json, s.at = $at"
+_LINK_SETTINGS = """
+MATCH (a:Answer {id: $answer_id}), (s:Settings {id: $settings_id})
+CREATE (a)-[:ASKED_WITH]->(s)
+"""
+_SETTINGS = "MATCH (s:Settings {id: $id}) RETURN s.json AS json"
+_LINK_CANDIDATE = """
+MATCH (a:Answer {id: $answer_id}), (x:Query {id: $query_id})
+CREATE (a)-[:CANDIDATE {choice: $choice, reading: $reading, model: $model,
+                        row_count: $row_count}]->(x)
+"""
+_CANDIDATES = """
+MATCH (a:Answer {id: $answer_id})-[c:CANDIDATE]->(x:Query)
+RETURN c.choice AS choice, c.reading AS reading, c.model AS model, c.row_count AS row_count,
+       x.id AS query_id
+ORDER BY c.choice
+"""
+_SAME_QUERY_ANSWERS = """
+MATCH (a:Answer)-[:FROM_QUERY]->(x:Query {fingerprint: $fingerprint})
+WHERE x.template_id = $template_id AND a.rows_digest <> ''
+RETURN a.id AS id, a.rows_digest AS digest
+ORDER BY a.at, a.id
+"""
 _EXISTS = {
     "Decision": "MATCH (n:Decision {id: $id}) RETURN count(n) AS n",
     "Query": "MATCH (n:Query {id: $id}) RETURN count(n) AS n",
@@ -144,14 +175,19 @@ OPTIONAL MATCH (a)-[:FROM_QUERY]->(x:Query)
 OPTIONAL MATCH (a)-[:RECOMPILED_FROM]->(old:Answer)
 OPTIONAL MATCH (new:Answer)-[:RECOMPILED_FROM]->(a)
 OPTIONAL MATCH (a)-[:USED]->(used:Decision)
+OPTIONAL MATCH (a)-[:ASKED_WITH]->(s:Settings)
 RETURN properties(a) AS a, q.id AS question_id, q.text AS question_text, x.id AS query_id,
-       old.id AS recompiled_from, new.id AS recompiled_by, collect(DISTINCT used.id) AS decision_ids
+       old.id AS recompiled_from, new.id AS recompiled_by,
+       collect(DISTINCT used.id) AS decision_ids, s.id AS settings_id
 ORDER BY a.at, a.id
 """
 
 
 def _now() -> str:
     return dt.datetime.now(dt.UTC).isoformat(timespec="microseconds")
+
+
+timestamp = _now  # the ledger's clock, for callers that note when a question came in
 
 
 def _new_id() -> str:
@@ -314,6 +350,52 @@ class Ledger:
         self._run(_LINK_SUPERSEDES, new=new.id, old=old.id)
         return self.get_decision(new.id)
 
+    def record_caller_choice(
+        self,
+        question_id: str,
+        slot: str,
+        key: str,
+        options: tuple[str, ...],
+        choice: str,
+        *,
+        by: str = "caller",
+        note: str = "",
+    ) -> DecisionRecord:
+        """Store a choice the calling agent made (method "caller") as a Decision node."""
+        if choice not in options:
+            raise LedgerError(f"{choice!r} is not one of the choices: {', '.join(options)}")
+        return self._create_decision(
+            question_id,
+            slot=slot,
+            kind="choice",
+            key=key,
+            choice=choice,
+            probability=1.0,
+            options=options,
+            probabilities=((choice, 1.0),),
+            value=None,
+            model="",
+            backend="",
+            method=Method.CALLER,
+            cost_usd=0.0,
+            latency_s=0.0,
+            usage=Usage(),
+            by=by,
+            note=note,
+        )
+
+    def record_settings(self, text: str) -> str:
+        """Store one settings snapshot (JSON text) once; returns its id (a hash of the text)."""
+        settings_id = hashlib.sha256(text.encode()).hexdigest()[:24]
+        self._run(_MERGE_SETTINGS, id=settings_id, json=text, at=_now())
+        return settings_id
+
+    def get_settings(self, settings_id: str) -> str:
+        rows = self._run(_SETTINGS, id=settings_id)
+        if not rows:
+            raise LedgerError(f"no settings with id {settings_id!r}")
+        return rows[0]["json"]
+
     def record_query(
         self, question: Question, query: CompiledQuery, decision_ids: tuple[str, ...] = ()
     ) -> QueryRecord:
@@ -354,13 +436,19 @@ class Ledger:
 
     def record_answer(
         self,
-        outcome: Answer | Refusal,
+        outcome: Answer | Refusal | Ambiguous,
         *,
         query_id: str | None = None,
         recompiled_from: str | None = None,
+        settings_id: str = "",
+        rows_digest: str = "",
+        candidate_query_ids: tuple[str, ...] = (),
+        asked_at: str = "",
     ) -> AnswerRecord:
-        """Store an outcome (rows or a refusal), linked to the question, the query it came
-        from and every decision it rests on. `recompiled_from` names the answer it replaces."""
+        """Store an outcome (rows, a refusal, or the candidates of an ambiguous question),
+        linked to the question, the query it came from and every decision it rests on.
+        `recompiled_from` names the answer it replaces. `candidate_query_ids` are the recorded
+        queries of an Ambiguous outcome's candidates, in order."""
         question = outcome.question
         self.record_question(question)
         self._require("Decision", outcome.decision_ids)
@@ -369,19 +457,33 @@ class Ledger:
         if recompiled_from is not None:
             self._require("Answer", (recompiled_from,))
         answered = isinstance(outcome, Answer)
+        ambiguous = isinstance(outcome, Ambiguous)
+        if ambiguous:
+            status = AnswerStatus.AMBIGUOUS
+            self._require("Query", candidate_query_ids)
+            if len(candidate_query_ids) != len(outcome.candidates):
+                raise LedgerError("an ambiguous outcome needs one recorded query per candidate")
+        else:
+            status = AnswerStatus.ANSWERED if answered else AnswerStatus.REFUSED
         answer_id = _new_id()
         self._run(
             _CREATE_ANSWER,
             question_id=question.id,
             props={
                 "id": answer_id,
-                "status": str(AnswerStatus.ANSWERED if answered else AnswerStatus.REFUSED),
+                "status": str(status),
                 "row_count": len(outcome.rows.rows) if answered else 0,
                 "columns": list(outcome.rows.columns) if answered else [],
                 "truncated": outcome.rows.truncated if answered else False,
-                "refusal_reason": "" if answered else str(outcome.reason),
+                "refusal_reason": str(outcome.reason) if isinstance(outcome, Refusal) else "",
                 "detail": "" if answered else outcome.detail,
-                "missing": [] if answered else list(outcome.missing),
+                "missing": list(outcome.missing) if isinstance(outcome, Refusal) else [],
+                "path": outcome.path if answered else "",
+                "reused": outcome.reused if answered else False,
+                "reading": outcome.reading if answered else "",
+                "trust": outcome.trust if answered else "",
+                "rows_digest": rows_digest,
+                "asked_at": asked_at,
                 "cost_usd": outcome.cost_usd,
                 "latency_s": outcome.latency_s,
                 "at": _now(),
@@ -393,6 +495,17 @@ class Ledger:
             self._run(_LINK_USED, answer_id=answer_id, decision_ids=list(outcome.decision_ids))
         if recompiled_from is not None:
             self._run(_LINK_RECOMPILED, new=answer_id, old=recompiled_from)
+        if settings_id:
+            self._run(_LINK_SETTINGS, answer_id=answer_id, settings_id=settings_id)
+        if ambiguous:
+            for candidate, candidate_query in zip(
+                outcome.candidates, candidate_query_ids, strict=True
+            ):
+                self._run(
+                    _LINK_CANDIDATE, answer_id=answer_id, query_id=candidate_query,
+                    choice=candidate.choice, reading=candidate.reading, model=candidate.model,
+                    row_count=candidate.row_count,
+                )  # fmt: skip
         return self.get_answer(answer_id)
 
     # ------------------------------------------------------------------ reading
@@ -440,6 +553,17 @@ class Ledger:
     def iter_answers(self) -> Iterator[AnswerRecord]:
         for row in self._run(_ANSWERS, id=None, decision_ids=None):
             yield _answer(row)
+
+    def candidates(self, answer_id: str) -> tuple[dict[str, Any], ...]:
+        """The candidates of an ambiguous answer, in choice order: `choice`, `reading`,
+        `model`, `row_count` and the recorded `query_id` of each."""
+        return tuple(self._run(_CANDIDATES, answer_id=answer_id))
+
+    def same_query_answers(self, template_id: str, fingerprint: str) -> tuple[tuple[str, str], ...]:
+        """(answer id, result digest) of earlier answers served from the same template with the
+        same parameter values, oldest first."""
+        rows = self._run(_SAME_QUERY_ANSWERS, template_id=template_id, fingerprint=fingerprint)
+        return tuple((row["id"], row["digest"]) for row in rows)
 
     def affected_answers(self, decision_id: str) -> tuple[AnswerRecord, ...]:
         """Answers that rest on a decision or on anything in its correction chain.
@@ -552,4 +676,11 @@ def _answer(row: Mapping[str, Any]) -> AnswerRecord:
         at=a["at"],
         recompiled_from=row["recompiled_from"],
         recompiled_by=row["recompiled_by"],
+        path=a.get("path") or "",
+        reused=bool(a.get("reused")),
+        reading=a.get("reading") or "",
+        trust=a.get("trust") or "",
+        rows_digest=a.get("rows_digest") or "",
+        settings_id=row.get("settings_id") or "",
+        asked_at=a.get("asked_at") or "",
     )

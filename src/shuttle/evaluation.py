@@ -5,7 +5,11 @@ A questions file is JSON lines with `question`, gold `cypher`, optional `params`
 query shape share it). Scoring per question:
 
     answered + rows equal the gold rows        -> correct
-    answered + rows differ, or unanswerable    -> silently wrong
+    answered + rows differ, or unanswerable    -> silently wrong (reported by trust level too:
+                                                  a low-trust answer is flagged, not silent)
+    ambiguous (the writers disagreed)          -> its own outcome; each candidate is scored
+                                                  against the gold rows, and a stand-in for the
+                                                  calling agent may resolve it (`resolve_policy`)
     refused                                    -> refusal (correct if the question is unanswerable)
 
 Rows are compared as values only (column names and column order are ignored); row order
@@ -15,7 +19,6 @@ equals the gold rows after dropping columns from either side, as sets.
 
 from __future__ import annotations
 
-import itertools
 import json
 import random
 import re
@@ -27,7 +30,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from shuttle.compare import lenient_rows, overlap_rows, same_rows
 from shuttle.contracts import (
+    Ambiguous,
     Answer,
     CompiledQuery,
     DecisionQuestion,
@@ -40,16 +45,14 @@ from shuttle.contracts import (
     Refusal,
     RefusalReason,
 )
-from shuttle.errors import ShuttleError, StoreError
+from shuttle.errors import QuotaError, ShuttleError, StoreError
 from shuttle.graph.ledger import Ledger
 from shuttle.graph.registry import TemplateStore
 from shuttle.graph.store import run_query
-from shuttle.pipeline import AskSettings, Generator, Graph, RungContext, ask
+from shuttle.pipeline import AskSettings, Generator, Graph, RungContext, ask, resolve
 from shuttle.providers.base import Provider
 from shuttle.registry import register_template
 from shuttle.registry.parse import normalise
-
-MAX_PROJECTIONS = 2000
 
 
 @dataclass(frozen=True)
@@ -150,45 +153,6 @@ def plan(
     return Plan(tuple(evaluated), tuple(registered), held)
 
 
-# --------------------------------------------------------------------------- comparing
-
-
-def _value(value: Any) -> str:
-    if isinstance(value, float):
-        value = round(value, 6)
-        if value == int(value):
-            value = int(value)
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
-
-
-def _rows(rows: QueryRows) -> list[tuple[str, ...]]:
-    return [tuple(_value(v) for v in row) for row in rows.rows]
-
-
-def same_rows(gold: QueryRows, got: QueryRows, *, ordered: bool) -> bool:
-    """Equal results: the same rows of values, whatever the columns are called or their order."""
-    if len(gold.columns) != len(got.columns) or len(gold.rows) != len(got.rows):
-        return False
-    a = [tuple(sorted(row)) for row in _rows(gold)]
-    b = [tuple(sorted(row)) for row in _rows(got)]
-    return a == b if ordered else Counter(a) == Counter(b)
-
-
-def lenient_rows(gold: QueryRows, got: QueryRows) -> bool:
-    """One result equals the other after dropping some of its columns, compared as sets."""
-    wide, narrow = (gold, got) if len(gold.columns) >= len(got.columns) else (got, gold)
-    width = len(narrow.columns)
-    if width == 0:
-        return False
-    target = {tuple(sorted(row)) for row in _rows(narrow)}
-    wide_rows = _rows(wide)
-    choices = itertools.combinations(range(len(wide.columns)), width)
-    for keep in itertools.islice(choices, MAX_PROJECTIONS):
-        if {tuple(sorted(row[i] for i in keep)) for row in wide_rows} == target:
-            return True
-    return False
-
-
 def is_ordered(cypher: str) -> bool:
     return re.search(r"\bORDER\s+BY\b", cypher, re.I) is not None
 
@@ -250,8 +214,8 @@ def recorded_generator(path: str | Path) -> Generator:
 @dataclass(frozen=True)
 class Result:
     item: Item
-    status: str  # answered | refused
-    path: str  # registry | grammar | generated | "" for a refusal
+    status: str  # answered | ambiguous | refused
+    path: str  # registry | grammar | generated (the writer) | "" when nothing was served
     exact: bool
     lenient: bool
     reason: str
@@ -261,6 +225,13 @@ class Result:
     template_expected: str = ""
     template_chosen: str = ""
     query: str = ""
+    trust: str = ""
+    reused: bool = False
+    overlap: bool = False  # same row count and one column in common with the gold (loosest)
+    candidates_exact: tuple[bool, ...] = ()  # ambiguous: does each candidate equal the gold?
+    resolved_exact: bool | None = None  # ambiguous: the stand-in caller's pick equals the gold
+    resolved_lenient: bool | None = None  # ... ignoring extra or renamed columns
+    detail: str = ""
 
     @property
     def correct(self) -> bool:
@@ -283,6 +254,13 @@ class Result:
             "template_expected": self.template_expected,
             "template_chosen": self.template_chosen,
             "query": self.query,
+            "trust": self.trust,
+            "reused": self.reused,
+            "overlap": self.overlap,
+            "candidates_exact": list(self.candidates_exact),
+            "resolved_exact": self.resolved_exact,
+            "resolved_lenient": self.resolved_lenient,
+            "detail": self.detail,
         }
 
 
@@ -293,6 +271,7 @@ class Run:
     registration_errors: list[str] = field(default_factory=list)
     skipped_gold: list[str] = field(default_factory=list)
     templates: dict[str, str] = field(default_factory=dict)  # shape -> registered template id
+    stopped: str = ""  # why the run ended early (a provider out of budget), else ""
 
 
 def seed_registry(graph: Graph, ledger: Ledger, items: Sequence[Item], *, literals: bool) -> Run:
@@ -330,8 +309,15 @@ def evaluate(
     run: Run | None = None,
     generator: Generator | None = None,
     gold_row_cap: int = 5000,
+    resolve_policy: str = "",
+    progress: Any = None,
 ) -> Run:
-    """Ask every question, run its gold query on the same store, and score the outcome."""
+    """Ask every question, run its gold query on the same store, and score the outcome.
+
+    `resolve_policy="primary"` stands in for the calling agent on an ambiguous outcome: it
+    always picks candidate 1 (the primary writer's reading), which records the choice and
+    registers that template. `progress`, if given, is called with each Result.
+    """
     run = run or Run()
     templates = run.templates
     meter = Meter(provider)
@@ -350,10 +336,16 @@ def evaluate(
                 continue
         meter.reset()
         started = time.perf_counter()
-        outcome = ask(item.question, graph, ledger, meter, settings, generator=generator)
+        try:
+            outcome = ask(item.question, graph, ledger, meter, settings, generator=generator)
+        except QuotaError as exc:
+            # out of budget: stop here; a rerun over the same response caches resumes for free
+            run.stopped = f"stopped before question {len(run.results) + 1} ({item.id}): {exc}"
+            break
         local = time.perf_counter() - started - meter.wall_s
         latency = local + meter.model_latency_s
         expected = templates.get(item.shape, "")
+        ordered = is_ordered(item.cypher)
         if isinstance(outcome, Refusal):
             run.results.append(
                 Result(
@@ -367,28 +359,67 @@ def evaluate(
                     latency,
                     bool(expected),
                     expected,
+                    detail=outcome.detail[:300],
                 )  # fmt: skip
             )
-            continue
-        assert isinstance(outcome, Answer)
-        exact = gold is not None and same_rows(gold, outcome.rows, ordered=is_ordered(item.cypher))
-        lenient = exact or (gold is not None and lenient_rows(gold, outcome.rows))
-        run.results.append(
-            Result(
-                item,
-                "answered",
-                str(outcome.query.source),
-                exact,
-                lenient,
-                "",
-                outcome.cost_usd,
-                latency,
-                bool(expected),
-                expected,
-                outcome.query.template_id or "",
-                outcome.query.text,
-            )  # fmt: skip
-        )
+        elif isinstance(outcome, Ambiguous):
+            exact = []
+            for candidate in outcome.candidates:
+                try:
+                    got = run_query(graph.conn, candidate.query, row_cap=gold_row_cap,
+                                    timeout_s=settings.statement_timeout_s)  # fmt: skip
+                except StoreError:
+                    exact.append(False)
+                    continue
+                exact.append(gold is not None and same_rows(gold, got, ordered=ordered))
+            resolved = resolved_lenient = None
+            if resolve_policy == "primary":
+                chosen = resolve(outcome.answer_id, "1", graph, ledger, settings)
+                usable = isinstance(chosen, Answer) and gold is not None
+                resolved = usable and same_rows(gold, chosen.rows, ordered=ordered)
+                resolved_lenient = resolved or (usable and lenient_rows(gold, chosen.rows))
+            run.results.append(
+                Result(
+                    item,
+                    "ambiguous",
+                    "",
+                    False,
+                    False,
+                    "",
+                    outcome.cost_usd,
+                    latency,
+                    bool(expected),
+                    expected,
+                    candidates_exact=tuple(exact),
+                    resolved_exact=resolved,
+                    resolved_lenient=resolved_lenient,
+                    query=" | ".join(c.query.text for c in outcome.candidates),
+                )  # fmt: skip
+            )
+        else:
+            exact_rows = gold is not None and same_rows(gold, outcome.rows, ordered=ordered)
+            lenient = exact_rows or (gold is not None and lenient_rows(gold, outcome.rows))
+            run.results.append(
+                Result(
+                    item,
+                    "answered",
+                    str(outcome.query.source),
+                    exact_rows,
+                    lenient,
+                    "",
+                    outcome.cost_usd,
+                    latency,
+                    bool(expected),
+                    expected,
+                    outcome.query.template_id or "",
+                    outcome.query.text,
+                    outcome.trust,
+                    outcome.reused,
+                    lenient or (gold is not None and overlap_rows(gold, outcome.rows)),
+                )  # fmt: skip
+            )
+        if progress is not None:
+            progress(run.results[-1])
     return run
 
 
@@ -398,11 +429,13 @@ def summarise(results: Sequence[Result]) -> dict[str, Any]:
     if n == 0:
         return {"n": 0}
     answered = [r for r in results if r.status == "answered"]
+    ambiguous = [r for r in results if r.status == "ambiguous"]
     correct = [r for r in answered if r.correct]
+    wrong = [r for r in answered if not r.correct]
     answerable = [r for r in results if r.item.answerable]
     unanswerable = [r for r in results if not r.item.answerable]
     latencies = sorted(r.latency_s for r in results)
-    paths = Counter(r.path or "refused" for r in results)
+    paths = Counter(r.path for r in results)
     return {
         "n": n,
         "answerable": len(answerable),
@@ -413,12 +446,29 @@ def summarise(results: Sequence[Result]) -> dict[str, Any]:
         "precision_of_answered": len(correct) / len(answered) if answered else 0.0,
         "lenient_correct": sum(r.lenient and r.item.answerable for r in answered) / n,
         "silent_wrong": (len(answered) - len(correct)) / n,
+        "wrong_by_trust": dict(sorted(Counter(r.trust or "none" for r in wrong).items())),
+        "answered_by_trust": dict(sorted(Counter(r.trust or "none" for r in answered).items())),
+        "ambiguous": len(ambiguous),
+        "ambiguous_rate": len(ambiguous) / n,
+        "ambiguous_first_candidate_correct": sum(
+            bool(r.candidates_exact and r.candidates_exact[0]) for r in ambiguous
+        ),
+        "ambiguous_any_candidate_correct": sum(any(r.candidates_exact) for r in ambiguous),
+        "overlap_correct": sum(r.overlap for r in answered if r.item.answerable) / n,
+        "wrong_overlap_by_trust": dict(
+            sorted(Counter(r.trust or "none" for r in answered if not r.overlap).items())
+        ),
+        "ambiguous_resolved_correct": sum(bool(r.resolved_exact) for r in ambiguous),
+        "ambiguous_resolved_lenient_correct": sum(bool(r.resolved_lenient) for r in ambiguous),
+        "wrong_lenient_by_trust": dict(
+            sorted(Counter(r.trust or "none" for r in answered if not r.lenient).items())
+        ),
         "silent_wrong_lenient": sum(not (r.lenient and r.item.answerable) for r in answered) / n,
-        "refusal": (n - len(answered)) / n,
+        "refusal": (n - len(answered) - len(ambiguous)) / n,
         "refused_unanswerable": sum(r.status == "refused" for r in unanswerable),
         "refused_answerable": sum(r.status == "refused" for r in answerable),
         "registry_hit_share": paths.get("registry", 0) / n,
-        "paths": dict(sorted(paths.items())),
+        "paths": dict(sorted(Counter(r.path or r.status for r in results).items())),
         "correct_by_path": dict(sorted(Counter(r.path for r in correct).items())),
         "refusal_reasons": dict(sorted(Counter(r.reason for r in results if r.reason).items())),
         "cost_mean_usd": sum(r.cost_usd for r in results) / n,

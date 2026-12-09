@@ -19,7 +19,7 @@ from shuttle.contracts import (
     Prompt,
     Usage,
 )
-from shuttle.errors import ProviderError, ReplayMissError
+from shuttle.errors import ProviderError, QuotaError, ReplayMissError
 from shuttle.providers.base import Provider
 from shuttle.providers.replay import ReplayProvider
 
@@ -74,7 +74,19 @@ class CachedDecisions:
     Keep the file outside the repository or in a git-ignored folder.
     """
 
-    def __init__(self, inner: Provider, path: str | Path, *, max_spend_usd: float):
+    def __init__(
+        self,
+        inner: Provider,
+        path: str | Path,
+        *,
+        max_spend_usd: float,
+        stop_at_cap: bool = False,
+    ):
+        # at the cap: a ProviderError (the question is refused), or with `stop_at_cap` a
+        # QuotaError (the caller stops), which is what a long measurement run wants
+        self._capped = (
+            (lambda text: QuotaError("the decision cache", text)) if stop_at_cap else ProviderError
+        )
         self._inner = inner
         self._path = Path(path)
         self._max = max_spend_usd
@@ -100,7 +112,7 @@ class CachedDecisions:
             self.hits += 1
             return _result(entry)
         if self.spent_usd >= self._max:
-            raise ProviderError(
+            raise self._capped(
                 f"spend cap reached: ${self.spent_usd:.4f} of ${self._max:.2f} recorded in "
                 f"{self._path.name}; no further model calls"
             )
@@ -136,6 +148,107 @@ class CachedDecisions:
 
     def generate(self, prompt: Prompt, schema: Mapping[str, Any]) -> GenerationResult:
         return self._inner.generate(prompt, schema)
+
+
+class CachedGenerations:
+    """An on-disk cache in front of a `generate` backend, with a hard spend cap.
+
+    The counterpart of `CachedDecisions`: one JSON line per call, keyed by model + prompt +
+    output schema. A cached result reports the original call's cost, latency and token usage;
+    `fresh_cost_usd` counts what this process spent. Once the spend recorded in the file
+    reaches `max_spend_usd`, an uncached call raises ProviderError before any request. Keep
+    the file outside the repository.
+    """
+
+    def __init__(
+        self,
+        inner: Provider,
+        path: str | Path,
+        *,
+        max_spend_usd: float,
+        stop_at_cap: bool = False,
+    ):
+        # at the cap: a ProviderError (the question is refused), or with `stop_at_cap` a
+        # QuotaError (the caller stops), which is what a long measurement run wants
+        self._capped = (
+            (lambda text: QuotaError("the generation cache", text))
+            if stop_at_cap
+            else ProviderError
+        )
+        self._inner = inner
+        self._path = Path(path)
+        self._max = max_spend_usd
+        self.name = inner.name
+        self.model = getattr(inner, "model", "")
+        self.spent_usd = 0.0
+        self.fresh_cost_usd = 0.0
+        self.hits = 0
+        self.misses = 0
+        self.usage: dict[str, list[int]] = {}  # model -> summed [in, out, cache read, cache write]
+        self._entries: dict[str, dict[str, Any]] = {}
+        if self._path.exists():
+            for line in self._path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    entry = json.loads(line)
+                    self._entries[entry["key"]] = entry
+                    self.spent_usd += entry["cost_usd"]
+
+    def decide(self, state: str, questions: tuple[DecisionQuestion, ...]) -> DecisionResult:
+        return self._inner.decide(state, questions)
+
+    def generate(self, prompt: Prompt, schema: Mapping[str, Any]) -> GenerationResult:
+        model = prompt.model or self.model
+        key = hashlib.sha256(json.dumps([model, prompt.key(schema)]).encode()).hexdigest()
+        entry = self._entries.get(key)
+        if entry is None:
+            if self.spent_usd >= self._max:
+                raise self._capped(
+                    f"spend cap reached: ${self.spent_usd:.4f} of ${self._max:.2f} recorded in "
+                    f"{self._path.name}; no further model calls"
+                )
+            result = self._inner.generate(prompt, schema)
+            self.misses += 1
+            self.spent_usd += result.cost_usd
+            self.fresh_cost_usd += result.cost_usd
+            usage = result.usage
+            entry = {
+                "key": key,
+                "model": result.model,
+                "backend": result.backend,
+                "data": result.data,
+                "text": result.text,
+                "stop_reason": result.stop_reason,
+                "cost_usd": result.cost_usd,
+                "latency_s": result.latency_s,
+                "usage": [
+                    usage.input_tokens,
+                    usage.output_tokens,
+                    usage.cache_read_input_tokens,
+                    usage.cache_creation_input_tokens,
+                ],
+                "method": str(result.method),
+            }
+            self._entries[key] = entry
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            with self._path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        else:
+            self.hits += 1
+        totals = self.usage.setdefault(entry["model"], [0, 0, 0, 0])
+        for index, tokens in enumerate(entry["usage"]):
+            totals[index] += tokens
+        tokens_in, tokens_out, cache_read, cache_write = entry["usage"]
+        return GenerationResult(
+            data=entry["data"],
+            text=entry["text"],
+            model=entry["model"],
+            backend=entry["backend"],
+            stop_reason=entry["stop_reason"],
+            cost_usd=entry["cost_usd"],
+            latency_s=entry["latency_s"],
+            usage=Usage(tokens_in, tokens_out, cache_read, cache_write),
+            method=Method(entry["method"]),
+        )
 
 
 def _result(entry: Mapping[str, Any]) -> DecisionResult:

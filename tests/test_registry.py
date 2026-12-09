@@ -231,12 +231,22 @@ def test_match_fills_a_string_and_limit_parameter_on_movies(movies_path, ledger)
     assert result.query.params == {"p1": "Carrie-Anne Moss", "p2": 10}
     assert result.query.template_id == record.id and str(result.query.source) == "registry"
     assert run_query(conn, result.query).rows == (("The Matrix",),)
-    # the match state holds the question only; candidates are options with a "none" choice
+    # default layout: the state lists every template (values as <holes>) after the compact
+    # schema; the options are bare ids with a "none" choice
     (state, (asked,)), (_, slots) = provider.decide_calls
+    assert "Carrie-Anne Moss" in state and state.startswith("Graph schema. Nodes (properties):")
+    assert f"{record.id}: Which movies did <name> act in? (Returns" in state
+    assert asked.option_ids == (record.id, "none")
+    assert asked.options[0].description == record.id
+    assert [q.id for q in slots] == ["param-p1", "param-p2"]
+    # the earlier layout is still a setting: question-only state, candidates as options
+    legacy = FakeProvider({"template": record.id, "param-p1": "Carrie-Anne Moss", "param-p2": "10"})
+    match_template(question, templates, schema, legacy.decide, ground,
+                   RegistrySettings(representation="canonical+description"))  # fmt: skip
+    (state, (asked,)), _ = legacy.decide_calls
     assert "Carrie-Anne Moss" in state and "schema" not in state
     assert asked.option_ids == (record.id, "none")
     assert "Which movies did Keanu Reeves act in?" in asked.options[0].description
-    assert [q.id for q in slots] == ["param-p1", "param-p2"]
     # three people in all: a low-cardinality property is offered as the whole enumeration
     assert slots[0].option_ids == (
         "Carrie-Anne Moss", "Keanu Reeves", "Lana Wachowski", "NONE_OF_THESE",

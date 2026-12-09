@@ -21,7 +21,7 @@ from shuttle.contracts import (
     Prompt,
     Usage,
 )
-from shuttle.errors import ProviderError
+from shuttle.errors import ProviderError, QuotaError
 from shuttle.providers.base import check_questions, local_answer
 
 URL = "https://openrouter.ai/api/alpha/decisions"
@@ -38,13 +38,14 @@ class OpenRouterDecisions:
         model: str = "google/gemini-decision-1",
         *,
         timeout_s: float = 60.0,
-        max_retries: int = 2,
+        max_retries: int = 4,
         client: httpx.Client | None = None,
     ):
         self.model = model
         self._key = api_key
         self._max_retries = max_retries
         self._client = client or httpx.Client(timeout=timeout_s)
+        self.rate_limited = 0  # HTTP 429 responses seen (each is retried with backoff)
 
     def decide(self, state: str, questions: tuple[DecisionQuestion, ...]) -> DecisionResult:
         check_questions(questions)
@@ -92,9 +93,11 @@ class OpenRouterDecisions:
 
     def _post(self, body: dict[str, Any]) -> tuple[dict[str, Any], float]:
         error = "no attempt made"
+        wait = 0.0
         for attempt in range(self._max_retries + 1):
             if attempt:
-                time.sleep(1.5 * attempt)
+                time.sleep(wait or min(1.5 * 2 ** (attempt - 1), 20.0))
+                wait = 0.0
             started = time.perf_counter()
             try:
                 response = self._client.post(
@@ -112,6 +115,12 @@ class OpenRouterDecisions:
                     "OpenRouter rejected the key in OPENROUTER_API_KEY "
                     f"(HTTP {response.status_code})"
                 )
+            if response.status_code == 402:
+                raise QuotaError("OpenRouter", "HTTP 402: the account has no credit left")
+            if response.status_code == 429:
+                self.rate_limited += 1
+                retry_after = response.headers.get("retry-after", "")
+                wait = min(float(retry_after), 30.0) if retry_after.isdigit() else 0.0
             if response.status_code not in RETRY_STATUS:
                 break
         raise ProviderError(f"OpenRouter decision call failed: {error}")

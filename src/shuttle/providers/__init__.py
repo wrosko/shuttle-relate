@@ -13,12 +13,34 @@ from shuttle.contracts import (
     GenerationResult,
     Prompt,
 )
-from shuttle.errors import ConfigError
+from shuttle.errors import ConfigError, MissingKeyError, ProviderError
 from shuttle.providers.base import Provider
 from shuttle.providers.fake import FakeProvider
 from shuttle.providers.replay import ReplayProvider
 
 __all__ = ["FakeProvider", "Provider", "ReplayProvider", "RoutedProvider", "build_provider"]
+
+
+class LazyGenerate:
+    """A `generate` backend built on first use, so a run the registry answers needs no writer
+    key. A missing key surfaces as a ProviderError (a refusal that names the variable)."""
+
+    def __init__(self, name: str, model: str, build: Any):
+        self.name = name
+        self.model = model
+        self._build = build
+        self._inner: Provider | None = None
+
+    def decide(self, state: str, questions: tuple[DecisionQuestion, ...]) -> DecisionResult:
+        raise ProviderError(f"the {self.name} backend only supports generate, not decide")
+
+    def generate(self, prompt: Prompt, schema: Mapping[str, Any]) -> GenerationResult:
+        if self._inner is None:
+            try:
+                self._inner = self._build()
+            except MissingKeyError as exc:
+                raise ProviderError(str(exc)) from None
+        return self._inner.generate(prompt, schema)
 
 
 class RoutedProvider:
@@ -37,12 +59,16 @@ class RoutedProvider:
 
 
 def build_provider(
-    settings: Settings, replay_records: Iterable[DecisionRecord] | None = None
+    settings: Settings,
+    replay_records: Iterable[DecisionRecord] | None = None,
+    *,
+    lazy_generate: bool = False,
 ) -> RoutedProvider:
     """The provider the configuration asks for.
 
     Raises MissingKeyError (naming the variable) when a live backend has no key. Replay
-    backends need `replay_records`, normally `Ledger.iter_decisions()`.
+    backends need `replay_records`, normally `Ledger.iter_decisions()`. With `lazy_generate`
+    a live generate backend is built only when first called.
     """
     shared: dict[str, Provider] = {}
 
@@ -65,7 +91,13 @@ def build_provider(
             return shared["replay"]
         raise ConfigError(f"unknown backend {name!r}")
 
-    return RoutedProvider(
-        backend(settings.decide_backend, settings.decide_model),
-        backend(settings.generate_backend, settings.generate_model),
-    )
+    decider = backend(settings.decide_backend, settings.decide_model)
+    if lazy_generate and settings.generate_backend == "anthropic":
+        generator: Provider = LazyGenerate(
+            "anthropic",
+            settings.generate_model,
+            lambda: backend("anthropic", settings.generate_model),
+        )
+    else:
+        generator = backend(settings.generate_backend, settings.generate_model)
+    return RoutedProvider(decider, generator)

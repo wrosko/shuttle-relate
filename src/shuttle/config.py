@@ -33,7 +33,15 @@ DEFAULTS = {
     "SHUTTLE_STATEMENT_TIMEOUT_S": "10",
     "SHUTTLE_ROW_CAP": "200",
     "SHUTTLE_ORDER": "registry,generator",
+    "SHUTTLE_WRITER_MODE": "agreement",
+    "SHUTTLE_WRITER_PRIMARY": "claude-opus-5-5",
+    "SHUTTLE_WRITER_SECOND": "claude-haiku-5-5",
+    "SHUTTLE_ON_DISAGREE": "ambiguous",
+    "SHUTTLE_MIN_TRUST": "medium",
 }
+WRITER_MODES = ("agreement", "single", "off")
+ON_DISAGREE = ("ambiguous", "serve_primary")
+TRUST_LEVELS = ("low", "medium", "high")
 RUNGS = ("registry", "grammar", "generator")
 
 
@@ -48,6 +56,11 @@ class Settings:
     row_cap: int
     env_file: Path | None
     order: tuple[str, ...] = ("registry", "generator")
+    writer_mode: str = "agreement"  # agreement | single | off
+    writer_primary: str = "claude-opus-5-5"
+    writer_second: str = "claude-haiku-5-5"
+    on_disagree: str = "ambiguous"  # ambiguous | serve_primary
+    min_trust: str = "medium"  # the registry serves templates at or above this level
     _secrets: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
 
     def has_key(self, env_var: str) -> bool:
@@ -79,6 +92,9 @@ class Settings:
             f"ledger    {self.ledger_path or '(not set: SHUTTLE_LEDGER)'}",
             f"limits    statement_timeout_s={self.statement_timeout_s}  row_cap={self.row_cap}",
             f"order     {' -> '.join(self.order)} -> refuse  (SHUTTLE_ORDER)",
+            f"writer    mode={self.writer_mode}  primary={self.writer_primary}  "
+            f"second={self.writer_second}  on_disagree={self.on_disagree}",
+            f"registry  serves templates at trust >= {self.min_trust}  (SHUTTLE_MIN_TRUST)",
             f"env file  {self.env_file or '(none found)'}",
         ]
         return "\n".join(lines)
@@ -155,6 +171,21 @@ def load_settings(environ: Mapping[str, str] | None = None, cwd: Path | None = N
             f"SHUTTLE_ORDER must be a comma-separated list of {', '.join(RUNGS)}; "
             f"got {values['SHUTTLE_ORDER']!r}"
         )
+    for name, allowed in (
+        ("SHUTTLE_WRITER_MODE", WRITER_MODES),
+        ("SHUTTLE_ON_DISAGREE", ON_DISAGREE),
+        ("SHUTTLE_MIN_TRUST", TRUST_LEVELS),
+    ):
+        if values[name] not in allowed:
+            raise ConfigError(f"{name} must be one of {', '.join(allowed)}; got {values[name]!r}")
+    if (
+        values["SHUTTLE_WRITER_MODE"] == "agreement"
+        and values["SHUTTLE_WRITER_PRIMARY"] == values["SHUTTLE_WRITER_SECOND"]
+    ):
+        raise ConfigError(
+            "SHUTTLE_WRITER_PRIMARY and SHUTTLE_WRITER_SECOND must differ in agreement mode "
+            "(or set SHUTTLE_WRITER_MODE=single)"
+        )
     ledger = values["SHUTTLE_LEDGER"]
     if ledger and not ledger.endswith(".rl"):
         raise ConfigError(f"SHUTTLE_LEDGER must be a path ending in .rl, got {ledger!r}")
@@ -168,5 +199,10 @@ def load_settings(environ: Mapping[str, str] | None = None, cwd: Path | None = N
         row_cap=_positive_int(values, "SHUTTLE_ROW_CAP"),
         env_file=env_file,
         order=order,
+        writer_mode=values["SHUTTLE_WRITER_MODE"],
+        writer_primary=values["SHUTTLE_WRITER_PRIMARY"],
+        writer_second=values["SHUTTLE_WRITER_SECOND"],
+        on_disagree=values["SHUTTLE_ON_DISAGREE"],
+        min_trust=values["SHUTTLE_MIN_TRUST"],
         _secrets={v: values[v] for v in KEY_VARS.values() if values.get(v)},
     )

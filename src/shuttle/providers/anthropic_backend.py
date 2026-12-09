@@ -15,11 +15,15 @@ from typing import Any
 import anthropic
 
 from shuttle.contracts import DecisionQuestion, DecisionResult, GenerationResult, Prompt, Usage
-from shuttle.errors import ProviderError
+from shuttle.errors import ProviderError, QuotaError
 
-# USD per token: (input, output). Cache writes (5 min) cost 1.25x input, cache reads 0.1x.
+# USD per token: (input, output, cache read). Cache writes (5 min) cost 1.25x input.
 # claude-haiku-5-5 has a second rate card for prompts over 100K tokens.
-PRICES = {"claude-haiku-5-5": ((0.10e-6, 0.50e-6), (0.50e-6, 2.50e-6))}
+PRICES = {
+    "claude-haiku-5-5": ((0.10e-6, 0.50e-6, 0.01e-6), (0.50e-6, 2.50e-6, 0.05e-6)),
+    "claude-sonnet-5-5": ((2.0e-6, 10.0e-6, 0.10e-6),),
+    "claude-opus-5-5": ((4.0e-6, 20.0e-6, 0.20e-6),),
+}
 LONG_PROMPT_TOKENS = 100_000
 
 
@@ -30,11 +34,12 @@ def cost_usd(model: str, usage: Usage) -> float:
     prompt_tokens = (
         usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens
     )
-    price_in, price_out = cards[1] if prompt_tokens > LONG_PROMPT_TOKENS else cards[0]
+    long_prompt = prompt_tokens > LONG_PROMPT_TOKENS and len(cards) > 1
+    price_in, price_out, price_read = cards[1] if long_prompt else cards[0]
     return (
         usage.input_tokens * price_in
         + usage.cache_creation_input_tokens * price_in * 1.25
-        + usage.cache_read_input_tokens * price_in * 0.1
+        + usage.cache_read_input_tokens * price_read
         + usage.output_tokens * price_out
     )
 
@@ -54,16 +59,18 @@ class AnthropicGenerate:
         self.model = model
         self._effort = effort
         self._max_tokens = max_tokens
-        self._client = client or anthropic.Anthropic(api_key=api_key)
+        self._client = client or anthropic.Anthropic(api_key=api_key, max_retries=4)
+        self.rate_limited = 0  # HTTP 429 responses that outlasted the SDK's retries
 
     def decide(self, state: str, questions: tuple[DecisionQuestion, ...]) -> DecisionResult:
         raise ProviderError("the anthropic backend only supports generate, not decide")
 
     def generate(self, prompt: Prompt, schema: Mapping[str, Any]) -> GenerationResult:
+        model = prompt.model or self.model  # a prompt may name its writer
         started = time.perf_counter()
         try:
             response = self._client.messages.create(
-                model=self.model,
+                model=model,
                 max_tokens=self._max_tokens,
                 system=[
                     {
@@ -81,8 +88,11 @@ class AnthropicGenerate:
         except anthropic.AuthenticationError:
             raise ProviderError("Anthropic rejected the key in ANTHROPIC_API_KEY") from None
         except anthropic.RateLimitError:
+            self.rate_limited += 1
             raise ProviderError("Anthropic rate limit reached after retries") from None
         except anthropic.APIStatusError as exc:
+            if _is_quota(exc.status_code, str(exc.message)):
+                raise QuotaError("Anthropic", _one_line(str(exc.message))) from None
             raise ProviderError(
                 f"Anthropic call failed (HTTP {exc.status_code}): {exc.message}"
             ) from None
@@ -112,10 +122,23 @@ class AnthropicGenerate:
         return GenerationResult(
             data=data,
             text=text,
-            model=response.model or self.model,
+            model=response.model or model,
             backend=self.name,
             stop_reason=stop_reason,
-            cost_usd=cost_usd(self.model, usage),
+            cost_usd=cost_usd(model, usage),
             latency_s=latency,
             usage=usage,
         )
+
+
+QUOTA_PHRASES = ("usage limit", "credit balance", "billing", "quota")
+
+
+def _is_quota(status: int, message: str) -> bool:
+    """The account is out of budget (not a bad request, not a rate limit)."""
+    text = message.lower()
+    return status == 402 or (status in (400, 403) and any(p in text for p in QUOTA_PHRASES))
+
+
+def _one_line(message: str, limit: int = 160) -> str:
+    return " ".join(message.split())[:limit]

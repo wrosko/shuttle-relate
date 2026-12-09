@@ -16,6 +16,7 @@ def env(tmp_path, monkeypatch, movies_path):
     monkeypatch.setenv("SHUTTLE_DECIDE_BACKEND", "fake")  # picks the first option of each menu
     monkeypatch.delenv("SHUTTLE_LEDGER", raising=False)
     monkeypatch.delenv("SHUTTLE_ORDER", raising=False)
+    monkeypatch.setenv("SHUTTLE_WRITER_MODE", "off")  # registry only, as before the miss path
     return ["--store", str(movies_path), "--ledger", str(tmp_path / "ledger.rl")]
 
 
@@ -103,3 +104,20 @@ def test_errors_print_one_line(env, capsys, tmp_path):
            "--by", "t", *env]  # fmt: skip
     assert main(bad) == 2
     assert "label Nope" in capsys.readouterr().err
+
+
+def test_a_provider_out_of_budget_prints_one_line(env, capsys, monkeypatch):
+    from shuttle import cli
+    from shuttle.errors import QuotaError
+    from shuttle.providers import FakeProvider
+
+    class OutOfBudget(FakeProvider):
+        def generate(self, prompt, schema):
+            raise QuotaError("Anthropic", "You have reached your specified API usage limits")
+
+    monkeypatch.setenv("SHUTTLE_WRITER_MODE", "agreement")
+    monkeypatch.setattr(cli, "_provider", lambda settings, ledger: OutOfBudget({"answerable": 0.9}))
+    assert main(["ask", "Who directed The Matrix?", *env]) != 0
+    captured = capsys.readouterr()
+    assert captured.err.count("\n") == 1 and "Traceback" not in captured.err
+    assert "Anthropic is not accepting calls: usage limit or credit exhausted" in captured.err

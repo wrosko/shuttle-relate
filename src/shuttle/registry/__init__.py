@@ -7,6 +7,8 @@ from shuttle.registry.match import (
     candidates,
     fill_parameters,
     match_template,
+    template_trust,
+    verify_result,
 )
 from shuttle.registry.register import build_template, register_from_answer, register_template
 
@@ -19,4 +21,6 @@ __all__ = [
     "match_template",
     "register_from_answer",
     "register_template",
+    "template_trust",
+    "verify_result",
 ]

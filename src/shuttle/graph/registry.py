@@ -5,18 +5,20 @@
     (:Template)-[:USES]->(:SchemaElement {key, graph, kind, name})   label | relationship |
                                                                      property ("Owner.prop")
     (:SchemaElement {kind:'property'})-[:PROPERTY_OF]->(:SchemaElement)   its label or type
-    (:Approval {id, by, note, at})-[:APPROVES]->(:Template)   a template is approved once an
-                                                              Approval points at it
+    (:Evidence {id, kind, by, note, at})-[:ABOUT]->(:Template)   approval | agreement | caller |
+                                                                 contradiction | correction
+    (:Evidence)-[:FROM_ANSWER]->(:Answer)      the answers a piece of evidence came from
     (:Template)-[:APPROVED_FROM]->(:Answer)    (:Template)-[:RESTS_ON]->(:Decision)
     (:Query)-[:INSTANCE_OF]->(:Template)       written by the ledger; gives usage counts
 
-Nothing is updated in place: approval is a new node, and usage is counted from queries.
+Nothing is updated in place: evidence is a new node each time, usage is counted from queries,
+and a template's trust level and its proposed/approved status are computed from them on every
+read (`shuttle.trust`).
 "What breaks if X is renamed" is a path query from the schema element (`impact`).
 """
 
 from __future__ import annotations
 
-import dataclasses
 import datetime as dt
 import json
 import uuid
@@ -26,7 +28,12 @@ import relate
 
 from shuttle.contracts import (
     APPROVED,
+    EVIDENCE_AGREEMENT,
+    EVIDENCE_APPROVAL,
+    EVIDENCE_CALLER,
+    MEDIUM,
     PROPOSED,
+    Evidence,
     ParameterSpec,
     QuerySource,
     QueryTarget,
@@ -36,6 +43,7 @@ from shuttle.contracts import (
 )
 from shuttle.errors import RegistryError
 from shuttle.graph.store import Connection
+from shuttle.trust import assess, at_least, reuses_since_approval
 
 LABEL, RELATIONSHIP, PROPERTY = "label", "relationship", "property"
 
@@ -69,17 +77,33 @@ MATCH (t:Template {id: $id}), (d:Decision)
 WHERE d.id IN $decision_ids
 MERGE (t)-[:RESTS_ON]->(d)
 """
-_APPROVE = """
+_ADD_EVIDENCE = """
 MATCH (t:Template {id: $id})
-CREATE (a:Approval {id: $approval_id, by: $by, note: $note, at: $at})-[:APPROVES]->(t)
+CREATE (e:Evidence {id: $evidence_id, kind: $kind, by: $by, note: $note, at: $at})-[:ABOUT]->(t)
+"""
+_LINK_EVIDENCE_ANSWERS = """
+MATCH (e:Evidence {id: $evidence_id}), (a:Answer)
+WHERE a.id IN $answer_ids
+CREATE (e)-[:FROM_ANSWER]->(a)
+"""
+_RESTING_ON = """
+MATCH (t:Template)-[:RESTS_ON]->(d:Decision)
+WHERE d.id IN $decision_ids
+RETURN DISTINCT t.id AS id
+ORDER BY id
 """
 _TEMPLATES = """
 MATCH (t:Template)
 WHERE ($graph IS NULL OR t.graph = $graph) AND ($id IS NULL OR t.id = $id)
 OPTIONAL MATCH (x:Query)-[:INSTANCE_OF]->(t)
-OPTIONAL MATCH (a:Approval)-[:APPROVES]->(t)
-RETURN properties(t) AS t, count(DISTINCT x) AS uses, min(a.at + '|' + a.by) AS approval
+RETURN properties(t) AS t, collect(x.at) AS used_at
 ORDER BY t.at, t.id
+"""
+_EVIDENCE = """
+MATCH (e:Evidence)-[:ABOUT]->(t:Template)
+WHERE $id IS NULL OR t.id = $id
+RETURN t.id AS id, properties(e) AS e
+ORDER BY e.at, e.id
 """
 # Templates that use the element itself, or a property of it when it is a label or type.
 _IMPACT = """
@@ -87,15 +111,23 @@ MATCH (e:SchemaElement {graph: $graph, name: $name})
 WHERE $kind IS NULL OR e.kind = $kind
 MATCH (e)<-[:PROPERTY_OF*0..1]-(used:SchemaElement)<-[:USES]-(t:Template)
 OPTIONAL MATCH (t)<-[:INSTANCE_OF]-(:Query)<-[:FROM_QUERY]-(answer:Answer)
-OPTIONAL MATCH (a:Approval)-[:APPROVES]->(t)
 RETURN t.id AS id, t.canonical AS canonical, collect(DISTINCT used.name) AS via,
-       count(DISTINCT answer) AS answers, count(DISTINCT a) AS approvals
+       count(DISTINCT answer) AS answers
 ORDER BY id
 """
 
 
 def element_key(graph: str, kind: str, name: str) -> str:
     return f"{graph}|{kind}|{name}"
+
+
+def approval_kind(by: str) -> str:
+    """The evidence kind an approver name stands for: "agreement:<model>+<model>" is writer
+    agreement, "caller" is the calling agent's choice, anything else a person or named
+    approver."""
+    if by.startswith("agreement:"):
+        return EVIDENCE_AGREEMENT
+    return EVIDENCE_CALLER if by == "caller" else EVIDENCE_APPROVAL
 
 
 class TemplateStore:
@@ -113,7 +145,7 @@ class TemplateStore:
 
         `element_kinds` maps each name in `record.template.uses` to label, relationship or
         property. Adding a template whose id already exists changes nothing and returns the
-        stored one. A record with status "approved" is stored with an Approval by
+        stored one. A record with status "approved" is stored with positive evidence by
         `approved_by`.
         """
         template = record.template
@@ -142,6 +174,7 @@ class TemplateStore:
                 "proposed_by": record.proposed_by,
                 "source_answer_id": record.source_answer_id,
                 "source_decision_ids": list(record.source_decision_ids),
+                "reading": record.reading,
                 "at": at,
             },
         )
@@ -180,20 +213,46 @@ class TemplateStore:
         return self.get(template.id)
 
     def approve(self, template_id: str, *, by: str, note: str = "") -> TemplateRecord:
-        """Record an approval (a new node). `by` names the person or automatic approver."""
+        """Record positive evidence (a new node). `by` names the person or automatic approver;
+        its form decides the evidence kind (see `approval_kind`)."""
         if not by:
             raise RegistryError("an approval must say who or what approved the template")
+        return self.add_evidence(template_id, approval_kind(by), by=by, note=note)
+
+    def add_evidence(
+        self,
+        template_id: str,
+        kind: str,
+        *,
+        by: str = "",
+        note: str = "",
+        answer_ids: tuple[str, ...] = (),
+    ) -> TemplateRecord:
+        """Record one piece of evidence about a template, linked to the answers it came from."""
         self.get(template_id)
+        evidence_id = uuid.uuid4().hex
         self._run(
-            _APPROVE, id=template_id, approval_id=uuid.uuid4().hex, by=by, note=note, at=_now()
-        )
+            _ADD_EVIDENCE, id=template_id, evidence_id=evidence_id, kind=kind, by=by, note=note,
+            at=_now(),
+        )  # fmt: skip
+        if answer_ids:
+            self._run(_LINK_EVIDENCE_ANSWERS, evidence_id=evidence_id, answer_ids=list(answer_ids))
         return self.get(template_id)
 
     def get(self, template_id: str) -> TemplateRecord:
         rows = self._run(_TEMPLATES, graph=None, id=template_id)
         if not rows:
             raise RegistryError(f"no template with id {template_id!r}")
-        return _record(rows[0])
+        return _record(rows[0], self._evidence(template_id).get(template_id, ()), "")
+
+    def _evidence(self, template_id: str | None) -> dict[str, tuple[Evidence, ...]]:
+        out: dict[str, list[Evidence]] = {}
+        for row in self._run(_EVIDENCE, id=template_id):
+            e = row["e"]
+            out.setdefault(row["id"], []).append(
+                Evidence(e["kind"], e.get("by") or "", e.get("note") or "", e["at"], e["id"])
+            )
+        return {key: tuple(value) for key, value in out.items()}
 
     def list(
         self, graph: str | None = None, *, include_proposed: bool = True, as_of: str = ""
@@ -201,37 +260,44 @@ class TemplateStore:
         """Templates for one graph (or all), oldest first.
 
         `include_proposed=False` keeps only approved ones. `as_of` (an ISO time) keeps only
-        templates that existed then, so a recorded question can be replayed against the
-        registry as it was.
+        templates that existed then, with the evidence and usage they had then, so a recorded
+        question can be replayed against the registry as it was.
         """
         out = []
+        evidence = self._evidence(None)
         for row in self._run(_TEMPLATES, graph=graph, id=None):
-            record = _record(row)
+            record = _record(row, evidence.get(row["t"]["id"], ()), as_of)
             if as_of and record.at > as_of:
                 continue
-            if as_of and record.approved_at > as_of:  # approved later: proposed back then
-                record = dataclasses.replace(
-                    record, status=PROPOSED, approved_by="", approved_at=""
-                )
             if include_proposed or record.status == APPROVED:
                 out.append(record)
         return tuple(out)
+
+    def resting_on(self, decision_ids: tuple[str, ...]) -> tuple[str, ...]:
+        """Ids of the templates registered from any of these decisions (e.g. a generation)."""
+        if not decision_ids:
+            return ()
+        rows = self._run(_RESTING_ON, decision_ids=list(decision_ids))
+        return tuple(row["id"] for row in rows)
 
     def impact(self, graph: str, name: str, kind: str | None = None) -> tuple[TemplateImpact, ...]:
         """Templates that depend on a schema element: a label, a relationship type or a
         property written "Owner.prop". A label or type also finds templates that use any of
         its properties."""
-        rows = self._run(_IMPACT, graph=graph, name=name, kind=kind)
-        return tuple(
-            TemplateImpact(
-                template_id=row["id"],
-                canonical_question=row["canonical"],
-                status=APPROVED if row["approvals"] else PROPOSED,
-                via=tuple(sorted(row["via"])),
-                answers=row["answers"],
+        out = []
+        for row in self._run(_IMPACT, graph=graph, name=name, kind=kind):
+            record = self.get(row["id"])
+            out.append(
+                TemplateImpact(
+                    template_id=row["id"],
+                    canonical_question=row["canonical"],
+                    status=record.status,
+                    via=tuple(sorted(row["via"])),
+                    answers=row["answers"],
+                    trust=record.trust,
+                )
             )
-            for row in rows
-        )
+        return tuple(out)
 
     def _run(self, statement: str, **params: Any) -> list[dict[str, Any]]:
         try:
@@ -260,10 +326,15 @@ def _spec_dict(spec: ParameterSpec) -> dict[str, Any]:
     }
 
 
-def _record(row: dict[str, Any]) -> TemplateRecord:
+def _record(row: dict[str, Any], evidence: tuple[Evidence, ...], as_of: str) -> TemplateRecord:
     t = row["t"]
     specs = tuple(ParameterSpec(**p) for p in json.loads(t["parameters"]))
-    approval = row["approval"]
+    used_at = [at for at in row["used_at"] if at is not None]
+    if as_of:
+        evidence = tuple(e for e in evidence if e.at <= as_of)
+        used_at = [at for at in used_at if at <= as_of]
+    reuse = reuses_since_approval(evidence, used_at)
+    trust = assess(evidence, reuse)
     return TemplateRecord(
         template=QueryTemplate(
             id=t["id"],
@@ -278,12 +349,17 @@ def _record(row: dict[str, Any]) -> TemplateRecord:
         ),
         canonical_question=t["canonical"],
         parameters=specs,
-        status=APPROVED if approval else PROPOSED,
+        status=APPROVED if at_least(trust.level, MEDIUM) else PROPOSED,
         proposed_by=t.get("proposed_by") or "",
-        approved_by=approval.split("|", 1)[1] if approval else "",
-        approved_at=approval.split("|", 1)[0] if approval else "",
+        approved_by=trust.approved_by,
+        approved_at=trust.approved_at,
         source_answer_id=t.get("source_answer_id"),
         source_decision_ids=tuple(t.get("source_decision_ids") or ()),
         at=t["at"],
-        usage_count=row["uses"],
+        usage_count=len(used_at),
+        reuse_count=reuse,
+        evidence=evidence,
+        trust=trust.level,
+        trust_reasons=trust.reasons,
+        reading=t.get("reading") or "",
     )
