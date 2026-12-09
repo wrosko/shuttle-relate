@@ -1,0 +1,160 @@
+"""Settings from the environment and an optional .env file.
+
+.env discovery never assumes the working directory is the repo root. The first file found wins:
+
+1. `$SHUTTLE_ENV_FILE` (an error if set and missing)
+2. `.env` in the working directory or any parent
+3. `.env` beside the installed source tree's project root (a source checkout)
+4. `~/.shuttle/.env`
+
+Real environment variables always override the file. Key values are held privately and are
+never included in `repr`, `describe()` or logs.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from shuttle.errors import ConfigError, MissingKeyError
+
+DECIDE_BACKENDS = ("openrouter", "fake", "replay")
+GENERATE_BACKENDS = ("anthropic", "fake", "replay")
+KEY_VARS = {"openrouter": "OPENROUTER_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
+
+DEFAULTS = {
+    "SHUTTLE_DECIDE_BACKEND": "openrouter",
+    "SHUTTLE_DECIDE_MODEL": "google/gemini-decision-1",
+    "SHUTTLE_GENERATE_BACKEND": "anthropic",
+    "SHUTTLE_GENERATE_MODEL": "claude-haiku-5-5",
+    "SHUTTLE_LEDGER": "",
+    "SHUTTLE_STATEMENT_TIMEOUT_S": "10",
+    "SHUTTLE_ROW_CAP": "200",
+}
+
+
+@dataclass(frozen=True)
+class Settings:
+    decide_backend: str
+    decide_model: str
+    generate_backend: str
+    generate_model: str
+    ledger_path: Path | None
+    statement_timeout_s: int
+    row_cap: int
+    env_file: Path | None
+    _secrets: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
+
+    def has_key(self, env_var: str) -> bool:
+        return bool(self._secrets.get(env_var))
+
+    def key(self, backend: str) -> str:
+        """The API key for a backend, or MissingKeyError naming the variable."""
+        env_var = KEY_VARS[backend]
+        value = self._secrets.get(env_var)
+        if not value:
+            raise MissingKeyError(env_var, backend)
+        return value
+
+    def describe(self) -> str:
+        """Resolved configuration for `shuttle config show`. Says whether keys are set, never
+        what they are."""
+
+        def key_state(backend: str) -> str:
+            env_var = KEY_VARS.get(backend)
+            if env_var is None:
+                return "no key needed"
+            return f"{env_var} {'set' if self.has_key(env_var) else 'MISSING'}"
+
+        lines = [
+            f"decide    backend={self.decide_backend}  model={self.decide_model}  "
+            f"({key_state(self.decide_backend)})",
+            f"generate  backend={self.generate_backend}  model={self.generate_model}  "
+            f"({key_state(self.generate_backend)})",
+            f"ledger    {self.ledger_path or '(not set: SHUTTLE_LEDGER)'}",
+            f"limits    statement_timeout_s={self.statement_timeout_s}  row_cap={self.row_cap}",
+            f"env file  {self.env_file or '(none found)'}",
+        ]
+        return "\n".join(lines)
+
+
+def parse_env_file(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.removeprefix("export ").partition("=")
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        out[name.strip()] = value
+    return out
+
+
+def find_env_file(environ: Mapping[str, str], cwd: Path) -> Path | None:
+    explicit = environ.get("SHUTTLE_ENV_FILE")
+    if explicit:
+        path = Path(explicit).expanduser()
+        if not path.is_file():
+            raise ConfigError(f"SHUTTLE_ENV_FILE points at a file that does not exist: {path}")
+        return path
+    candidates = [d / ".env" for d in (cwd, *cwd.parents)]
+    source_root = Path(__file__).resolve().parents[2]
+    if (source_root / "pyproject.toml").is_file():
+        candidates.append(source_root / ".env")
+    home = environ.get("HOME")
+    if home:
+        candidates.append(Path(home) / ".shuttle" / ".env")
+    return next((c for c in candidates if c.is_file()), None)
+
+
+def _positive_int(values: Mapping[str, str], name: str) -> int:
+    try:
+        number = int(values[name])
+    except ValueError:
+        raise ConfigError(f"{name} must be a whole number, got {values[name]!r}") from None
+    if number <= 0:
+        raise ConfigError(f"{name} must be positive, got {number}")
+    return number
+
+
+def load_settings(environ: Mapping[str, str] | None = None, cwd: Path | None = None) -> Settings:
+    environ = os.environ if environ is None else environ
+    env_file = find_env_file(environ, cwd or Path.cwd())
+    values = {
+        **DEFAULTS,
+        **(parse_env_file(env_file) if env_file else {}),
+        **{k: v for k, v in environ.items() if v != ""},
+    }
+
+    decide_backend = values["SHUTTLE_DECIDE_BACKEND"]
+    generate_backend = values["SHUTTLE_GENERATE_BACKEND"]
+    if decide_backend not in DECIDE_BACKENDS:
+        raise ConfigError(
+            f"SHUTTLE_DECIDE_BACKEND must be one of {', '.join(DECIDE_BACKENDS)}; "
+            f"got {decide_backend!r}"
+        )
+    if generate_backend not in GENERATE_BACKENDS:
+        raise ConfigError(
+            f"SHUTTLE_GENERATE_BACKEND must be one of {', '.join(GENERATE_BACKENDS)}; "
+            f"got {generate_backend!r}"
+        )
+    ledger = values["SHUTTLE_LEDGER"]
+    if ledger and not ledger.endswith(".rl"):
+        raise ConfigError(f"SHUTTLE_LEDGER must be a path ending in .rl, got {ledger!r}")
+    return Settings(
+        decide_backend=decide_backend,
+        decide_model=values["SHUTTLE_DECIDE_MODEL"],
+        generate_backend=generate_backend,
+        generate_model=values["SHUTTLE_GENERATE_MODEL"],
+        ledger_path=Path(ledger).expanduser() if ledger else None,
+        statement_timeout_s=_positive_int(values, "SHUTTLE_STATEMENT_TIMEOUT_S"),
+        row_cap=_positive_int(values, "SHUTTLE_ROW_CAP"),
+        env_file=env_file,
+        _secrets={v: values[v] for v in KEY_VARS.values() if values.get(v)},
+    )

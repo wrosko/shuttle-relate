@@ -1,0 +1,494 @@
+"""Contracts: the only types that cross a boundary between shuttle's layers.
+
+Frozen dataclasses and pure helpers. This module imports no provider, graph or file code, so
+every other module may import it. Sequences are tuples and mappings are treated as read-only.
+
+Layers and what they exchange:
+
+    question ──▶ registry / grammar / miss path ──▶ CompiledQuery ──▶ graph ──▶ Answer | Refusal
+                        │  DecisionRequest / Prompt          ▲
+                        ▼                                    │
+                    providers ──▶ DecisionResult / GenerationResult ──▶ ledger (DecisionRecord ...)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any
+
+# --------------------------------------------------------------------------- targets
+
+
+@dataclass(frozen=True)
+class QueryTarget:
+    """Which kind of store a query, template or schema summary is for.
+
+    Only Relate/Cypher is implemented. The descriptor exists so registry and ledger records
+    (which always live in Relate) can later reference templates for another store without a
+    contract change.
+    """
+
+    kind: str = "relate"
+    dialect: str = "cypher"
+
+
+RELATE = QueryTarget()
+
+# --------------------------------------------------------------------------- questions
+
+
+def _digest(*parts: Any) -> str:
+    text = json.dumps(parts, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.sha256(text.encode()).hexdigest()[:24]
+
+
+@dataclass(frozen=True)
+class Question:
+    """A plain-language question asked of one named graph."""
+
+    text: str
+    graph: str = ""
+
+    @property
+    def id(self) -> str:
+        """Stable id: the same text asked of the same graph is the same question."""
+        return _digest("question", self.graph, " ".join(self.text.split()))
+
+
+# --------------------------------------------------------------------------- schema
+
+
+@dataclass(frozen=True)
+class PropertyInfo:
+    """One property of a label or relationship type, as found in the store.
+
+    `values` holds distinct stored values. When `values_complete` is true they are every
+    distinct value (a low-cardinality property); otherwise they are a few examples.
+    `minimum`/`maximum` are set for numeric and temporal properties. Temporal values are ISO
+    strings.
+    """
+
+    name: str
+    type: str  # STRING | INTEGER | FLOAT | BOOLEAN | DATE | LOCAL DATETIME | LIST | ...
+    values: tuple[Any, ...] = ()
+    values_complete: bool = False
+    minimum: Any = None
+    maximum: Any = None
+
+
+@dataclass(frozen=True)
+class NodeType:
+    label: str
+    count: int = 0
+    properties: tuple[PropertyInfo, ...] = ()
+
+    def property(self, name: str) -> PropertyInfo | None:
+        return next((p for p in self.properties if p.name == name), None)
+
+
+@dataclass(frozen=True)
+class RelationshipType:
+    """A relationship type with every (start label, end label) pair it connects."""
+
+    type: str
+    count: int = 0
+    endpoints: tuple[tuple[str, str], ...] = ()
+    properties: tuple[PropertyInfo, ...] = ()
+
+    def property(self, name: str) -> PropertyInfo | None:
+        return next((p for p in self.properties if p.name == name), None)
+
+
+@dataclass(frozen=True)
+class SchemaSummary:
+    """The schema of one graph, read from the store at runtime."""
+
+    graph: str
+    nodes: tuple[NodeType, ...] = ()
+    relationships: tuple[RelationshipType, ...] = ()
+    target: QueryTarget = RELATE
+    sampled: bool = False  # true when value profiles came from a capped sample
+
+    @property
+    def labels(self) -> tuple[str, ...]:
+        return tuple(n.label for n in self.nodes)
+
+    @property
+    def relationship_types(self) -> tuple[str, ...]:
+        return tuple(r.type for r in self.relationships)
+
+    def node(self, label: str) -> NodeType | None:
+        return next((n for n in self.nodes if n.label == label), None)
+
+    def relationship(self, type: str) -> RelationshipType | None:
+        return next((r for r in self.relationships if r.type == type), None)
+
+    @property
+    def fingerprint(self) -> str:
+        """Changes when structure (labels, types, endpoints, property names/types) changes.
+
+        Counts and sample values are excluded, so loading more data keeps the fingerprint.
+        """
+        return _digest(
+            "schema",
+            [self.target.kind, self.target.dialect],
+            [[n.label, [[p.name, p.type] for p in n.properties]] for n in self.nodes],
+            [
+                [r.type, list(r.endpoints), [[p.name, p.type] for p in r.properties]]
+                for r in self.relationships
+            ],
+        )
+
+    def describe(self) -> str:
+        """Deterministic text rendering for prompts (stable bytes: safe before a cache marker)."""
+        lines = [f"Target: {self.target.kind} ({self.target.dialect})", "Node labels:"]
+        for n in self.nodes:
+            lines.append(f"- {n.label} ({n.count} nodes): {_describe_props(n.properties)}")
+        lines.append("Relationships:")
+        for r in self.relationships:
+            props = f" {{{_describe_props(r.properties)}}}" if r.properties else ""
+            for start, end in r.endpoints:
+                lines.append(f"- (:{start})-[:{r.type}{props}]->(:{end})")
+        return "\n".join(lines)
+
+
+def _describe_props(props: tuple[PropertyInfo, ...]) -> str:
+    out = []
+    for p in props:
+        text = f"{p.name} {p.type}"
+        if p.values_complete and p.values:
+            text += " one of " + json.dumps(list(p.values), ensure_ascii=False, default=str)
+        elif p.minimum is not None and p.type != "STRING":
+            text += f" [{p.minimum}..{p.maximum}]"
+        elif p.values:
+            text += " e.g. " + json.dumps(list(p.values[:2]), ensure_ascii=False, default=str)
+        out.append(text)
+    return ", ".join(out) if out else "(no properties)"
+
+
+# --------------------------------------------------------------------------- decisions
+
+
+class DecisionType(StrEnum):
+    NOUL = "noul"  # yes/no with a probability
+    CHOICE = "choice"  # one of the listed options
+    SCORE = "score"
+    BOX = "box"
+
+
+@dataclass(frozen=True)
+class Option:
+    id: str
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class DecisionQuestion:
+    """One typed question put to a decision model. `id` doubles as the ledger slot name."""
+
+    id: str
+    type: DecisionType
+    instructions: str
+    options: tuple[Option, ...] = ()
+
+    @property
+    def option_ids(self) -> tuple[str, ...]:
+        return tuple(o.id for o in self.options)
+
+    def key(self, state: str) -> str:
+        """Replay key: identical state + question (any model) resolves to the same record."""
+        return _digest(
+            "decide",
+            state,
+            self.id,
+            str(self.type),
+            self.instructions,
+            [[o.id, o.description] for o in self.options],
+        )
+
+
+@dataclass(frozen=True)
+class DecisionRequest:
+    state: str
+    questions: tuple[DecisionQuestion, ...]
+
+
+@dataclass(frozen=True)
+class Usage:
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+
+
+class Method(StrEnum):
+    """Who or what made a judgment."""
+
+    MODEL = "model"
+    HUMAN = "human"  # a correction; outranks everything else
+    LOCAL = "local"  # answered without a model (e.g. only one option)
+    REPLAY = "replay"  # served from a ledger
+    FAKE = "fake"
+
+
+@dataclass(frozen=True)
+class DecisionAnswer:
+    """The answer to one DecisionQuestion.
+
+    `choice` is the chosen option id (for noul: "true"/"false"; None when the model declined).
+    `probability` is the probability of that choice. `probabilities` has one entry per option
+    the backend reported. `value` carries the raw noul probability, score or box payload.
+    """
+
+    question_id: str
+    type: DecisionType
+    choice: str | None
+    probability: float = 0.0
+    probabilities: tuple[tuple[str, float], ...] = ()
+    value: Any = None
+    method: Method = Method.MODEL
+
+    @property
+    def declined(self) -> bool:
+        return self.choice is None
+
+
+@dataclass(frozen=True)
+class DecisionResult:
+    """Everything one `decide` call returned. Cost and latency cover the whole call."""
+
+    answers: tuple[DecisionAnswer, ...]
+    model: str
+    backend: str
+    cost_usd: float = 0.0
+    latency_s: float = 0.0
+    usage: Usage = Usage()
+
+    def answer(self, question_id: str) -> DecisionAnswer | None:
+        return next((a for a in self.answers if a.question_id == question_id), None)
+
+
+# --------------------------------------------------------------------------- generation
+
+
+@dataclass(frozen=True)
+class Prompt:
+    """A generation prompt split for prompt caching.
+
+    `stable` is instructions plus graph schema: byte-identical across questions on one graph,
+    nothing volatile in it. `content` is the per-question part and is sent after the cache
+    marker.
+    """
+
+    stable: str
+    content: str
+
+    def key(self, schema: Mapping[str, Any]) -> str:
+        return _digest("generate", self.stable, self.content, schema)
+
+
+@dataclass(frozen=True)
+class GenerationResult:
+    """Structured output from `generate`. `data` is None when the model stopped without valid
+    JSON (refusal, max_tokens); `stop_reason` says why."""
+
+    data: Mapping[str, Any] | None
+    text: str
+    model: str
+    backend: str
+    stop_reason: str = "end_turn"
+    cost_usd: float = 0.0
+    latency_s: float = 0.0
+    usage: Usage = Usage()
+    method: Method = Method.MODEL
+
+
+# --------------------------------------------------------------------------- queries
+
+
+class QuerySource(StrEnum):
+    REGISTRY = "registry"
+    GRAMMAR = "grammar"
+    GENERATED = "generated"
+    HUMAN = "human"
+
+
+@dataclass(frozen=True)
+class QueryTemplate:
+    """An approved question -> parameterised query template (a registry entry).
+
+    `text` contains `$name` parameters only; values are never inlined. `parameters` maps each
+    parameter name to its type name. `uses` lists the schema elements the template depends on
+    ("Label", "REL_TYPE", "Label.prop"), so a schema change can find affected templates.
+    """
+
+    id: str
+    text: str
+    parameters: tuple[tuple[str, str], ...] = ()
+    target: QueryTarget = RELATE
+    graph: str = ""
+    schema_fingerprint: str = ""
+    description: str = ""
+    source: QuerySource = QuerySource.GRAMMAR
+    uses: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CompiledQuery:
+    """A query ready to run: text plus parameter values, never interpolated."""
+
+    text: str
+    params: Mapping[str, Any] = field(default_factory=dict)
+    target: QueryTarget = RELATE
+    source: QuerySource = QuerySource.GRAMMAR
+    template_id: str | None = None
+
+    @property
+    def id(self) -> str:
+        return _digest("query", self.target.kind, self.target.dialect, self.text, self.params)
+
+
+@dataclass(frozen=True)
+class ReadOnlyCheck:
+    """Result of classifying a query without running it."""
+
+    ok: bool
+    query_type: str = ""  # "r" read, "w" write, "rw" read-write, "s" schema; "" if it did not parse
+    error: str = ""
+
+
+@dataclass(frozen=True)
+class QueryRows:
+    columns: tuple[str, ...]
+    rows: tuple[tuple[Any, ...], ...]
+    truncated: bool = False  # more rows existed than the row cap
+    elapsed_s: float = 0.0
+
+
+# --------------------------------------------------------------------------- outcomes
+
+
+@dataclass(frozen=True)
+class Answer:
+    """A question answered. `decision_ids` are the ledger decisions the answer rests on."""
+
+    question: Question
+    query: CompiledQuery
+    rows: QueryRows
+    decision_ids: tuple[str, ...] = ()
+    cost_usd: float = 0.0
+    latency_s: float = 0.0
+
+
+class RefusalReason(StrEnum):
+    OUT_OF_SCOPE = "out_of_scope"  # the schema cannot answer this
+    MISSING_SCHEMA = "missing_schema"  # a label, relationship or property is absent
+    UNGROUNDED_VALUE = "ungrounded_value"  # a value in the question is not in the store
+    NOT_READ_ONLY = "not_read_only"  # the query would write or change schema
+    INVALID_QUERY = "invalid_query"  # the query did not parse or failed to run
+    TIMEOUT = "timeout"
+    LOW_CONFIDENCE = "low_confidence"
+    NOT_APPROVED = "not_approved"  # a generated query was not approved
+    PROVIDER_ERROR = "provider_error"  # no key, replay miss, API failure
+    UNSUPPORTED_TARGET = "unsupported_target"
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """A question declined. `missing` names what would be needed to answer it."""
+
+    question: Question
+    reason: RefusalReason
+    detail: str = ""
+    missing: tuple[str, ...] = ()
+    decision_ids: tuple[str, ...] = ()
+    cost_usd: float = 0.0
+    latency_s: float = 0.0
+
+
+# --------------------------------------------------------------------------- ledger records
+
+
+@dataclass(frozen=True)
+class DecisionRecord:
+    """One judgment as stored in the ledger (a Decision node).
+
+    `kind` is a DecisionType value or "generate". For "generate", `choice` holds the JSON
+    output text and `options` is empty. `key` is the replay key. A human correction is a new
+    record with method "human" whose `supersedes` names the record it replaces.
+    """
+
+    id: str
+    question_id: str
+    slot: str
+    kind: str
+    key: str
+    choice: str | None
+    probability: float = 0.0
+    options: tuple[str, ...] = ()
+    probabilities: tuple[tuple[str, float], ...] = ()
+    value: Any = None
+    model: str = ""
+    backend: str = ""
+    method: Method = Method.MODEL
+    cost_usd: float = 0.0
+    latency_s: float = 0.0
+    usage: Usage = Usage()
+    at: str = ""  # ISO 8601 UTC
+    seq: int = 0  # write order within the ledger
+    by: str = ""  # who corrected (human records)
+    note: str = ""
+    supersedes: str | None = None
+    superseded_by: str | None = None
+
+    @property
+    def effective(self) -> bool:
+        return self.superseded_by is None
+
+
+@dataclass(frozen=True)
+class QueryRecord:
+    """A compiled query as stored in the ledger (a Query node)."""
+
+    id: str
+    question_id: str
+    text: str
+    params: Mapping[str, Any] = field(default_factory=dict)
+    target: QueryTarget = RELATE
+    source: QuerySource = QuerySource.GRAMMAR
+    template_id: str | None = None
+    decision_ids: tuple[str, ...] = ()
+    at: str = ""
+
+
+class AnswerStatus(StrEnum):
+    ANSWERED = "answered"
+    REFUSED = "refused"
+
+
+@dataclass(frozen=True)
+class AnswerRecord:
+    """An outcome as stored in the ledger (an Answer node): rows returned, or a refusal."""
+
+    id: str
+    question_id: str
+    question_text: str
+    status: AnswerStatus
+    query_id: str | None = None
+    row_count: int = 0
+    columns: tuple[str, ...] = ()
+    refusal_reason: str = ""
+    detail: str = ""
+    decision_ids: tuple[str, ...] = ()
+    at: str = ""
+    recompiled_from: str | None = None
+    recompiled_by: str | None = None  # set when a later answer replaced this one
+
+    @property
+    def stale(self) -> bool:
+        """Affected by a correction and not yet recompiled."""
+        return self.recompiled_by is None

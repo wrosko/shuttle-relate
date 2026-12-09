@@ -1,0 +1,121 @@
+"""Anthropic backend (`generate` only), through the official SDK.
+
+Request layout for prompt caching: the system block is the stable instructions + graph schema
+and carries the cache marker; the per-question content is the user turn after it. Structured
+output via `output_config.format`, effort low, no temperature, no assistant prefill.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Mapping
+from typing import Any
+
+import anthropic
+
+from shuttle.contracts import DecisionQuestion, DecisionResult, GenerationResult, Prompt, Usage
+from shuttle.errors import ProviderError
+
+# USD per token: (input, output). Cache writes (5 min) cost 1.25x input, cache reads 0.1x.
+# claude-haiku-5-5 has a second rate card for prompts over 100K tokens.
+PRICES = {"claude-haiku-5-5": ((0.10e-6, 0.50e-6), (0.50e-6, 2.50e-6))}
+LONG_PROMPT_TOKENS = 100_000
+
+
+def cost_usd(model: str, usage: Usage) -> float:
+    cards = PRICES.get(model)
+    if cards is None:
+        return 0.0
+    prompt_tokens = (
+        usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens
+    )
+    price_in, price_out = cards[1] if prompt_tokens > LONG_PROMPT_TOKENS else cards[0]
+    return (
+        usage.input_tokens * price_in
+        + usage.cache_creation_input_tokens * price_in * 1.25
+        + usage.cache_read_input_tokens * price_in * 0.1
+        + usage.output_tokens * price_out
+    )
+
+
+class AnthropicGenerate:
+    name = "anthropic"
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "claude-haiku-5-5",
+        *,
+        effort: str = "low",
+        max_tokens: int = 16000,
+        client: anthropic.Anthropic | None = None,
+    ):
+        self.model = model
+        self._effort = effort
+        self._max_tokens = max_tokens
+        self._client = client or anthropic.Anthropic(api_key=api_key)
+
+    def decide(self, state: str, questions: tuple[DecisionQuestion, ...]) -> DecisionResult:
+        raise ProviderError("the anthropic backend only supports generate, not decide")
+
+    def generate(self, prompt: Prompt, schema: Mapping[str, Any]) -> GenerationResult:
+        started = time.perf_counter()
+        try:
+            response = self._client.messages.create(
+                model=self.model,
+                max_tokens=self._max_tokens,
+                system=[
+                    {
+                        "type": "text",
+                        "text": prompt.stable,
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                ],
+                messages=[{"role": "user", "content": prompt.content}],
+                output_config={
+                    "effort": self._effort,
+                    "format": {"type": "json_schema", "schema": dict(schema)},
+                },
+            )
+        except anthropic.AuthenticationError:
+            raise ProviderError("Anthropic rejected the key in ANTHROPIC_API_KEY") from None
+        except anthropic.RateLimitError:
+            raise ProviderError("Anthropic rate limit reached after retries") from None
+        except anthropic.APIStatusError as exc:
+            raise ProviderError(
+                f"Anthropic call failed (HTTP {exc.status_code}): {exc.message}"
+            ) from None
+        except anthropic.APIConnectionError:
+            raise ProviderError("could not reach the Anthropic API") from None
+        latency = time.perf_counter() - started
+
+        usage = Usage(
+            input_tokens=response.usage.input_tokens or 0,
+            output_tokens=response.usage.output_tokens or 0,
+            cache_read_input_tokens=response.usage.cache_read_input_tokens or 0,
+            cache_creation_input_tokens=response.usage.cache_creation_input_tokens or 0,
+        )
+        text = next((block.text for block in response.content if block.type == "text"), "")
+        data: Mapping[str, Any] | None = None
+        stop_reason = response.stop_reason or ""
+        if stop_reason not in ("refusal", "max_tokens"):
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                stop_reason = "invalid_json"
+            else:
+                if isinstance(parsed, dict):
+                    data = parsed
+                else:
+                    stop_reason = "invalid_json"
+        return GenerationResult(
+            data=data,
+            text=text,
+            model=response.model or self.model,
+            backend=self.name,
+            stop_reason=stop_reason,
+            cost_usd=cost_usd(self.model, usage),
+            latency_s=latency,
+            usage=usage,
+        )

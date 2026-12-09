@@ -1,0 +1,172 @@
+"""OpenRouter Decisions API backend (`decide` only).
+
+`POST https://openrouter.ai/api/alpha/decisions` with
+`{model, state, questions: {id: {type, instructions, criteria}}}`. The response carries
+per-option probabilities and `usage.cost`.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Mapping
+from typing import Any
+
+import httpx
+
+from shuttle.contracts import (
+    DecisionAnswer,
+    DecisionQuestion,
+    DecisionResult,
+    GenerationResult,
+    Prompt,
+    Usage,
+)
+from shuttle.errors import ProviderError
+from shuttle.providers.base import check_questions, local_answer
+
+URL = "https://openrouter.ai/api/alpha/decisions"
+MAX_OPTION_ID = 128  # longer ids are rejected upstream for some models
+RETRY_STATUS = {408, 429, 500, 502, 503, 504}
+
+
+class OpenRouterDecisions:
+    name = "openrouter"
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "google/gemini-decision-1",
+        *,
+        timeout_s: float = 60.0,
+        max_retries: int = 2,
+        client: httpx.Client | None = None,
+    ):
+        self.model = model
+        self._key = api_key
+        self._max_retries = max_retries
+        self._client = client or httpx.Client(timeout=timeout_s)
+
+    def decide(self, state: str, questions: tuple[DecisionQuestion, ...]) -> DecisionResult:
+        check_questions(questions)
+        answers: dict[str, DecisionAnswer] = {}
+        body_questions: dict[str, dict[str, Any]] = {}
+        aliases: dict[str, dict[str, str]] = {}  # question id -> {alias: real option id}
+        for q in questions:
+            local = local_answer(q)
+            if local is not None:
+                answers[q.id] = local
+                continue
+            entry: dict[str, Any] = {"type": str(q.type), "instructions": q.instructions}
+            if q.options:
+                criteria, aliases[q.id] = _criteria(q)
+                entry["criteria"] = criteria
+            body_questions[q.id] = entry
+
+        cost, latency, usage, model = 0.0, 0.0, Usage(), self.model
+        if body_questions:
+            payload, latency = self._post(
+                {"model": self.model, "state": state, "questions": body_questions}
+            )
+            raw_usage = payload.get("usage") or {}
+            cost = float(raw_usage.get("cost") or 0.0)
+            usage = Usage(
+                input_tokens=int(raw_usage.get("input_tokens") or 0),
+                output_tokens=int(raw_usage.get("output_tokens") or 0),
+            )
+            model = payload.get("model") or self.model
+            raw_answers = payload.get("answers") or {}
+            for q in questions:
+                if q.id in body_questions:
+                    answers[q.id] = _parse_answer(q, raw_answers.get(q.id), aliases.get(q.id, {}))
+        return DecisionResult(
+            answers=tuple(answers[q.id] for q in questions),
+            model=model,
+            backend=self.name,
+            cost_usd=cost,
+            latency_s=latency,
+            usage=usage,
+        )
+
+    def generate(self, prompt: Prompt, schema: Mapping[str, Any]) -> GenerationResult:
+        raise ProviderError("the openrouter backend only supports decide, not generate")
+
+    def _post(self, body: dict[str, Any]) -> tuple[dict[str, Any], float]:
+        error = "no attempt made"
+        for attempt in range(self._max_retries + 1):
+            if attempt:
+                time.sleep(1.5 * attempt)
+            started = time.perf_counter()
+            try:
+                response = self._client.post(
+                    URL, json=body, headers={"Authorization": f"Bearer {self._key}"}
+                )
+            except httpx.HTTPError as exc:
+                error = f"network error ({type(exc).__name__})"
+                continue
+            latency = time.perf_counter() - started
+            if response.status_code == 200:
+                return response.json(), latency
+            error = f"HTTP {response.status_code}: {response.text[:300]}"
+            if response.status_code in (401, 403):
+                raise ProviderError(
+                    "OpenRouter rejected the key in OPENROUTER_API_KEY "
+                    f"(HTTP {response.status_code})"
+                )
+            if response.status_code not in RETRY_STATUS:
+                break
+        raise ProviderError(f"OpenRouter decision call failed: {error}")
+
+
+def _criteria(question: DecisionQuestion) -> tuple[dict[str, str], dict[str, str]]:
+    """Request criteria plus an alias map for option ids too long to send as they are."""
+    criteria: dict[str, str] = {}
+    alias_to_id: dict[str, str] = {}
+    for index, option in enumerate(question.options):
+        if len(option.id) > MAX_OPTION_ID:
+            alias = f"option_{index}"
+            while alias in question.option_ids or alias in alias_to_id:
+                alias += "_"
+            alias_to_id[alias] = option.id
+            criteria[alias] = (
+                f"{option.id}: {option.description}" if option.description else option.id
+            )
+        else:
+            criteria[option.id] = option.description
+    return criteria, alias_to_id
+
+
+def _parse_answer(
+    question: DecisionQuestion, raw: Mapping[str, Any] | None, aliases: Mapping[str, str]
+) -> DecisionAnswer:
+    declined = DecisionAnswer(question.id, question.type, None)
+    if not raw:
+        return declined
+    kind = raw.get("type")
+    if kind == "noul" and raw.get("noul") is not None:
+        p = float(raw["noul"])
+        return DecisionAnswer(
+            question.id,
+            question.type,
+            "true" if p >= 0.5 else "false",
+            max(p, 1.0 - p),
+            (("true", p), ("false", 1.0 - p)),
+            value=p,
+        )
+    if kind == "choice" and raw.get("choice") is not None:
+        choice = aliases.get(raw["choice"], raw["choice"])
+        if choice not in question.option_ids:
+            return declined  # the model answered outside the menu: treat as no answer
+        probabilities = tuple(
+            (aliases.get(k, k), float(v)) for k, v in (raw.get("probabilities") or {}).items()
+        )
+        probability = dict(probabilities).get(choice, float(raw.get("confidence") or 0.0))
+        return DecisionAnswer(question.id, question.type, choice, probability, probabilities)
+    if kind in ("score", "box") and raw.get(kind) is not None:
+        return DecisionAnswer(
+            question.id,
+            question.type,
+            str(raw[kind]),
+            float(raw.get("confidence") or 0.0),
+            value=raw[kind],
+        )
+    return declined
