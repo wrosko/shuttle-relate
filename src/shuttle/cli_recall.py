@@ -120,6 +120,7 @@ def report_lines(report: dict[str, Any]) -> list[str]:
             f'  corrected by {link["by"]}: replaced by {link["id"][:8]} "{link["question"]}"; '
             f"{report['recomputed']} of {report['answers']} answers recomputed"
         )
+        lines += [f"    run with {recall.filled_text(v)}" for v in link.get("filled", [])]
     for link in report["corrects"]:
         lines.append(f'  corrects {link["id"][:8]} "{link["question"]}" (by {link["by"]})')
     return lines
@@ -136,6 +137,8 @@ def recompute_lines(done: dict[str, Any]) -> list[str]:
             f" -> {item['new_answer'][:8]}, {item['new_rows']} rows" if "new_answer" in item else ""
         )
         note = f" ({item['note']})" if item.get("note") else ""
+        if item.get("filled"):
+            note = f" with {recall.filled_text(item['filled'])}{note}"
         lines.append(f'    {item["answer"][:8]}{new}  "{item["question"]}"{note}')
     for item in done["skipped"]:
         lines.append(f'    {item["answer"][:8]} skipped ({item["why"]})  "{item["question"]}"')

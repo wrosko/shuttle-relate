@@ -367,6 +367,13 @@ def test_the_committed_memory_loads_and_its_tour_tells_the_documented_story(tmp_
     assert facts["fan_out"] >= 10 and facts["stopped"] == facts["fan_out"]
     text = "\n".join(demo.lines(result))
     assert subject["id"][:8] in text and other["id"][:8] in text
+    # the correcting query ran with the words the answers were asked with, not with the
+    # values it was first written for, and the story says it is a second reading
+    filled = {str(v["value"]).casefold() for i in result.recomputed["recomputed"]
+              for v in i["filled"]}  # fmt: skip
+    asked = {str(v).casefold() for row in subject["served"] for v in row["params"].values()}
+    assert filled and filled <= asked
+    assert "run with" in text and "a second reading, not ground truth" in text
 
 
 def test_the_documented_statements_are_the_ones_in_the_code():

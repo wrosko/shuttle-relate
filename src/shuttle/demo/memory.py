@@ -206,6 +206,13 @@ def _n(count: int, one: str, many: str = "") -> str:
     return f"{count} {one if count == 1 else many or one + 's'}"
 
 
+def _runs(done: dict[str, Any]) -> list[str]:
+    """The values the correcting query was run with for the recomputed answers, each
+    different set once."""
+    seen = dict.fromkeys(recall.filled_text(item["filled"]) for item in done["recomputed"])
+    return [text for text in seen if text]
+
+
 def lines(tour: Tour) -> list[str]:
     """The tour for the terminal. Every number is read from the memory, and is the number the
     explorer's story shows for the same step."""
@@ -234,9 +241,16 @@ def lines(tour: Tour) -> list[str]:
     other = tour.opinion
     if sub and other:
         via = ", ".join(str(n["name"]) for n in other["path"][1:-1])
-        out += ["", f"== A second opinion, {_n(other['hops'], 'hop')} away through {via}",
-                f'  stored query {other["id"][:8]}: "{other["question"]}"',
-                f"  it {other['says']}"]  # fmt: skip
+        writer = (other["written_by"] or "").removeprefix("agent:") or "an agent"
+        out += ["", f"== A second opinion, {_n(other['hops'], 'hop')} away through {via}"]
+        if other.get("fills"):
+            out += [f"  stored query {other['id'][:8]}, written by {writer}, takes its values "
+                    f"from each question ({recall.filled_text(other['fills'])} here)",
+                    f'  first written for: "{other["question"]}"']  # fmt: skip
+        else:
+            out.append(f'  stored query {other["id"][:8]}, written by {writer}: '
+                       f'"{other["question"]}"')  # fmt: skip
+        out.append(f"  it {other['says']}")
     done = tour.recomputed
     if sub and other and done is not None:
         out += ["", "== Corrected once (on a copy of the memory)",
@@ -244,6 +258,9 @@ def lines(tour: Tour) -> list[str]:
                 f"{_n(sub['answers'], 'answer')} marked as answered from a since-corrected query",
                 f"  {len(done['recomputed'])} recomputed from the values already stored, with "
                 f"no model call ({len(done['skipped'])} skipped)",
+                *[f"  run with {text}" for text in _runs(done)],
+                "  a second reading, not ground truth: a person or agent still decides "
+                "whether it is right",
                 f"  the same from the command line: shuttle recall {sub['id'][:8]} "
                 f"--correct-with {other['id'][:8]} --by {CORRECTOR} --recompute"]  # fmt: skip
     if tour.renamed:

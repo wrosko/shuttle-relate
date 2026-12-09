@@ -636,3 +636,71 @@ def test_a_word_read_on_one_field_meets_the_query_that_reads_it_on_another(tmp_p
     finally:
         ledger.close()
         graph.conn.close()
+
+
+SIDE_DATA = [
+    """CREATE (a:Customer {name: 'Acme', tier: 'Gold'}),
+              (z:Customer {name: 'Zenith', tier: 'Free'}),
+              (t1:Ticket {key: 'T-1', priority: 'gold', kind: 'bug'}),
+              (t2:Ticket {key: 'T-2', priority: 'low', kind: 'bug'}),
+              (t3:Ticket {key: 'T-3', priority: 'low', kind: 'ask'}),
+              (a)-[:RAISED]->(t2), (a)-[:RAISED]->(t3), (z)-[:RAISED]->(t1)"""
+]
+GOLD_BUGS = "Which gold customers raised a bug?"
+GOLD_BUGS_QUERY = (
+    "MATCH (c:Customer)-[:RAISED]->(t:Ticket) WHERE t.priority = 'gold' AND t.kind = 'bug' "
+    "RETURN c.name AS customer, count(t) AS tickets"
+)
+FREE_BUGS = "Which free customers raised a bug?"
+FREE_BUGS_QUERY = (
+    "MATCH (c:Customer)-[:RAISED]->(t:Ticket) WHERE c.tier = 'Free' AND t.kind = 'bug' "
+    "RETURN c.name AS customer, count(t) AS tickets"
+)
+
+
+def test_the_second_reading_is_told_with_the_values_it_is_run_with(tmp_path):
+    """The second opinion on a word takes its values from each question: it is reached through
+    a field beside the contested one (not the first shared field by name), it says what it
+    would be run with here, and after the correction the report says what it was run with."""
+    from tests.conftest import build
+    from tests.test_blindspots_store import decisions
+
+    data = build(tmp_path / "shop.rl", SIDE_DATA)
+    graph = open_graph(data, notes=False)
+    ledger = Ledger.open(tmp_path / "shop-memory.rl")
+    try:
+        provider = FakeProvider(decisions())
+        teach.prepare(graph, ledger, provider)
+        ran = teach.run(GOLD_BUGS_QUERY, {}, GOLD_BUGS, graph, ledger, caller="ada-agent")
+        first = teach.remember(ran.answer_id, graph, ledger, provider)
+        ran2 = teach.run(FREE_BUGS_QUERY, {}, FREE_BUGS, graph, ledger, caller="bo-agent")
+        second = teach.remember(ran2.answer_id, graph, ledger, provider)
+        assert first.stored and second.stored
+        blindspots.record(ledger.conn, graph.conn, graph.name)
+
+        (other,) = recall.report(ledger.conn, first.template_id)["opinions"]
+        # both read Customer.name and Ticket.kind; the path goes through the contested
+        # field's neighbour on the same record
+        assert [n["name"] for n in other["path"][1:-1]] == ["Ticket.kind"]
+        assert other["written_for"] == [
+            {"field": "Customer.tier", "value": "Free"},
+            {"field": "Ticket.kind", "value": "bug"},
+        ]
+        assert other["carries"] and other["fills"] == [
+            {"field": "Customer.tier", "value": "Gold"},
+            {"field": "Ticket.kind", "value": "bug"},
+        ]
+
+        recall.correct(ledger, graph, first.template_id, by="dee", new_id=second.template_id)
+        done = recall.recompute(ledger, graph, first.template_id)
+        (item,) = done["recomputed"]
+        assert item["filled"] == other["fills"]
+        (link,) = recall.report(ledger.conn, first.template_id)["corrected_by"]
+        assert link["id"] == second.template_id and link["written_by"] == "agent:bo-agent"
+        assert link["filled"] == [other["fills"]]  # read back from the recorded run
+        assert link["written_for"] == other["written_for"]
+        said = recall.filled_text(link["filled"][0])
+        assert said == 'Customer.tier = "Gold", Ticket.kind = "bug"'
+    finally:
+        ledger.close()
+        graph.conn.close()

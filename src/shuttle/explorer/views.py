@@ -609,8 +609,8 @@ def reading_notes(
     for link in since_corrected:
         again = " It has been recomputed with the corrected query." if link["recomputed_as"] else ""
         says.append(
-            f"Answered from a since-corrected query: {link['by']} replaced it with "
-            f'"{link["question"]}".{again}'
+            f"Answered from a since-corrected query: {link['by']} corrected it with the "
+            f'stored query first written for "{link["question"]}".{again}'
         )
     return says
 

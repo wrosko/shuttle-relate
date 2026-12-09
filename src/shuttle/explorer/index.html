@@ -250,6 +250,7 @@ table.rels td:last-child { text-align: right; }
 @media (max-width: 820px) {
   .head, .split { grid-template-columns: minmax(0, 1fr); }
   header { flex-wrap: wrap; }
+  nav { flex-wrap: wrap; margin-left: 0; row-gap: 0; }
 }
 
 /* ---------------------------------------------------------------- the weave */
@@ -636,7 +637,7 @@ function askDiagram(d, show = {}, arrive = {}, choose = null) {
         stored.taught ? h("div", {}, `Taught by ${stored.written_by || "the calling agent"}. `, stored.checked ? "Its result was checked once before it was served." : "Not checked yet, so it is not served.") : null,
         h("div", {}, fresh ? "Names and other values become blanks, so it fits similar questions too."
           : `Used ${plural(stored.usage_count, "time")} so far. Its values are blanks, filled in for each question.`),
-        (why.blind_spots || []).map((x) => h("div", { class: x.named ? "" : "status stop" }, x.note.charAt(0).toUpperCase() + x.note.slice(1) + ".")),
+        (why.blind_spots || []).map((x) => h("div", { class: x.named ? "" : "status stop" }, noteText(x.note) + ".")),
         h("div", {}, h("a", { href: `#/query/${stored.id}` }, "Every answer that rested on it")),
         show.proof ? null : stored.evidence.slice(0, 1).map((x) => h("div", {}, x.says))] });
     edges.push(fresh ? { from: "a", to: "t", plain: "kept as", relate: "APPROVED_FROM, reversed" }
@@ -1165,7 +1166,7 @@ function weavePanel(m, node, linkable) {
         `Answered ${plural(asks.length, "question")}${node.agents.length ? ` from ${node.agents.join(", ")}` : ""}. Trust: ${node.trust}.`),
       mark === "stopped" ? h("p", { class: "status stop" }, "Corrected: another stored query replaces it.") : null,
       mark === "fix" ? h("p", { class: "status memory" }, "Corrects another stored query.") : null,
-      notes.map((n) => h("p", {}, h("b", {}, n.charAt(0).toUpperCase() + n.slice(1) + "."))),
+      notes.map((n) => h("p", {}, h("b", {}, noteText(n) + "."))),
       node.unasked ? h("p", { class: "status stop" }, `${plural(node.unasked, "answer")} carry that note.`) : null,
       h("p", {}, h("a", { class: "more", href: `#/query/${node.id}` }, "Every answer that rested on it →")),
       h("p", { class: "small muted", style: { "margin-top": "14px" } }, "Asked as"), askList(asks),
@@ -1394,13 +1395,20 @@ VIEWS.weave = async (r) => {
 
 // ------------------------------------------------------------------ recall: one stored query
 const cap = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+// A note is a prompt to look, not a verdict: the page says "may leave out".
+const noteText = (text) => cap(String(text).replace("; leaves out ", "; may leave out "));
+const PROMPT_TO_LOOK = "A note is a prompt to look, not a verdict: the query may be right for its question.";
+// The values a stored query is run with, each under the field it is compared with.
+const fillText = (values) => values.map((v) => `${v.field} = ${JSON.stringify(v.value)}`).join(", ");
+const agentName = (by) => String(by || "").replace(/^agent:/, "");
 const when = (at) => String(at || "").slice(0, 16).replace("T", " ");
 function valueChips(note) {
   if (!note.reads.length && !note.left_out.length) return null;
   return h("div", { class: "values mono" }, note.reads.map((v) => h("span", {}, v)), note.left_out.map((v) => h("span", { class: "out", title: "left out" }, v)));
 }
 function blindNotes(notes) {
-  return notes.map((n) => h("div", { class: "notice stop" }, h("b", {}, cap(n.note) + "."), valueChips(n)));
+  return [notes.map((n) => h("div", { class: "notice stop" }, h("b", {}, noteText(n.note) + "."), valueChips(n))),
+    notes.length ? h("p", { class: "muted small" }, PROMPT_TO_LOOK) : null];
 }
 // The answers that rested on a stored query, one row each. `where` links them to questions.
 function servedTable(report, where, limit) {
@@ -1418,13 +1426,17 @@ function servedTable(report, where, limit) {
 function opinionDiagram(report, other) {
   const via = other.path.slice(1, -1);
   const cards = [{ id: "a", col: 1, tone: "stop", kind: "Stored query", label: ":Template", title: `“${clip(report.question, 110)}”`,
-    body: report.notes.filter((n) => n.field === other.field).map((n) => h("div", {}, cap(n.note) + ".")) }];
+    body: report.notes.filter((n) => n.field === other.field).map((n) => h("div", {}, noteText(n.note) + ".")) }];
   const edges = [];
   via.forEach((node, i) => {
     cards.push({ id: `v${i}`, col: 2 + i, kind: node.label === "SchemaElement" ? "Field" : node.label, label: `:${node.label}`, title: h("span", { class: "mono" }, node.name) });
   });
-  cards.push({ id: "b", col: 2 + via.length, tone: "memory", kind: "Another stored query", label: ":Template", title: `“${clip(other.question, 110)}”`,
-    body: [h("div", {}, cap(other.says) + "."), other.written_by ? h("div", {}, `Written by ${other.written_by.replace(/^agent:/, "")}.`) : null] });
+  const fills = other.fills && other.fills.length ? other.fills : null;
+  cards.push({ id: "b", col: 2 + via.length, tone: "memory", kind: "Another stored query", label: ":Template",
+    title: fills ? "It takes its values from each question" : `“${clip(other.question, 110)}”`,
+    body: [fills ? h("div", {}, "Filled in for this question: ", h("span", { class: "mono" }, fillText(fills)), ".") : null,
+      h("div", {}, cap(other.says) + "."), other.written_by ? h("div", {}, `Written by ${agentName(other.written_by)}.`) : null,
+      fills ? h("div", { class: "muted" }, `First written for “${clip(other.question, 110)}”.`) : null] });
   const ids = ["a", ...via.map((_, i) => `v${i}`), "b"];
   other.types.forEach((type, i) => {
     const forward = i < ids.length - 1 && i === 0;
@@ -1433,6 +1445,16 @@ function opinionDiagram(report, other) {
   });
   return diagram(ids.length, cards, edges);
 }
+// How a correction is told: who made it, the stored query that now answers, and the values
+// it was really run with for the recomputed answers (read from the recorded runs).
+function correctionSays(fixed, link) {
+  const runs = (fixed.filled || []).map(fillText).filter(Boolean);
+  const who = agentName(fixed.written_by);
+  return [h("b", {}, `Corrected by ${fixed.by}. `), "These questions are now answered by ", link ? h("a", { href: link }, `${who ? who + "’s" : "another"} stored query`) : `${who ? who + "’s" : "another"} stored query`,
+    runs.length ? [", run with ", h("span", { class: "mono" }, runs.join(" or "))] : null,
+    `. It takes its values from each question; it was first written for “${fixed.question}”.`];
+}
+const SECOND_READING = "A correction puts another reading in place for every answer at once. It is a second reading, not ground truth: a person or agent still decides whether it is right.";
 VIEWS.query = async (r) => {
   const store = r.params.get("store") || "", params = store ? { store } : {};
   if (!r.arg) return VIEWS.weave(r);
@@ -1444,8 +1466,8 @@ VIEWS.query = async (r) => {
     h("p", { class: "small muted" }, dual("Stored query", ":Template"), " · ", h("a", { href: `#/weave/${report.id}${store ? `?store=${store}` : ""}` }, "show it in the graph")),
     h("h2", {}, `“${report.question}”`),
     h("p", { class: "lede" }, `${who ? `Written by ${who}. ` : ""}${plural(report.answers, "answer")} rested on it${report.agents.length ? `, given to ${report.agents.join(", ")}` : ""}${report.plans.length ? `; ${plural(report.plans.length, "multi-step question")} used them` : ""}. Trust: ${report.trust}.`),
-    fixed ? h("div", { class: "notice" }, h("b", {}, `Corrected by ${fixed.by}. `), "Replaced by ", h("a", { href: `#/query/${fixed.id}${store ? `?store=${store}` : ""}` }, `“${fixed.question}”`),
-      `. ${report.recomputed} of ${plural(report.answers, "answer")} that rested on it ${report.recomputed === 1 ? "was" : "were"} recomputed with no model call; the old answers are kept and marked.`) : null,
+    fixed ? h("div", { class: "notice" }, correctionSays(fixed, `#/query/${fixed.id}${store ? `?store=${store}` : ""}`),
+      ` ${report.recomputed} of ${plural(report.answers, "answer")} that rested on this one ${report.recomputed === 1 ? "was" : "were"} recomputed with no model call; the old answers are kept and marked.`) : null,
     report.corrects.map((c) => h("div", { class: "notice" }, h("b", {}, `Corrects another stored query (${c.by}): `), h("a", { href: `#/query/${c.id}${store ? `?store=${store}` : ""}` }, `“${c.question}”`))),
     blindNotes(report.notes),
     report.unasked ? h("p", {}, `${report.unasked} of the ${plural(report.answers, "answer")} went to a question that did not name those values.`) : null,
@@ -1465,7 +1487,7 @@ VIEWS.frontier = async () => {
   const f = await cached("frontier");
   return h("div", {},
     h("h2", {}, "What the memory does not know yet."),
-    h("p", { class: "lede", style: { "max-width": "80ch" } }, `Stored queries read ${plural(f.read, "part")} of the data model. ${plural(f.unread, "part")} ${f.unread === 1 ? "is" : "are"} read by none, and ${plural(f.refusals, "question")} ${f.refusals === 1 ? "was" : "were"} refused rather than guessed.`),
+    h("p", { class: "lede", style: { "max-width": "80ch" } }, `Stored queries read ${plural(f.read, "part")} of the data model. ${plural(f.unread, "part")} ${f.unread === 1 ? "is" : "are"} read by none, and ${plural(f.refused.length, "question")} ${f.refused.length === 1 ? "was" : "were"} refused rather than guessed${f.refusals > f.refused.length ? ` (${f.refusals} times in all)` : ""}.`),
     h("div", { class: "pair", style: { "align-items": "start" } },
       h("div", {}, h("h3", {}, "Fields no stored query reads"),
         f.groups.length ? null : h("p", { class: "muted" }, "Every field is read by at least one stored query."),
@@ -1505,7 +1527,7 @@ function tourSteps(t) {
     const report = await cached("recall", { id: sub });
     const note = report.notes[0], word = note && note.kind === "field";
     return ctx.frame(word ? "One agent read a word its own way. Every agent got its answer." : "One stored query quietly leaves part of the data out.",
-      `${(report.written_by || "an agent").replace(/^agent:/, "")} wrote this stored query for one question, and the memory served it to everyone who asked something similar. shuttle compared it with the values in the data and with the rest of the memory, with no model: it ${note ? note.note : ""}.`,
+      `${(report.written_by || "an agent").replace(/^agent:/, "")} wrote this stored query for one question, and the memory served it to everyone who asked something similar. shuttle compared it with the values in the data and with the rest of the memory, with no model: it ${note ? noteText(note.note).replace(/^./, (c) => c.toLowerCase()) : ""}.`,
       h("div", { class: "stats" }, stat(String(report.answers), "answers rested on this stored query"), stat(String(report.affected), word ? "of them rest on that reading of the word" : "went to a question that did not name its values"), stat(String(report.agents.length), `agents got them: ${report.agents.join(", ")}`)),
       [h("h3", {}, `“${report.question}”`), blindNotes(report.notes), servedTable(report, answerIndex(), 8),
         h("p", { class: "links" }, h("a", { href: `#/query/${report.id}` }, "Open this stored query"), h("a", { href: `#/weave/${report.id}` }, "See it in the graph")),
@@ -1514,7 +1536,7 @@ function tourSteps(t) {
   if (sub && t.opinion) add("A second opinion", "Does the memory know better?", async (ctx) => {
     const report = await cached("recall", { id: sub }), other = report.opinions.find((o) => o.id === t.opinion) || report.opinions[0];
     return ctx.frame(other.kind === "field" ? "Another agent read the same word differently." : "Another agent read the same field differently.",
-      `The memory is a graph, so the nearest other reading is a short path away: ${plural(other.hops, "hop")}, through ${other.path.slice(1, -1).map((n) => n.name).join(", ")}. That stored query, written by ${(other.written_by || "another agent").replace(/^agent:/, "")}, ${other.says}. Nobody had to remember that it exists.`,
+      `The memory is a graph, so the nearest other reading is a short path away: ${plural(other.hops, "hop")}, through ${other.path.slice(1, -1).map((n) => n.name).join(", ")}, which both read. That stored query, written by ${agentName(other.written_by) || "another agent"}, ${other.fills && other.fills.length ? `takes its values from each question. Filled in for this one (${fillText(other.fills)}), it ` : ""}${other.says}. Nobody had to remember that it exists.`,
       null, [opinionDiagram(report, other),
         queryDetails("Show the Cypher query that finds it", "A shortest-path statement over the memory graph.", report.opinion_cypher, report.parameters, ctx.open)]);
   });
@@ -1522,9 +1544,10 @@ function tourSteps(t) {
     const report = await cached("recall", { store: t.corrected, id: sub }), fixed = report.corrected_by[0];
     const where = answerIndex();
     return ctx.frame(`One correction reached all ${plural(report.answers, "answer")}.`,
-      `On a copy of the memory, ${fixed.by} replaced the stored query with its second opinion. shuttle followed the graph from the old query to every answer that rested on it, marked each one, and recomputed ${report.recomputed} of them from the values already stored: no model call, nothing asked again. The old answers are kept, linked to the new ones.`,
+      `On a copy of the memory, ${fixed.by} corrected the stored query with its second opinion. shuttle followed the graph from the old query to every answer that rested on it, marked each one, and recomputed ${report.recomputed} of them from the values already stored: no model call, nothing asked again. The old answers are kept, linked to the new ones.`,
       h("div", { class: "stats" }, stat(String(report.answers), "answers marked: answered from a since-corrected query"), stat(String(report.recomputed), "recomputed with the corrected query"), stat("0", "model calls")),
-      [h("div", { class: "notice" }, h("b", {}, "The old stored query is no longer served. "), `Corrected by ${fixed.by}; replaced by “${fixed.question}”.`),
+      [h("div", { class: "notice" }, "The old stored query is no longer served. ", correctionSays(fixed, `#/query/${fixed.id}?store=${t.corrected}`)),
+        h("p", { class: "muted", style: { "max-width": "80ch" } }, SECOND_READING),
         servedTable(report, where, 8),
         h("pre", { class: "term" }, `shuttle recall ${sub.slice(0, 8)} --correct-with ${fixed.id.slice(0, 8)} --by ${fixed.by} --recompute`),
         h("p", { class: "links" }, h("a", { href: `#/query/${sub}?store=${t.corrected}` }, "Open the corrected stored query"), h("a", { href: `#/weave/${sub}?store=${t.corrected}` }, "See the graph after the correction")),

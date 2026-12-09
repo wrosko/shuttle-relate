@@ -65,25 +65,56 @@ runs and returns plausible rows), was kept, and the memory then served it four m
 to `finance-bot` and `support-bot`: 5 answers rested on it, all 5 scored wrong.
 
 Later `finance-bot` was asked the same kind of question about Mid-Market, which is not a
-plan tier, and wrote a query that filters `Customer.segment`. From then on the memory held
-both readings, two hops apart, and kept serving the first one for Enterprise.
+plan tier, and wrote a query that filters `Customer.segment`. That stored query takes the
+segment and the billing cycle as values filled in per question: it was first written for
+Mid-Market, and it can be run for any segment. From then on the memory held both readings,
+two hops apart, and kept serving the first one for Enterprise.
 
 What shuttle does with that, with no model call:
 
 1. **Note.** `plan_tier` is compared with "enterprise", and "Enterprise" is also a value of
    `Customer.segment`, which this stored query does not read and another stored query about
    the same data does. The note is shown with every answer that rests on it.
-2. **Second opinion.** The other stored query is found along the graph (two hops, through a
-   field both read).
+2. **Second opinion.** The other stored query is found along the graph: two hops, through
+   `Subscription.billing_cycle`, which both compare with "monthly". The two part on the
+   field beside it. (The two stored queries share six parts of the data model, so there are
+   six two-hop paths. shuttle shows the one through a field of the same record as the
+   contested field, then by name.)
 3. **Correct once.** `shuttle recall 5187b393 --correct-with 42b42626 --by data-lead
    --recompute` stops the first query being served, marks its 5 answers as answered from a
-   since-corrected query and recomputes all 5 from the values already stored, moving the
-   word to the other field.
+   since-corrected query and recomputes all 5 from the values already stored. Each recompute
+   runs finance-bot's stored query with `Customer.segment = "Enterprise"` and
+   `Subscription.billing_cycle = "monthly"`: the word the answer was asked with, moved to
+   the other field. Mid-Market is only what that stored query was first written for. The
+   page and the terminal print the values that were run, read back from the recorded runs.
 
 The demo does step 3 on a copy; the shipped memory is uncorrected.
 
+### What the correction fixed, and what it did not
+
+Checked by hand against the benchmark's reference query, which the memory never sees:
+
+| | Larkspur Flow | Larkspur Pulse |
+| --- | --- | --- |
+| Before (`plan_tier = "enterprise"`) | 2 subscriptions, ARR 92,912.40 | 2 subscriptions, ARR 116,793.60 |
+| After (`segment = "Enterprise"`) | 1 subscription, ARR 83,916.00 | 1 subscription, ARR 103,488.00 |
+| Reference | 1 subscription, ARR 83,916.00 | 1 subscription, ARR 103,488.00 |
+
+So the five recomputed answers return the reference's rows. One difference remains in the
+query text: the reference counts only active subscriptions and the correcting query does not
+filter on status. For this question it makes no difference, because every monthly-billed
+subscription of an Enterprise-segment customer in the demo data is active. For another
+segment it could. The memory also holds a stored query that does filter on status ("How many
+active monthly subscriptions does each product have among SMB accounts", `05ae900b`), but
+recall will not use it to recompute: the old answers hold no value for its status parameter,
+and shuttle does not make one up.
+
+A second opinion is another agent's reading, not ground truth. A person or agent still
+decides whether it is right, and the page says so on the correction step.
+
 ## How good the notes are
 
+A note is a prompt to look, not a verdict. The page words it that way ("may leave out").
 Checked against the benchmark's scorer, which the memory never sees:
 
 - 7 stored queries carry a note. For 3 of them the scorer agrees that the answers were wrong
@@ -91,14 +122,11 @@ Checked against the benchmark's scorer, which the memory never sees:
   1 answer; "Which region has the most unpaid invoices", which reads 2 of 5 values of
   `Invoice.status`, 1 answer). For 3 the answers were scored right, so the note is a false
   alarm (for example "current customers" read as status active). One answered sub-questions
-  the scorer does not score.
+  the scorer does not score. So 3 of the 6 scored notes point at a real mistake.
 - 7 wrong answers came straight from memory in the two runs. 4 rested on the stored query
   above. The other 3 carry no note: 2 rest on a stored query that reads "after" a date as
-  `>` where the reference uses `>=`, 1 on a runbook query. A note is a prompt to look, not a
-  verdict, and it does not see every kind of mistake.
-- The second opinion is another agent's reading, not ground truth. The one used here moves
-  the word to the right field, but like the query it replaces it does not filter
-  subscriptions to active ones, which the benchmark's reference does.
+  `>` where the reference uses `>=`, 1 on a runbook query. A note does not see every kind of
+  mistake.
 
 ## The story, in order
 
@@ -110,8 +138,8 @@ numbers before its ten-step replay.
 | 1 | The memory: what three agents built, as one graph | 3 agents, 225 asks, 66 stored queries, 95 of 242 answers from memory |
 | 2 | Asked once, known to all: an agent asks, the memory answers, and the path says why | the most reused stored query answered 18 questions from 3 agents |
 | 3 | A blind spot: one agent read a word its own way | 5 answers rested on it, given to 2 agents |
-| 4 | A second opinion: another agent read the same word differently | 2 hops away, through `Product.name` |
-| 5 | Corrected once | 5 answers marked, 5 recomputed, 0 model calls |
+| 4 | A second opinion: another agent read the same word differently | 2 hops away, through `Subscription.billing_cycle` |
+| 5 | Corrected once | 5 answers marked, 5 recomputed with segment Enterprise, 0 model calls |
 | 6 | A field is renamed: `Customer.name` | 20 stored queries read it, 13 past answers came from them, 20 stopped |
 | 7 | Ask it yourself | live with keys; without keys the recorded questions play |
 

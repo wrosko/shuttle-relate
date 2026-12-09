@@ -232,7 +232,7 @@ compare a different field, one the first does not read, and takes the shortest p
 two stored queries. `shuttle recall` keeps the ones where a value the first compares with is
 also a value of that other field. Its note then says the word may belong on the other field.
 
-Result on the recorded memory, same `$id`: 116 rows. After the check on values, 4 stored queries remain; each reads "Enterprise" as `Customer.segment`, where this one reads "enterprise" as `Subscription.plan_tier`. The nearest is "What is the ARR per product for monthly-billed Mid-Market subscriptions?".
+Result on the recorded memory, same `$id`: 116 rows. After the check on values, 4 stored queries remain; each reads "Enterprise" as `Customer.segment`, where this one reads "enterprise" as `Subscription.plan_tier`. The nearest was first written for "What is the ARR per product for monthly-billed Mid-Market subscriptions?"; its segment is a value filled in per question, so run for this question it reads Enterprise. Of the equally short paths to it, `shuttle recall` shows the one through `Subscription.billing_cycle`, a field of the same record as the contested one.
 
 ## 10. Since corrected: the mark on one answer
 

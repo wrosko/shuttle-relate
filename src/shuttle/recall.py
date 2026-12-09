@@ -133,8 +133,12 @@ def _other_field(conn: Connection, record: TemplateRecord) -> list[dict[str, Any
         used = blindspot.values_used(mine, examples) or ()
         there = {str(v).casefold(): v for v in row["present"] or ()}
         same = [(v, there[str(v).casefold()]) for v in used if str(v).casefold() in there]
-        # of the equally short paths, the one through a field, first by name: always the same
-        rank = tuple(("." not in str(n["name"]), str(n["name"])) for n in row["path"][1:-1])
+        # of the equally short paths, the one through a field beside the contested one (a
+        # property of the same record), then through any field, first by name: always the same
+        rank = tuple(
+            (str(n["name"]).rpartition(".")[0] != owner, "." not in str(n["name"]), str(n["name"]))
+            for n in row["path"][1:-1]
+        )
         seen = out.get((row["id"], row["other_field"]))
         if not same or (seen is not None and seen["_rank"] <= rank):
             continue
@@ -160,9 +164,56 @@ def _other_field(conn: Connection, record: TemplateRecord) -> list[dict[str, Any
             row["name"]: row["present"] or ()
             for row in blindspots._run(conn, blindspots.FILTERS, id=other["id"])
         }
-        values, _ = carry_values(record, store.get(other["id"]), examples, there)
+        new = store.get(other["id"])
+        values, _ = carry_values(record, new, examples, there)
         other["carries"] = values is not None
+        # it takes its values from each question: what it was first written with, and what it
+        # would be run with for the question this stored query was written for
+        other["written_for"] = by_field(new, {p.name: p.example for p in new.parameters})
+        other["fills"] = by_field(new, values or {})
     return sorted(out.values(), key=lambda o: (not o["carries"], -o["shared"], o["hops"], o["id"]))
+
+
+def by_field(record: TemplateRecord, values: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The values a stored query is run with, each under the field it is compared with (in
+    the order of the query's parameters; one that is not a comparison with a field is left
+    out). Pure."""
+    return [
+        {"field": f"{p.owner}.{p.property}", "value": values[p.name]}
+        for p in record.parameters
+        if p.owner and p.name in values
+    ]
+
+
+def _corrected_by(
+    conn: Connection, links: Sequence[Mapping[str, Any]], served: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """Each correction of a stored query, with what the correcting query was first written
+    with (`written_for`) and the values it was really run with for the recomputed answers
+    (`filled`, each different set once), read from the recorded runs."""
+    redone = {answer for row in served for answer in row["recomputed_as"]}
+    out = []
+    for link in links:
+        new = find_template(conn, link["id"])
+        filled: list[list[dict[str, Any]]] = []
+        for row in weave.recall(conn, new.id):
+            values = by_field(new, _params(row["params"]))
+            if row["answer"] in redone and values and values not in filled:
+                filled.append(values)
+        out.append(
+            {
+                **link,
+                "written_by": new.proposed_by or "",
+                "written_for": by_field(new, {p.name: p.example for p in new.parameters}),
+                "filled": filled,
+            }
+        )
+    return out
+
+
+def filled_text(values: Sequence[Mapping[str, Any]]) -> str:
+    """`Customer.segment = "Enterprise", Subscription.billing_cycle = "monthly"`."""
+    return ", ".join(f"{v['field']} = {json.dumps(v['value'], ensure_ascii=False)}" for v in values)
 
 
 def field_notes(opinions: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -247,7 +298,7 @@ def report(conn: Connection, template_id: str) -> dict[str, Any]:
         "recomputed": sum(1 for row in served if row["recomputed_as"]),
         "agents": agents,
         "plans": [{"plan": k, "question": v} for k, v in plans.items()],
-        "corrected_by": links["corrected_by"],
+        "corrected_by": _corrected_by(conn, links["corrected_by"], served),
         "corrects": links["corrects"],
         "opinions": others,
         "cypher": weave.RECALL.strip(),
@@ -398,7 +449,8 @@ def recompute(
             skipped.append({"answer": row["answer"], "question": row["question"], "why": why})
             continue
         item = {"answer": row["answer"], "question": row["question"], "agents": row["agents"],
-                "params": values, "note": why, "old_rows": row["row_count"]}  # fmt: skip
+                "params": values, "filled": by_field(new, values), "note": why,
+                "old_rows": row["row_count"]}  # fmt: skip
         if not dry_run:
             outcome = serve_template(
                 row["question"], new, values, graph, ledger, settings,
