@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -13,10 +14,12 @@ from shuttle import (
     cli_demo,
     cli_meanings,
     cli_plans,
+    cli_recall,
     cli_targets,
     cli_teach,
     cli_templates,
     cli_ui,
+    recall,
 )
 from shuttle.config import Settings, load_settings
 from shuttle.contracts import Ambiguous, Answer, QuerySource, Refusal, TemplateRecord
@@ -234,6 +237,7 @@ def _parser() -> argparse.ArgumentParser:
     cli_plans.register(commands, add)
     cli_meanings.register(commands, add)
     cli_teach.register(commands, add)
+    cli_recall.register(commands, add)
     cli_ui.register(commands)
     return parser
 
@@ -289,6 +293,11 @@ def _provider(settings: Settings, ledger: Ledger) -> Any:
     # The writer's backend is built on first use: a question the registry answers needs no
     # writer key, and a missing key becomes a refusal that names the variable.
     return build_provider(settings, ledger.iter_decisions(), lazy_generate=True)
+
+
+def _print_notes(data: Mapping[str, Any]) -> None:
+    for note in data.get("blind_spots", ()):
+        print(f"note: the stored query {note['note']}")
 
 
 def _print_outcome(outcome: Answer | Refusal | Ambiguous) -> None:
@@ -355,10 +364,12 @@ def _ask(args: argparse.Namespace) -> None:
             print(f"  {record.id}  {record.canonical_question}")
         return
     outcome = ask(args.question, graph, ledger, _provider(settings, ledger), ask_settings)
+    noted = recall.annotate(ledger, graph, outcome_dict(outcome))
     if args.json:
-        print(json.dumps(outcome_dict(outcome), ensure_ascii=False, default=str))
+        print(json.dumps(noted, ensure_ascii=False, default=str))
     else:
         _print_outcome(outcome)
+        _print_notes(noted)
 
 
 def _resolve(args: argparse.Namespace) -> None:
@@ -513,6 +524,7 @@ def _demo_questions(args: argparse.Namespace) -> None:
 
 
 def _demo_setup(args: argparse.Namespace) -> None:
+    from shuttle.demo import memory as demo_memory
     from shuttle.demo.setup import data_dir, setup
 
     data = data_dir(args.data)
@@ -529,7 +541,14 @@ def _demo_setup(args: argparse.Namespace) -> None:
     if result.store is None:
         print("dry run: nothing written")
         return
-    print("\nNext (offline, no key):  uv run shuttle demo run")
+    if demo_memory.dump_path(data).is_file():
+        loaded = demo_memory.load(data, force=True)
+        state = "verified" if loaded["ok"] else "MISMATCH"
+        print(
+            f"recorded memory of the demo agents: {loaded['nodes']} nodes, {loaded['rels']} "
+            f"relationships, {state} -> {loaded['store']}"
+        )
+    print("\nNext (offline, no key):  uv run shuttle demo run   or   uv run shuttle ui --demo")
     question = result.question or "How many customers are active?"
     store = _relative(result.store)
     print("With your keys in .env (see README):")

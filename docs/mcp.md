@@ -15,18 +15,22 @@ variables; the read-only tools (`schema`, `templates`, `explain`, `why`, `impact
 
 ## Tools
 
+The server offers 15 tools; in teach mode (the default) it also offers `run`, `remember` and
+`ask_deep`, 18 in all.
+
 The asking tools (`ask`, `ask_compound`, `ask_deep`) take an optional `caller`, your id, recorded
 with the answer like the other tools do (the explorer shows it as "asked as ..."). Left empty,
 the MCP client's own name from `initialize` is used when it gave one; otherwise nobody is recorded.
 
 | Tool | Arguments | Returns | Use it when |
 | --- | --- | --- | --- |
-| `ask` | `question` (verbatim, as the user asked it), `caller` (optional id) | `answered` (rows, `reading`, `trust`, `path`, `reused`, `query`, `params`, `answer_id`), `ambiguous` (`candidates`) or `refused` (`reason`, `detail`, `missing`) | You have a question about the data. Pass it exactly as asked: do not rephrase, add columns or split it; shuttle resolves names and readings itself. Check that `reading` is what the user meant. |
+| `ask` | `question` (verbatim, as the user asked it), `caller` (optional id) | `answered` (rows, `reading`, `trust`, `path`, `reused`, `query`, `params`, `answer_id`, and `blind_spots` when there is a note, see below), `ambiguous` (`candidates`) or `refused` (`reason`, `detail`, `missing`) | You have a question about the data. Pass it exactly as asked: do not rephrase, add columns or split it; shuttle resolves names and readings itself. Check that `reading` is what the user meant. |
 | `ask_compound` | `question`, `synthesize` (default false), `caller` (optional id) | `plan_id`, `steps` (each answered like `ask`), `complete`, `trust`, `model_calls`, `cost_usd` | The question has several parts: a comparison, an "and" question, or a second lookup about what the first found. Also verbatim. |
 | `resolve` | `answer_id`, `choice` ("1", "2" or "none"), `note`, `caller` (optional id) | The same object as `ask` | `ask` returned `ambiguous`: pick the candidate that matches your intent. |
 | `explain` | `answer_id` | Question, status, path, trust, reading, query, template, and every decision in order | An answer looks wrong, or you need a decision id. |
 | `why` | `answer_id` | Decisions with corrections, template, evidence, schema elements used, plans, `replaces` / `replaced_by` | You need everything an answer rests on. |
 | `correct` | `decision_id`, `choice`, `note`, `caller` (optional id) | New decision id, affected answer ids, `dependants` (templates reached, answers served from them, plans using those answers) and each recompiled answer | A decision from `explain` was wrong. Nothing is deleted; answers resting on it are recomputed. |
+| `recall` | `template_id` (an id or a unique start), `correct_with` (another stored query's id), `recompute`, `note`, `caller`, `dry_run` | Every answer that rested on one stored query, who got it, notes and second opinions; with `correct_with` and `recompute` also `corrected` and `recompute` (see below) | A stored query turns out wrong, or `ask` returned a `blind_spots` note you want to follow up. Correct it once and every agent's answers that rested on it are marked. |
 | `schema` | none | Graph name, schema text, labels, relationship types | Browsing only: you do not need it before `ask`. |
 | `templates` | `element` (optional) | Stored templates, or, with a label, relationship type or `Owner.property`, the templates and answers that depend on it | You want the stored queries, or what a rename would break. |
 | `impact` | `element` | `element`, `templates`, `answers`, `plans`, `detail` reached by renaming or removing it | You are about to change the graph, or want the full reach including plans. |
@@ -35,6 +39,47 @@ the MCP client's own name from `initialize` is used when it gave one; otherwise 
 | `definitions` | `name`, `value` (both optional) | Without a name: every current definition (field meanings, business terms, chosen readings) with confidence, source, who set it, `stale`, `uses`. With one: the definition, who set it and when, the templates, answers and plans resting on it, what it replaced, its evidence | You want to know how a field or term is read, who decided that, and what depends on it. |
 | `set_definition` | `name`, `meaning`, `value`, `reads`, `caller` (optional id), `note`, `keep_templates` | What was replaced; demoted templates (a field) or linked elements (a term) | A drafted meaning is wrong, or you own a term ("active customer") and want every later query to read it your way. |
 | `plan` | `plan_id` (optional) | With an id: its `steps`. Without: the recorded plans (id, at, kind, method, status, question, step count) | You want to see how `ask_compound` split a question, or list past plans. |
+
+## Blind-spot notes on `ask`
+
+When the stored query behind an answered `ask` compares a field with fixed values, shuttle
+compares them with the distinct values in the data (text fields with few values only). If the
+question did not itself name those values, the result gains `blind_spots`, a list of objects
+with `field`, `note`, `reads` and `left_out`. For example the note
+"reads 3 of 5 values of Invoice.status; leaves out refunded, void". A note can also say that a
+word is read on one field while another stored query reads it on another. The key is absent
+when there is no note. Nothing else in the result changes: not `trust`, not the rows. It is
+computed without a model call. Check `reading` and the note against what the user meant, and
+use `recall` with the `template_id` of the result to see every answer that rested on that
+stored query.
+
+## Recall and correct once
+
+`recall` is the same as `shuttle recall` on the command line. Arguments to look at a stored
+query, correct it once with another one (for example one of its `opinions`) and recompute the
+answers that rested on it, with no model call:
+
+```json
+{"template_id": "3f9c2a", "correct_with": "b71e04", "recompute": true,
+ "note": "status filter should include refunded", "caller": "finance-bot"}
+```
+
+What comes back (keys only): `id`, `question`, `query`, `written_by`, `trust`, `status`,
+`notes`, `served` (one object per answer: `answer`, `how`, `question`, `params`, `at`,
+`status`, `row_count`, `trust`, `agents`, `plans`, `recomputed_as`, `notes`, `unasked`),
+`answers`, `unasked`, `affected`, `recomputed`, `agents`, `plans`, `corrected_by`, `corrects`,
+`opinions` (each with `kind`, `says`, `id`, `question`, `written_by`, `field`, `hops`, `path`,
+`types`, `served`), `cypher`, `parameters`. With `correct_with`, `corrected` (`old`, `new`,
+`by`, `answers`, `dry_run`, `agents`); with `recompute`, `recompute` (`old`, `new`,
+`recomputed`, `skipped`, `already`, `dry_run`). `caller` is who corrects; left empty it is
+recorded as `anonymous`.
+
+With `correct_with`, the other stored query is recorded as confirmed by `caller`, the old one is
+no longer served, and every answer that rested on it is marked "answered from a since-corrected
+query" by following the graph. With `recompute`, those answers are run again with the
+correcting query from the values already stored; an answer whose values cannot be carried over
+is listed under `skipped` with why. Nothing is deleted. `dry_run=true` reports what would
+happen and writes nothing.
 
 ## Teach mode: the calling agent writes the query
 

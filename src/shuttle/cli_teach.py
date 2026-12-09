@@ -7,7 +7,7 @@ import argparse
 import json
 from typing import Any
 
-from shuttle import teach
+from shuttle import recall, teach
 from shuttle.config import load_settings
 from shuttle.errors import ConfigError
 from shuttle.teach import TeachSettings
@@ -75,9 +75,11 @@ def ask(args: argparse.Namespace) -> None:
         return
     if args.json:
         related = teach.related(ledger, getattr(outcome, "template_id", ""))
-        print(json.dumps(teach.ask_dict(outcome, related), ensure_ascii=False, default=str))
+        data = recall.annotate(ledger, graph, teach.ask_dict(outcome, related))
+        print(json.dumps(data, ensure_ascii=False, default=str))
         return
     cli._print_outcome(outcome)
+    cli._print_notes(recall.annotate(ledger, graph, teach.ask_dict(outcome)))
     for item in teach.related(ledger, getattr(outcome, "template_id", "")):
         print(f"related: {item['question']}  (shares {', '.join(item['via'])})")
 

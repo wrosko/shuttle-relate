@@ -192,6 +192,12 @@ def evidence_sentence(kind: str, by: str, note: str = "") -> str:
         return f"Demoted after a schema change: {note or 'an element it uses is gone'}."
     if kind == "contradiction":
         return f"Contradicted: the same query and values returned a different result. {note}"
+    if kind == "correction" and note.startswith("replaced by stored query"):
+        why = note.partition(": ")[2]
+        return (
+            f"Corrected by {by or 'a person'}: another stored query replaces it, so it is "
+            f"no longer served.{f' {why}' if why else ''}"
+        )
     if kind == "correction":
         return f"A decision it rests on was corrected{f' by {by}' if by else ''}. {note}".strip()
     return f"{kind}{f' by {by}' if by else ''}. {note}".strip()
@@ -495,3 +501,139 @@ def memory_map(counts: Mapping[str, int], shape: Sequence[Mapping[str, Any]]) ->
         "nodes": sum(counts.values()),
         "relationships": sum(row["n"] for row in shape),
     }
+
+
+# ---------------------------------------------------------------------------- the weave
+
+
+def weave(
+    threads: Sequence[Mapping[str, Any]],
+    queries: Sequence[Mapping[str, Any]],
+    fields: Sequence[Mapping[str, Any]],
+    trust: Mapping[str, str],
+    notes: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> dict[str, Any]:
+    """The memory as three columns and the threads between them: asks (grouped by the agent
+    that asked), stored queries and the fields they read. Pure: `threads`, `queries` and
+    `fields` are the rows of `shuttle.graph.weave`; `trust` is each stored query's level now;
+    `notes` the blind-spot notes of each answer (by answer id).
+
+    An ask is one answer an agent received. A miss that was handed back and then answered by
+    the agent's own query is one ask, not two; a recomputed answer is not an ask (it marks the
+    ask it replaces)."""
+    recomputed = {row["recomputed_from"] for row in threads if row["recomputed_from"]}
+    later: dict[str, int] = defaultdict(int)
+    for row in threads:
+        if row["status"] != "refused":
+            later[row["question_id"]] += 1
+    corrected = {q["id"] for q in queries if q["corrected_by"]}
+    plans = {plan for row in threads for plan in row["plans"] or ()}
+    asks: list[dict[str, Any]] = []
+    for row in threads:
+        if row["recomputed_from"]:
+            continue
+        handed = row["status"] == "refused" and HANDED_BACK in (row["detail"] or "")
+        if handed and later[row["question_id"]]:
+            continue  # the agent then wrote the query: that answer is the ask
+        own = notes.get(row["answer"], ())
+        how = (
+            "refused" if row["status"] == "refused" and not handed
+            else "unanswered" if row["status"] != "answered" or not row["query"]
+            else "taught" if row["kept_here"]
+            else "memory"
+        )  # fmt: skip
+        asks.append(
+            {
+                "answer": row["answer"], "question": row["question"], "at": row["at"],
+                "agent": (row["agents"] or [""])[0], "query": row["query"] or "", "how": how,
+                "step": bool(row["plans"]),
+                "notes": [n["note"] for n in own],
+                "unasked": any(not n["named"] for n in own),
+                "corrected": bool(row["query"]) and row["query"] in corrected,
+                "recomputed": row["answer"] in recomputed,
+            }
+        )  # fmt: skip
+    rested: dict[str, int] = defaultdict(int)
+    unasked: dict[str, int] = defaultdict(int)
+    askers: dict[str, set[str]] = defaultdict(set)
+    for ask in asks:
+        if ask["query"]:
+            rested[ask["query"]] += 1
+            unasked[ask["query"]] += int(ask["unasked"])
+            askers[ask["query"]].add(ask["agent"])
+    out_queries = [
+        {
+            "id": q["id"], "question": q["question"], "at": q["at"],
+            "written_by": (q["written_by"] or "").removeprefix("agent:").removeprefix("writer:"),
+            "taught": (q["written_by"] or "").startswith("agent:"),
+            "reads": list(q["reads"]), "filters": [f["name"] for f in q["filters"]],
+            "trust": trust.get(q["id"], ""), "served": q["served"], "asks": rested[q["id"]],
+            "agents": sorted(a for a in askers[q["id"]] if a), "unasked": unasked[q["id"]],
+            "corrects": list(q["corrects"]), "corrected_by": list(q["corrected_by"]),
+        }
+        for q in queries
+    ]  # fmt: skip
+    names: dict[str, int] = defaultdict(int)
+    for ask in asks:
+        names[ask["agent"]] += 1
+    return {
+        "agents": [
+            {"name": name, "asks": n}
+            for name, n in sorted(names.items(), key=lambda kv: (not kv[0], kv[0]))
+        ],
+        "asks": asks,
+        "queries": out_queries,
+        "fields": [dict(f) for f in fields],
+        "counts": {
+            "asks": len(asks), "queries": len(out_queries), "fields": len(fields),
+            # what was put to the memory: an ask of its own, or a multi-step question once
+            "questions": sum(1 for a in asks if not a["step"]) + len(plans),
+            "agents": sum(1 for name in names if name),
+            "from_memory": sum(1 for a in asks if a["how"] == "memory"),
+            "blind": sum(1 for q in out_queries if q["unasked"]),
+            "unasked": sum(1 for a in asks if a["unasked"]),
+            "corrected": len(corrected),
+        },
+    }  # fmt: skip
+
+
+def reading_notes(
+    blind_spots: Sequence[Mapping[str, Any]], since_corrected: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    """What is said with an answer beyond how it was produced: what its stored query leaves
+    out, and that the stored query has since been corrected. Pure."""
+    says = []
+    for note in blind_spots:
+        asked = "" if note.get("kind") == "field" else " The question did not name those values."
+        says.append(f"The stored query {note['note']}.{asked}")
+    for link in since_corrected:
+        again = " It has been recomputed with the corrected query." if link["recomputed_as"] else ""
+        says.append(
+            f"Answered from a since-corrected query: {link['by']} replaced it with "
+            f'"{link["question"]}".{again}'
+        )
+    return says
+
+
+def frontier(
+    unread: Sequence[Mapping[str, Any]], read: int, refused: Sequence[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """What the memory does not hold yet: parts of the data model no stored query reads
+    (grouped by the kind of record or link they belong to) and questions that were asked and
+    refused, most repeated first. Pure."""
+    groups: dict[str, list[str]] = defaultdict(list)
+    whole: list[str] = []
+    for e in unread:
+        if e["kind"] == "property":
+            groups[e["owner"] or ""].append(e["name"])
+        else:
+            whole.append(e["name"])
+    return {
+        "read": read,
+        "unread": len(unread),
+        "untouched": sorted(whole),
+        "groups": [{"owner": owner, "fields": sorted(names), "untouched": owner in whole}
+                   for owner, names in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))],
+        "refused": [dict(r) for r in refused],
+        "refusals": sum(r["times"] for r in refused),
+    }  # fmt: skip

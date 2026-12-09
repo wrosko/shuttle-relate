@@ -46,14 +46,29 @@ which keys are set, never their values.
 **No keys** (after the same two lines; a recorded run of the same pipeline, replayed offline):
 
 ```sh
-uv run shuttle ui --demo                 # the seven-step story in the browser
-uv run shuttle demo run                  # the same run in the terminal, about 1 s
+uv run shuttle ui --demo                 # the memory of three agents as a graph, and its story
+uv run shuttle demo run                  # the same story in the terminal, then a ten-step replay
 ```
 
-Every model call in the replay comes from `data/demo/` (28 model calls, 6 of them writer
-calls, recorded live, with their original cost and latency). A step that differs from the recording
-fails the command. The terminal prints ten steps; the page tells seven of them as a story
-and leaves the rest (refusal, compound question, correction) under "Every question".
+The page opens on a recorded memory: three agents, 225 asks, 66 stored queries
+([how it was made](docs/demo-memory.md)). One agent read a word its own way and the memory
+served that query to the others; the story shows the note on it, the second opinion two hops
+away, one correction reaching all five answers, and what a renamed field breaks. To correct
+a stored query yourself: `uv run shuttle recall TEMPLATE_ID --ledger data/memory.rl`.
+
+The memory is an ordinary Relate file, so Relate's own MCP server can read it too (needs the
+`relate` binary; shuttle does not):
+
+```sh
+relate serve --mcp stdio --database data/memory.rl --read-only
+```
+
+An agent connected to it can run the statements in
+[docs/memory-queries.md](docs/memory-queries.md) directly.
+
+Every model call in the ten-step replay comes from `data/demo/` (28 model calls, 6 of them
+writer calls, recorded live, with their original cost and latency). A step that differs from
+the recording fails the command. The page tells seven of the ten steps under "Step by step".
 
 ![A second agent's question answered from the query the first one worked out](docs/explorer.png)
 

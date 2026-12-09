@@ -37,6 +37,7 @@ TOOLS = {
     "impact",
     "drift",
     "plan",
+    "recall",
 }
 
 
@@ -103,7 +104,7 @@ async def call(client, name, **arguments):
     return result.structured_content
 
 
-def test_fourteen_tools_each_with_a_description(movies_path, ledger):
+def test_fifteen_tools_each_with_a_description(movies_path, ledger):
     async def test(client):
         return (await client.list_tools()).tools
 

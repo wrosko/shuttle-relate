@@ -550,6 +550,7 @@ def serve_template(
     *,
     decision_ids: tuple[str, ...] = (),
     record: bool = True,
+    recompiled_from: str | None = None,
 ) -> Answer | Refusal:
     """Serve one stored template with the given parameter values, as a plan step does when
     the plan (not the registry rung) chose the template and its values: a list parameter fed
@@ -618,7 +619,9 @@ def serve_template(
     )
     if not record:
         return answer
-    return _record_answer(answer, graph, ledger, settings, settings_id, None, None, asked_at)
+    return _record_answer(
+        answer, graph, ledger, settings, settings_id, None, recompiled_from, asked_at
+    )
 
 
 def reading_for(template: TemplateRecord, params: Mapping[str, Any]) -> str:

@@ -1,8 +1,8 @@
-# Five queries over the memory graph
+# Queries over the memory graph
 
 shuttle keeps everything it decides in one Relate graph (the memory store): questions,
 answers, the queries behind them, stored templates, every model judgment, the schema elements
-a template uses, definitions and who set them. These five statements read that graph
+a template uses, definitions and who set them. The first five statements read that graph
 directly. Each was run against the memory store the offline demo leaves behind; the result
 noted under each is what that store returned.
 
@@ -99,3 +99,188 @@ finance-bot) and the two sub-questions of a compound question about the Identity
 Systems teams, which have no agent recorded. `(:Answer)-[:ASKED_BY]->(:Agent)` is written by
 the demo, the explorer and the `run` tool; the MCP `ask` tool takes no caller name, so a
 question asked through it has no agent.
+
+## The recorded memory and the statements 6 to 11
+
+Statements 6 to 11 are the ones behind the explorer's graph, recall page, second opinions
+and "Not known yet" page. They run against the recorded demo memory of three named agents.
+`uv run shuttle demo setup` loads it into `data/memory.rl` (from `data/demo/memory.jsonl.gz`),
+and it already holds the `FILTERS` links and the `value_set` lists that blind-spot notes need,
+so `shuttle blindspots` does not have to be run first. They are the statements in
+`src/shuttle/graph/weave.py`, copied here without change. Values are parameters: `$id` is a
+stored query's id (`shuttle templates list` prints them), `$answer_id` an answer's id and
+`$graph` the graph name. Open the store with any Relate client, as above.
+
+Three relationships and three properties were added for them, and nothing existing changed:
+`(:Template)-[:FILTERS]->(:SchemaElement)` (a stored query compares this field with fixed
+values), `(:Template)-[:CORRECTS]->(:Template)` (a stored query that replaces another),
+`SchemaElement.value_set` (the distinct values of a low-cardinality text field),
+`SchemaElement.value_set_at` and `Template.filters_at`.
+
+## 6. The weave: every question, the stored query that answered it, and the fields it reads
+
+```cypher
+MATCH (q:Question)-[:GOT]->(a:Answer)
+OPTIONAL MATCH (a)-[:FROM_QUERY]->(x:Query)
+OPTIONAL MATCH (x)-[:INSTANCE_OF]->(served:Template)
+OPTIONAL MATCH (kept:Template)-[:APPROVED_FROM]->(a)
+OPTIONAL MATCH (a)-[:RECOMPILED_FROM]->(old:Answer)
+RETURN a.id AS answer, q.id AS question_id, q.text AS question, a.at AS at, a.status AS status,
+       a.path AS path, a.detail AS detail, x.params AS params,
+       coalesce(served.id, kept.id) AS query, kept.id IS NOT NULL AS kept_here,
+       old.id AS recomputed_from,
+       COLLECT { MATCH (a)-[:ASKED_BY]->(g:Agent) RETURN g.name ORDER BY g.name } AS agents,
+       COLLECT { MATCH (a)<-[:ANSWERED_BY]-(:Step)<-[:HAS_STEP]-(p:Plan) RETURN DISTINCT p.id }
+         AS plans
+ORDER BY a.at, a.id
+```
+
+One row per answer: the question, who asked, when, the stored query it came from (served,
+or kept from this answer when it was the first run) and the answer it was recomputed from,
+if any. A refusal has no stored query. The explorer's graph view draws these rows as the
+threads on its left side.
+
+Two more statements give its other columns. `weave.QUERIES` lists every stored query with the
+fields it reads (`USES`), the fields it compares with fixed values (`FILTERS`), what it corrects
+or was corrected by (`CORRECTS`) and how many answers it served. `weave.FIELDS` lists the fields
+at least one stored query reads, with how many do.
+
+Result on the recorded memory: 327 rows, one per recorded answer; 95 of them were served from a stored query, and three agents appear (finance-bot, ops-bot, support-bot).
+
+## 7. Recall: every answer that rested on one stored query
+
+```cypher
+MATCH (t:Template {id: $id})
+CALL (t) {
+  MATCH (t)<-[:INSTANCE_OF]-(x:Query)<-[:FROM_QUERY]-(a:Answer)
+  RETURN a, x, 'served' AS how
+  UNION
+  MATCH (t)-[:APPROVED_FROM]->(a:Answer)-[:FROM_QUERY]->(x:Query)
+  RETURN a, x, 'kept from' AS how
+}
+MATCH (a)<-[:GOT]-(q:Question)
+RETURN a.id AS answer, how, q.text AS question, x.params AS params, a.at AS at,
+       a.status AS status, a.row_count AS row_count, a.trust AS trust,
+       COLLECT { MATCH (a)-[:ASKED_BY]->(g:Agent) RETURN g.name ORDER BY g.name } AS agents,
+       COLLECT { MATCH (a)<-[:ANSWERED_BY]-(:Step)<-[:HAS_STEP]-(p:Plan)-[:PLANS]->(pq:Question)
+                 RETURN DISTINCT {plan: p.id, question: pq.text} } AS plans,
+       COLLECT { MATCH (n:Answer)-[:RECOMPILED_FROM]->(a) RETURN n.id ORDER BY n.at }
+         AS recomputed_as
+ORDER BY a.at, a.id
+```
+
+Given a stored query's id, this returns every answer that came from it, either served from it
+or the answer it was first kept from, with the question, the values the answer was asked with,
+the agents that got it, the multi-step questions that used it and any answer recomputed from it
+since. It is one statement. `shuttle recall TEMPLATE_ID` prints it with the blind-spot notes and
+second opinions added.
+
+Result on the recorded memory, with `$id` the stored query for "What is the ARR per product for monthly-billed Enterprise subscriptions?" (`5187b393…`): 5 rows, the answer it was kept from and 4 served later, given to finance-bot and support-bot.
+
+## 8. Second opinion: other stored queries that read the same field differently
+
+```cypher
+MATCH p = (t:Template {id: $id})-[:FILTERS]->(e:SchemaElement)<-[:USES]-(o:Template)
+WHERE o <> t AND o.graph = t.graph
+OPTIONAL MATCH (o)-[g:FILTERS]->(e)
+RETURN e.key AS key, e.name AS field, o.id AS id, o.canonical AS question,
+       o.proposed_by AS written_by, o.parameters AS parameters,
+       g IS NOT NULL AS filtered, g.constants AS constants, g.params AS params,
+       g.negated AS negated, length(p) AS hops,
+       [n IN nodes(p) | {label: labels(n)[0], id: coalesce(n.id, n.key),
+                         name: coalesce(n.canonical, n.name)}] AS path,
+       [r IN relationships(p) | type(r)] AS types,
+       COUNT { (o)<-[:INSTANCE_OF]-(:Query)<-[:FROM_QUERY]-(:Answer) } AS served,
+       COUNT { (t)-[:USES]->(:SchemaElement)<-[:USES]-(o) } AS shared,
+       COUNT { (t)-[:USES]->(:SchemaElement) } AS mine,
+       COUNT { (o)-[:USES]->(:SchemaElement) } AS theirs,
+       EXISTS { (o)<-[:CORRECTS]-(:Template) } AS corrected
+ORDER BY field, filtered, shared DESC, id
+```
+
+For a stored query that compares a field with fixed values, this finds other stored queries
+that read that field (two hops through the field: stored query, field, stored query), whether
+they compare it with fixed values too and which, and how many fields the two read in common.
+`shuttle recall` keeps those that read at least half of what the first one reads and that read
+the field differently: with no fixed values, or with values the first one leaves out.
+
+Result on the recorded memory, same `$id`: 6 rows (other stored queries that read `Subscription.plan_tier` or `Subscription.billing_cycle`). None is kept as a second opinion: every value this stored query compares with was named by its question.
+
+## 9. Second opinion: the same word on another field
+
+```cypher
+MATCH (t:Template {id: $id})-[f:FILTERS]->(a:SchemaElement)
+MATCH (o:Template)-[:FILTERS]->(b:SchemaElement)
+WHERE o <> t AND o.graph = t.graph AND b <> a AND b.value_set IS NOT NULL
+  AND NOT EXISTS { (t)-[:USES]->(b) }
+MATCH p = (t)-[:USES]->(:SchemaElement)<-[:USES]-(o)
+RETURN a.name AS field, f.constants AS my_constants, f.params AS my_params,
+       f.negated AS my_negated, b.key AS key, b.name AS other_field, b.value_set AS present,
+       o.id AS id, o.canonical AS question, o.proposed_by AS written_by, length(p) AS hops,
+       [n IN nodes(p) | {label: labels(n)[0], id: coalesce(n.id, n.key),
+                         name: coalesce(n.canonical, n.name)}] AS path,
+       [r IN relationships(p) | type(r)] AS types,
+       COUNT { (o)<-[:INSTANCE_OF]-(:Query)<-[:FROM_QUERY]-(:Answer) } AS served,
+       COUNT { (t)-[:USES]->(:SchemaElement)<-[:USES]-(o) } AS shared,
+       COUNT { (t)-[:USES]->(:SchemaElement) } AS mine,
+       EXISTS { (o)<-[:CORRECTS]-(:Template) } AS corrected
+ORDER BY field, other_field, shared DESC, id
+```
+
+For a field the stored query compares with fixed values, this finds other stored queries that
+compare a different field, one the first does not read, and takes the shortest path between the
+two stored queries. `shuttle recall` keeps the ones where a value the first compares with is
+also a value of that other field. Its note then says the word may belong on the other field.
+
+Result on the recorded memory, same `$id`: 116 rows. After the check on values, 4 stored queries remain; each reads "Enterprise" as `Customer.segment`, where this one reads "enterprise" as `Subscription.plan_tier`. The nearest is "What is the ARR per product for monthly-billed Mid-Market subscriptions?".
+
+## 10. Since corrected: the mark on one answer
+
+```cypher
+MATCH (a:Answer {id: $answer_id})
+CALL (a) {
+  MATCH (a)-[:FROM_QUERY]->(:Query)-[:INSTANCE_OF]->(old:Template)
+  RETURN old
+  UNION
+  MATCH (a)<-[:APPROVED_FROM]-(old:Template)
+  RETURN old
+}
+MATCH (old)<-[c:CORRECTS]-(new:Template)
+RETURN old.id AS old, new.id AS new, new.canonical AS question, c.by AS by, c.at AS at,
+       COLLECT { MATCH (n:Answer)-[:RECOMPILED_FROM]->(a) RETURN n.id ORDER BY n.at }
+         AS recomputed_as
+ORDER BY c.at
+```
+
+Given an answer's id, this follows the graph to the stored query it rested on and from there
+along `CORRECTS` to the one that replaced it. A row means the answer was "answered from a
+since-corrected query"; no property is set on the answer, the mark is the path. It also lists the
+answers recomputed from this one.
+
+Result on the recorded memory: no rows, because nothing in it has been corrected. After `uv run shuttle recall 5187b393 --correct-with 42b42626 --by data-lead --store data/company.rl --ledger data/memory.rl --recompute` (on a copy), each of the 5 answers returns one row with its recomputed answer.
+
+## 11. The frontier: what no stored query reads, and what was refused
+
+```cypher
+MATCH (e:SchemaElement {graph: $graph})
+WHERE coalesce(e.present, true) AND NOT EXISTS { (e)<-[:USES]-(:Template) }
+OPTIONAL MATCH (e)-[:PROPERTY_OF]->(o:SchemaElement)
+RETURN e.key AS key, e.name AS name, e.kind AS kind, o.name AS owner
+ORDER BY coalesce(o.name, e.name), e.kind, e.name
+```
+
+```cypher
+MATCH (q:Question)-[:GOT]->(a:Answer {status: 'refused'})
+WHERE NOT EXISTS { MATCH (q)-[:GOT]->(b:Answer) WHERE b.status <> 'refused' }
+RETURN q.text AS question, count(a) AS times, min(a.at) AS first_at, max(a.at) AS last_at,
+       collect(DISTINCT a.refusal_reason) AS reasons, collect(a.detail)[0] AS detail,
+       COLLECT { MATCH (q)-[:GOT]->(:Answer)-[:ASKED_BY]->(g:Agent)
+                 RETURN DISTINCT g.name ORDER BY g.name } AS agents
+ORDER BY times DESC, first_at
+```
+
+`UNREAD` lists the fields, labels and relationship types of one graph that are still in the
+data and that no stored query reads. `REFUSED` lists the questions that only ever got a refusal,
+how many times, when, why and who asked. Together they are the "Not known yet" page.
+
+Result on the recorded memory: 63 parts of the data model are read by no stored query; 10 different questions were refused, 15 times in all.

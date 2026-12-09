@@ -13,6 +13,7 @@ from typing import Any
 
 from shuttle import cli_targets
 from shuttle.config import Settings, load_settings
+from shuttle.demo import memory as demo_memory
 from shuttle.demo import recording
 from shuttle.demo.scenario import OK, Step
 from shuttle.demo.setup import STORE_NAME, data_dir, setup
@@ -106,6 +107,37 @@ def demo_explorer(data: Path, store: Path, workdir: Path) -> Explorer:
     return Explorer(tuple(stores), tuple(steps))
 
 
+RECORDED = "recorded"
+REPLAY_LABEL = "Step-by-step replay (ten recorded steps)"
+
+
+def tour_explorer(data: Path, store: Path, workdir: Path) -> Explorer:
+    """The demo explorer: the recorded memory of the three agents first (with the copies its
+    tour corrects and renames), then the ten-step replay. Without the memory dump it is the
+    replay alone. No model call, no network."""
+    replay = demo_explorer(data, store, workdir)
+    if not demo_memory.dump_path(data).is_file():
+        return replay
+    built = workdir / RECORDED / "loaded.rl"
+    built.parent.mkdir(parents=True, exist_ok=True)
+    demo_memory.load(data, built)
+    tour = demo_memory.tour(built, store, workdir / RECORDED)
+    stores = [StoreRef(RECORDED, "Recorded memory of three agents", tour.memory, store,
+                       tour.graph, change=demo_memory.RENAMED if tour.renamed else "")]  # fmt: skip
+    if tour.corrected:
+        stores.append(StoreRef(demo_memory.CORRECTED, "Copy after the correction",
+                               tour.corrected, store, tour.graph))  # fmt: skip
+    if tour.renamed:
+        stores.append(StoreRef(demo_memory.RENAMED, "Copy after the field was renamed",
+                               tour.renamed, tour.renamed_data, tour.graph))  # fmt: skip
+    old = [
+        StoreRef(s.key, REPLAY_LABEL if s.key == "memory" else s.label, s.ledger, s.data,
+                 s.graph, DRIFT_STEP if s.key == "memory" and len(replay.stores) > 1 else "")
+        for s in replay.stores
+    ]  # fmt: skip
+    return Explorer((*stores, *old), replay.demo_steps, demo_memory.facts(tour))
+
+
 def _demo_store(args: argparse.Namespace) -> tuple[Path, Path]:
     data = data_dir(args.data)
     store = Path(args.store) if args.store else data / STORE_NAME
@@ -180,7 +212,7 @@ def _explorer(args: argparse.Namespace, settings: Settings, workdir: Path) -> Ex
         else:
             if args.live:
                 print(f"{' and '.join(missing)} not set: showing the recorded replay instead")
-            explorer = demo_explorer(data, store, workdir / "run")
+            explorer = tour_explorer(data, store, workdir / "run")
     else:
         ledger = _ledger_path(args, settings)
         store = Path(args.store) if args.store else None

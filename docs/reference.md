@@ -115,6 +115,53 @@ tower, truncated to 256); without either a deterministic hashed bag of words sta
 shortlist at any size, read-only, and prints each hit's score and which arms found it
 (`--index` builds the derived indexes first).
 
+### Blind spots, second opinions and correcting once
+
+What one agent gets wrong, the memory can find and fix for all. None of this calls a model.
+
+**Blind-spot notes.** When a stored query compares a field with fixed values (a string in the
+query text, or a `$parameter` compared with `=`, `IN` or `<>`), shuttle compares those values
+with the distinct values in the data. It keeps this only for text fields with at most 12
+distinct values. It records `(:Template)-[:FILTERS]->(:SchemaElement)` with the values
+(`constants`, `params`, `negated`), `SchemaElement.value_set` and `value_set_at` (the distinct
+values and when they were read) and `Template.filters_at` (when the stored query was last read).
+The note is one line, for example "reads 3 of 5 values of Invoice.status; leaves out refunded,
+void". It is shown with an answer only when the question did not itself name those values.
+A comparison it cannot place with certainty (an unknown variable, a function around the
+property, mixed selecting and excluding comparisons, a non-string value) is skipped. The note
+never changes trust, prompts or thresholds. It appears as `note:` lines in `shuttle ask`
+output (`blind_spots` with `--json`), as `blind_spots` in the MCP `ask` result (only when not
+empty) and in the explorer. A stored query is read the first time it answers;
+`shuttle blindspots --store GRAPH.rl --ledger MEMORY.rl` reads every stored query at once
+(`--force` reads them again, `--dry-run` writes nothing and lists the notes already stored).
+
+**Second opinion.** For a stored query with such a comparison, `recall` looks for other stored
+queries about the same data (they read at least half of what it reads) of two kinds. One reads
+the same field differently: with no fixed values, or with values the first leaves out. The
+other looks for the same word on another field: the word the first compares one field with is
+also a value of a field the first does not read, and the other stored query compares that
+field. Each comes with a path through the memory graph (`weave.SECOND_OPINION`,
+`weave.OTHER_FIELD`). A second opinion is a lead for a person or an agent to check; nothing is
+changed by it.
+
+**Recall and correct once.** `shuttle recall TEMPLATE_ID` (an id or a unique start of it) lists
+every answer that rested on one stored query, to which agents, when, with notes and second
+opinions: one Cypher statement (`weave.RECALL`). `--correct-with OTHER_ID --by NAME` corrects
+it once. The other stored query is recorded as confirmed by NAME, the old one gets "correction"
+evidence (so the trust rule stops serving it), the old one's recorded wordings now lead to the
+new one, and `(new)-[:CORRECTS]->(old)` is written. Every answer that rested on the old query
+is then shown as "answered from a since-corrected query" by following the graph
+(`weave.SINCE_CORRECTED`); no property is set on those answers. `--cypher TEXT` (with
+`--params JSON`) corrects with a query a person wrote instead: it is checked read-only and
+registered as a stored query confirmed by NAME. `--recompute` runs the correcting query again for
+those answers with the values each was asked with, with no model call, and records a new answer
+linked `RECOMPILED_FROM` the old one. An answer whose values cannot be carried over is listed as
+skipped, with why. `--dry-run` writes nothing. Nothing is deleted: the old stored query and the
+old answers stay. The MCP tool `recall` does the same ([mcp.md](mcp.md)).
+
+The graph additions are additive: `FILTERS`, `CORRECTS`, `SchemaElement.value_set`,
+`SchemaElement.value_set_at` and `Template.filters_at`. Nothing that existed was changed.
+
 ### More than one store
 
 - **Targets.** `src/shuttle/targets/` holds a `Target` protocol (`describe`,
@@ -178,6 +225,10 @@ uv run shuttle plan replay --store data/company.rl  # re-derive every plan: zero
 uv run shuttle why ANSWER_ID [--json]               # decisions, template, evidence, schema elements, plans
 uv run shuttle impact Customer.region --store data/company.rl   # templates, past answers and plans it reaches
 uv run shuttle drift --store data/company.rl [--dry-run]        # diff the live schema against the snapshot
+uv run shuttle blindspots --store data/company.rl --ledger data/memory.rl [--force] [--dry-run] [--json]   # note what stored queries leave out
+uv run shuttle recall TEMPLATE_ID --ledger data/memory.rl [--json]   # every answer that rested on one stored query
+uv run shuttle recall TEMPLATE_ID --correct-with OTHER_ID --by me --recompute \
+    --store data/company.rl --ledger data/memory.rl [--note TEXT] [--dry-run]   # correct it once, recompute
 uv run shuttle mcp --store data/company.rl          # the same tools for an AI agent: docs/mcp.md
 uv run shuttle ui --ledger data/ledger.rl --store data/company.rl   # the explorer on your memory store
 ```
@@ -232,7 +283,12 @@ untouched. Measured with seed 7 on an Apple-silicon Mac (build is pure Python; l
 | medium | 49,912 | 88,310 | 48 MB | 3.2 s |
 | large | 292,991 | 503,800 | 102 MB | 19 s |
 
-`demo setup` (load and verify the committed small dump, 0.15 MB) takes about 0.5 s.
+`demo setup` (load and verify the committed small dump, 0.15 MB) takes about 0.5 s. When
+`data/demo/memory.jsonl.gz` is present it also loads the recorded memory of three named agents
+into `data/memory.rl`, verified by content hashes. `uv run shuttle ui --demo` opens on a tour
+of that memory (loaded into a temporary copy) and `uv run shuttle demo run` prints the same tour
+before its ten replay steps. Both run with no key and no model call; the tour corrects and
+renames on copies, and the shipped memory is not changed.
 Questions (small): 483 over 107 shapes: 451 answerable over 75 shapes and 32 unanswerable.
 
 ## Developing
@@ -265,9 +321,16 @@ change to a prompt, a decision state or `data/demo/script.json`, record the demo
 - `src/shuttle/trust.py`, `compare.py`, `present.py`: the trust rule, result comparison, and
   outcomes as JSON.
 - `src/shuttle/mcp_server.py`: the MCP server.
+- `src/shuttle/blindspot.py`: pure reading of a stored query's comparisons with fixed values
+  and the note wording; `src/shuttle/graph/blindspots.py`: `FILTERS`, `value_set` and the note
+  per answer; `src/shuttle/graph/weave.py`: the weave, recall, second-opinion, since-corrected
+  and frontier statements and `link_correction`; `src/shuttle/recall.py`: report, opinions,
+  correct, recompute; `src/shuttle/cli_recall.py`: `recall` and `blindspots`.
 - `src/shuttle/demo/`: the synthetic data generator, `scenario.py` (the ten demo steps) and
-  `recording.py` (replay, live, record); `cli_demo.py`: `demo run`, `demo record`, `doctor`.
-- `data/demo/`: the demo script and the recorded run.
+  `recording.py` (replay, live, record); `cli_demo.py`: `demo run`, `demo record`, `doctor`;
+  `memory.py`: the recorded memory of three agents and the tour over it.
+- `data/demo/`: the demo script and the recorded run, and `memory.jsonl.gz`, the recorded
+  memory of three agents (`demo setup` loads it into `data/memory.rl`).
 - `src/shuttle/explorer/`: the visual explorer (`server.py`, pure `views.py`, the one-file
   page `index.html`); `cli_ui.py`: `shuttle ui`.
 - `src/shuttle/grammar/`: the optional slot grammar.
@@ -302,7 +365,11 @@ decision), stores them as a plan graph, and sends each through the same path. Su
 stored, explained and reused like any other answer.
 
 What the memory store holds. `why`, `impact`, "what to recompute" and the plan view are each
-one path query over it:
+one path query over it. `FILTERS` and `CORRECTS` were added for blind-spot notes and recall:
+`FILTERS` carries `constants`, `params`, `negated` and `at`, `CORRECTS` carries `by`, `note`
+and `at`; `SchemaElement` gained `value_set` and `value_set_at` and `Template` gained
+`filters_at`. They are additive, and the explorer's graph view, the recall page and "Not known
+yet" read them:
 
 ```mermaid
 flowchart LR
@@ -315,6 +382,8 @@ flowchart LR
     Evidence -->|ABOUT| Template
     Decision -->|SUPERSEDES| Decision
     Answer -->|RECOMPILED_FROM| Answer
+    Template -->|FILTERS| SchemaElement
+    Template -->|CORRECTS| Template
     Plan -->|PLANS| Question
     Plan -->|HAS_STEP| Step
     Step -->|ANSWERED_BY| Answer

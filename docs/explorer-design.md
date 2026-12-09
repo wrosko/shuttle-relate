@@ -54,6 +54,80 @@ Plain words on screen (stored query, memory, reason to trust, model judgment, fi
 each picture is one click away. The first ask is stated as slower and dearer than an agent
 writing its own query; no number appears that the loaded store does not hold.
 
+## The graph: the landing view of `--demo`
+
+`shuttle ui --demo` opens on a recorded memory: three named agents that asked a stream of
+questions about the demo company, with the stored queries they worked out or taught. The
+first step of its story is the weave (the nav calls it "The graph", route `#/weave`). It
+is the whole memory in one picture, and what it says is the sentence above: what one agent
+works out, every agent reuses, and what one agent gets wrong, the memory finds and fixes for
+all.
+
+Three columns: questions grouped by agent, the stored queries, and the fields they read. The
+lines between them are the real relationships (an answer from a stored query, a stored query
+that `USES` a field), not a layout. A node is taller the more it is reused. The Cypher behind
+the left side is one click away, and the data of the three columns is read by
+`weave.THREADS`, `weave.QUERIES` and `weave.FIELDS` through `/api/weave`.
+
+**Calm by default.** The page shows structure first and detail on demand. The picture draws only the agent names with their question counts, the column heads and the
+kind of record a group of fields belongs to. Hovering, focusing or clicking a node lights every path through it and dims the
+rest; the fields on lit paths get their names, and a tip names the node under the pointer. A
+side panel says in words what the node is, with links to the recall page and to "what breaks
+if" for a field. Click keeps a node lit; Escape lets go.
+
+**Grouping when dense.** With more than 60 answers, the questions of one agent that went to
+one stored query are one node, as tall as the number of questions, so the left column stays
+readable. A button switches to one node per question. With fewer, every question is a node.
+
+**Marks and legend.** A legend sits above the picture. The marks, all drawn from the memory:
+a stored query that has a blind-spot note (an outline), one that has been corrected and is no
+longer served (hollow, in the stop colour), one that corrects another (a ring), one that is
+kept but not served because trust is low (grey), and a question that nothing stored answered
+(an empty bar). A thread that carries answers with a note is drawn in the ink colour when
+lit.
+
+**Replay.** A slider shows how the memory filled up, answer by answer, and a button plays it.
+Under reduced motion the button jumps to the end.
+
+**Keyboard.** The picture is one tab stop. Inside it the arrow keys move: up and down within a
+column, right and left across to the nearest connected node; Enter or space keeps a node lit,
+Escape lets go. The picture has a label, every node has its own, and the side panel announces
+what is selected. The story's left and right arrow keys do not act while the focus is in the
+picture.
+
+**Light and dark.** The picture and the pages below use the same colour variables as the rest
+of the page and follow the system setting, or the theme button (auto, light, dark). Nothing is
+drawn in a fixed colour. As elsewhere, the page loads no external script, font or image.
+
+### The recall page and "Not known yet"
+
+Opening a stored query (from the side panel, or `#/query/<template id>`) shows its recall
+page: who wrote it, how many answers rested on it and who got them, the blind-spot notes (the
+values it reads and the ones it leaves out), a table of every answer with its question linked,
+and, when there is one, the nearest second opinion drawn as the path through the memory graph
+(stored query, field, other stored query). A corrected query says by whom and what replaced it,
+and each answer says whether it was recomputed. The Cypher behind the list and the path is one
+click away (`weave.RECALL`, `weave.SECOND_OPINION`, through `/api/recall`).
+
+"Not known yet" (`#/frontier`, `/api/frontier`) lists what the memory does not hold: the fields
+no stored query reads, grouped by the kind of record they belong to, and the questions that were
+asked and refused rather than guessed, with how often and by whom (`weave.UNREAD`,
+`weave.REFUSED`).
+
+### The six-step story, and "Step by step"
+
+With the recorded memory the story (`#/tour/1`) has six steps, each from the loaded stores and
+nothing hard-coded: the memory (the graph above); asked once, known to all (one agent gets
+an answer from a query another agent worked out, with the path to why); a blind spot (a stored
+query that leaves values of a field out, how many answers rested on it); a second opinion (the
+nearest other reading, a few hops away); corrected once (a correction on a copy of the memory
+that reaches every answer that rested on the query, with the answers recomputed and no model
+call); a field is renamed (what breaks, on another copy). A step is left out when the memory
+cannot show it. `shuttle demo run` prints the same tour before its ten replay steps.
+
+The older ten-step replay (the guided story described under "Shape" above) stays under the
+nav item "Step by step".
+
 ## Principles taken from the design reference
 
 The owner pointed to the front-end design guidance in `google-gemini/demolab` as the bar.
@@ -84,6 +158,16 @@ property tables, the boxed statistics, and the endpoints behind them (`/api/grap
 
 ## Known limits
 
-Multi-store questions are not drawn. The live box calls `ask` and `resolve` only. Field notes
+The weave is tuned for tens of stored queries and a few hundred questions. Beyond that the
+columns get very thin and the question column is grouped by agent and stored query; a memory
+of thousands of stored queries would need a different view. Names are not drawn on the picture
+by default, only on hover, focus and selection, so a printout of it shows structure but few
+labels. The replay slider is by answer count, not by time. In a narrow window (under 900
+pixels) the detail panel stacks under the picture and the picture can scroll sideways.
+Blind-spot notes cover text fields with at most 12 distinct values and the comparison forms
+the reader recognises (`=`, `IN`, `<>`, property maps); they say what a stored query leaves
+out, not that it is wrong. A second opinion is a lead, not a verdict. The tour's correction and
+rename happen on copies, so the recorded memory itself stays as shipped. Multi-store questions
+are not drawn. The live box calls `ask` and `resolve` only. Field notes
 are shown only where the store holds one. The recorded two-readings question differs in what
 is returned more than in meaning.

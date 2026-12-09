@@ -26,10 +26,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from shuttle import recall
 from shuttle.errors import ShuttleError
 from shuttle.explorer import views
 from shuttle.explorer.live import Busy, CapReached, Live, LiveOff
-from shuttle.graph import drift, explore
+from shuttle.graph import blindspots, drift, explore
+from shuttle.graph import weave as weaving
 from shuttle.graph.registry import TemplateStore
 from shuttle.graph.store import Connection, connect
 from shuttle.providers import cache_write_premium_usd
@@ -58,6 +60,7 @@ class StoreRef:
     ledger: Path
     data: Path | None = None
     graph: str = ""
+    change: str = ""  # the key of the store that holds this one's recorded schema change
 
 
 @dataclass
@@ -67,6 +70,7 @@ class Explorer:
 
     stores: tuple[StoreRef, ...]
     demo_steps: tuple[Mapping[str, Any], ...] = ()
+    tour: Mapping[str, Any] | None = None  # the recorded memory's tour (`shuttle ui --demo`)
     live: Live | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -134,16 +138,20 @@ class Explorer:
             "/api/fields": self._fields,
             "/api/drift": self._drift,
             "/api/map": self._map,
+            "/api/weave": self._weave,
+            "/api/recall": self._recall,
+            "/api/frontier": self._frontier,
         }
 
     def _stores(self, query: Mapping[str, str]) -> Any:
         return {
             "stores": [
                 {"key": s.key, "label": s.label, "file": s.ledger.name,
-                 "data": s.data.name if s.data else ""}
+                 "data": s.data.name if s.data else "", "change": s.change}
                 for s in self.stores
             ],
             "demo_steps": list(self.demo_steps),
+            "tour": dict(self.tour) if self.tour else None,
             "statements": explore.STATEMENTS,
         }  # fmt: skip
 
@@ -166,12 +174,17 @@ class Explorer:
                 if ran is not None
                 else []
             )
-        return views.story(events, kept, fields, self._change(key), settled_as, taught_as)
+        change = self._change(key)
+        out = views.story(events, kept, fields, change, settled_as, taught_as)
+        return out | {"schema_change": change}
 
     def _change(self, but: str) -> dict[str, Any] | None:
-        """The first other store that recorded a schema change (the demo's changed copy)."""
+        """The store that recorded this one's schema change: the one it names, else the first
+        other store that holds one and is not another store's (the demo's changed copy)."""
+        named = self.store(but).change
+        taken = {s.change for s in self.stores if s.change}
         for store in self.stores:
-            if store.key == but:
+            if store.key == but or (store.key != named if named else store.key in taken):
                 continue
             with self.reading(store.key) as (_, conn):
                 found = views.change(store.key, store.label, explore.drift_record(conn))
@@ -187,6 +200,36 @@ class Explorer:
             item["definitions"] = views.definitions_for(standing, [item["key"]])
         return {"fields": fields}
 
+    def _weave(self, query: Mapping[str, str]) -> Any:
+        with self.reading(query.get("store", "")) as (_, conn):
+            out = weave_of(conn)
+        out["cypher"] = weaving.THREADS.strip()
+        return out
+
+    def _recall(self, query: Mapping[str, str]) -> Any:
+        template_id = _need(query, "id")
+        with self.reading(query.get("store", "")) as (_, conn):
+            out = _found(lambda: recall.report(conn, template_id))
+            out["evidence"] = [
+                views.evidence_sentence(e.kind, e.by, e.note)
+                for e in TemplateStore(conn, read_only=True).get(out["id"]).evidence
+            ]
+        out["opinion_cypher"] = weaving.SECOND_OPINION.strip()
+        return out
+
+    def _frontier(self, query: Mapping[str, str]) -> Any:
+        with self.reading(query.get("store", "")) as (store, conn):
+            names = weaving.graphs(conn) or explore.graph_names(conn)
+            graph = store.graph or (names[0] if names else "")
+            unread = weaving.unread(conn, graph)
+            read = len(weaving.fields(conn))
+            refused = weaving.refused(conn)
+        return views.frontier(unread, read, refused) | {
+            "cypher": weaving.UNREAD.strip(),
+            "refused_cypher": weaving.REFUSED.strip(),
+            "parameters": {"graph": graph},
+        }
+
     def _map(self, query: Mapping[str, str]) -> Any:
         with self.reading(query.get("store", "")) as (_, conn):
             return views.memory_map(explore.counts(conn), explore.shape(conn))
@@ -201,6 +244,9 @@ class Explorer:
             found = _found(lambda: explore.why(conn, _need(query, "answer")))
             out = views.why(found, query["answer"])
             out["kept_as"] = explore.kept_as(conn, query["answer"])
+            out["blind_spots"] = recall.answer_notes(conn, query["answer"])
+            out["since_corrected"] = weaving.since_corrected(conn, query["answer"])
+        out["sentences"] += views.reading_notes(out["blind_spots"], out["since_corrected"])
         out["cypher"] = explore.STATEMENTS["why"]
         out["parameters"] = {"answer_id": query["answer"]}
         return out
@@ -285,6 +331,32 @@ class Explorer:
         ids += [views.ref("Evidence", e["id"]) for e in out["demoted"]]
         out["highlight"] = list(dict.fromkeys(ids))
         return out
+
+
+def weave_of(conn: Connection) -> dict[str, Any]:
+    """The weave of one memory store: three reads, shaped by `views.weave`."""
+    threads, queries = weaving.threads(conn), weaving.queries(conn)
+    filters = {q["id"]: q["filters"] for q in queries if q["filters"]}
+    notes: dict[str, list[dict[str, Any]]] = {}
+    if filters:
+        specs = {
+            t.id: {p.name: p.example for p in t.parameters}
+            for t in TemplateStore(conn, read_only=True).list()
+        }
+        for row in threads:
+            if row["query"] in filters:
+                params = json.loads(row["params"]) if row["params"] else {}
+                if row["kept_here"]:
+                    params = {**specs.get(row["query"], {}), **params}
+                notes[row["answer"]] = blindspots.notes(
+                    filters[row["query"]], params, row["question"]
+                )
+    for template_id, wide in recall.noted(conn).items():  # notes on the stored query itself
+        for row in threads:
+            if row["query"] == template_id:
+                notes[row["answer"]] = [*notes.get(row["answer"], ()), *wide]
+    trust = {t.id: t.trust for t in TemplateStore(conn, read_only=True).list()}
+    return views.weave(threads, queries, weaving.fields(conn), trust, notes)
 
 
 def _history(conn: Connection) -> dict[str, Any]:

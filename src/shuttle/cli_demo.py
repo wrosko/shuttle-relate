@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from shuttle.config import KEY_VARS, load_settings
+from shuttle.demo import memory as demo_memory
 from shuttle.demo import recording
 from shuttle.demo.scenario import DIVERGED, NOT_RECORDED, OK, STEPS, Step, load_script
 from shuttle.demo.setup import STORE_NAME, data_dir
@@ -162,10 +164,22 @@ def _run(args: argparse.Namespace) -> None:
     if not args.json:
         show = {"on_config": lambda lines: print("\n".join(lines)), "on_step": _print_step}
     if args.mode == recording.REPLAY:
+        if not args.json and (folder / demo_memory.DUMP_NAME).is_file():
+            _print_tour(folder.parent, store)
+            print("\n\nStep by step: how such a memory is built, replayed from a recording")
         result = recording.run_replay(script, folder, store, workdir, **show)
     else:
         result = recording.run_live(script, store, load_settings(), workdir, **show)
     _finish(result, args.json)
+
+
+def _print_tour(data: Path, store: Path) -> None:
+    """The recorded memory and what the tour does to copies of it (offline, no model call)."""
+    with tempfile.TemporaryDirectory(prefix="shuttle-tour-") as tmp:
+        built = Path(tmp) / "loaded.rl"
+        demo_memory.load(data, built)
+        for line in demo_memory.lines(demo_memory.tour(built, store, Path(tmp) / "tour")):
+            print(line)
 
 
 def _record(args: argparse.Namespace) -> None:

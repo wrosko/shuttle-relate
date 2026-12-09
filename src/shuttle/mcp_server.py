@@ -1,4 +1,4 @@
-"""The MCP server: fourteen tools over one graph and one ledger, for AI agents.
+"""The MCP server: fifteen tools over one graph and one ledger, for AI agents.
 
 Thin on purpose: each tool calls a pipeline, present or graph function and returns a JSON
 object. Errors the pipeline raises on purpose become one-line tool errors. stdout carries the
@@ -15,6 +15,7 @@ from typing import Any
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from shuttle import recall
 from shuttle import teach as teaching
 from shuttle.contracts import DecisionRecord
 from shuttle.errors import ShuttleError
@@ -159,6 +160,18 @@ WHY = (
     "trust, every decision (with any correction), the template, its evidence, the schema "
     "elements it uses (and whether each is still in the graph), plans that used it, and what it "
     "replaces or was replaced by. Fuller than `explain`; read-only."
+)
+RECALL = (
+    "Every answer that rested on one stored query (`template_id`, or a unique start of it): "
+    "`served` (answer, question, when, `agents`, `notes`, `recomputed_as`), `agents`, `plans`, "
+    "`notes` (what the query leaves out of a field's values), and `opinions`: other stored "
+    "queries that read the same field differently, each with the shortest `path` to it. Use it "
+    "when a stored query turns out wrong. With `correct_with` (another stored query's id, for "
+    "example an opinion's) the query is corrected once for every agent: it stops being served, "
+    "the other one is approved in your name (`caller`), and every answer that rested on it is "
+    "marked. With `recompute`, those answers are run again with the correcting query from the "
+    "values already stored: no model call. `dry_run` reports what would happen and writes "
+    "nothing. Nothing is deleted."
 )
 IMPACT = (
     "What renaming or removing a schema `element` (a label, a relationship type or "
@@ -335,6 +348,8 @@ def build_server(
     ) -> dict[str, Any]:
         result = await _ask(question, target)
         asked_as(caller, ctx, result)
+        if result.get("store", graph.name) == graph.name:
+            result = recall.annotate(ledger, graph, result)
         return result
 
     async def _ask(question: str, target: str) -> dict[str, Any]:
@@ -487,6 +502,30 @@ def build_server(
     @server.tool(name="why", description=WHY)
     async def why(answer_id: str) -> dict[str, Any]:
         return guarded(lambda: _plain(provenance.why(ledger.conn, answer_id)))
+
+    @server.tool(name="recall", description=RECALL)
+    async def recall_tool(
+        template_id: str,
+        correct_with: str = "",
+        recompute: bool = False,
+        note: str = "",
+        caller: str = "",
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        def run() -> dict[str, Any]:
+            out: dict[str, Any] = {}
+            if correct_with:
+                out["corrected"] = recall.correct(
+                    ledger, graph, template_id, by=caller or "anonymous", new_id=correct_with,
+                    note=note, dry_run=dry_run,
+                )  # fmt: skip
+            if recompute and not (dry_run and correct_with):
+                out["recompute"] = recall.recompute(
+                    ledger, graph, template_id, settings, dry_run=dry_run
+                )
+            return _plain({**recall.report(ledger.conn, template_id), **out})
+
+        return guarded(run)
 
     @server.tool(name="impact", description=IMPACT + (TARGET if others else ""))
     async def impact(element: str, target: str = "") -> dict[str, Any]:

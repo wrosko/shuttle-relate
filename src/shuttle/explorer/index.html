@@ -175,6 +175,7 @@ pre .kw { font-weight: 700; } pre .param, pre .lab { color: var(--accent); } pre
 .suggest li { padding: 5px 0; }
 .suggest button { background: none; border: 0; padding: 0; text-align: left; font-size: 17px; text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
 .suggest button:hover { text-decoration-color: var(--accent); }
+.suggest a.play { font-size: 17px; }
 .suggest span { color: var(--ink-2); margin-left: 10px; }
 .card button { background: none; border: 0; padding: 0; color: var(--accent); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 .meter { margin: 18px 0 0; }
@@ -250,6 +251,73 @@ table.rels td:last-child { text-align: right; }
   .head, .split { grid-template-columns: minmax(0, 1fr); }
   header { flex-wrap: wrap; }
 }
+
+/* ---------------------------------------------------------------- the weave */
+.weave-box { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 40px; align-items: start; }
+.weave-main { min-width: 0; }
+.weave-host { position: relative; overflow-x: auto; }
+.weave-panel { position: sticky; top: 16px; padding-left: 24px; border-left: 1px solid var(--line); min-height: 220px; max-height: calc(100vh - 32px); overflow: auto; }
+.weave-panel h3.big { font-size: 17px; line-height: 1.3; letter-spacing: -.01em; margin-bottom: 8px; overflow-wrap: anywhere; }
+.weave-tools { display: flex; gap: 8px 32px; flex-wrap: wrap; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.legend { display: flex; gap: 4px 20px; flex-wrap: wrap; list-style: none; margin: 0; padding: 0; font-size: 13px; color: var(--ink-2); }
+.legend li { display: flex; align-items: center; gap: 7px; }
+.sw { display: inline-block; width: 10px; height: 14px; border-radius: 3px; box-sizing: border-box; }
+.sw.q { background: var(--accent); }
+.sw.q.blind { box-shadow: 4px 0 0 var(--page), 7px 0 0 var(--ink); margin-right: 7px; }
+.sw.q.stopped { background: none; border: 1.5px solid var(--stop); }
+.sw.q.fix { box-shadow: 0 0 0 2px var(--page), 0 0 0 3.5px var(--accent); margin: 0 3px; }
+.sw.q.unserved { background: var(--quiet-bar); }
+.sw.none { border: 1.5px solid var(--line-2); }
+.replay { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.replay input[type="range"] { width: 180px; accent-color: var(--accent); }
+.linkish { background: none; border: 0; padding: 0; text-align: left; color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.linkish:hover { text-decoration-color: var(--accent); }
+.linkish[aria-pressed="true"] { color: var(--accent); }
+a.more { font-weight: 600; color: var(--accent); }
+.plainlist { list-style: none; margin: 0; padding: 0; }
+.plainlist li { padding: 4px 0; overflow-wrap: anywhere; }
+.plainlist.starts li { padding: 10px 0; border-bottom: 1px solid var(--line); display: grid; gap: 2px; }
+svg.weave { display: block; }
+svg.weave .t { fill: none; stroke: var(--line-2); opacity: .5; transition: opacity .16s ease-out; }
+svg.weave .n { cursor: pointer; transition: opacity .16s ease-out; }
+svg.weave .n:focus { outline: none; }
+svg.weave .n:focus-visible { stroke: var(--ink); stroke-width: 2.5; }
+svg.weave .n.b { fill: var(--ink-2); }
+svg.weave .n.b.none { fill: var(--page); stroke: var(--line-2); stroke-width: 1.2; }
+svg.weave .n.q { fill: var(--accent); }
+svg.weave .n.q.blind { stroke: var(--ink); stroke-width: 2; paint-order: stroke; }
+svg.weave .n.q.stopped { fill: var(--page); stroke: var(--stop); stroke-width: 1.5; }
+svg.weave .n.q.fix { stroke: var(--accent); stroke-width: 5; stroke-opacity: .35; }
+svg.weave .n.q.unserved { fill: var(--quiet-bar); }
+svg.weave .n.f { fill: var(--ink); }
+svg.weave .n.f.gone { fill: var(--stop); }
+svg.weave .n.agent { fill: transparent; }
+svg.weave .n.sel { stroke: var(--ink); stroke-width: 2.5; }
+svg.weave.lit .t { opacity: .07; }
+svg.weave.lit .n:not(.agent) { opacity: .22; }
+svg.weave.lit .t.on { opacity: .95; stroke: var(--accent); }
+svg.weave.lit .t.on.blind { stroke: var(--ink); }
+svg.weave.lit .n.on { opacity: 1; }
+svg.weave .later { display: none; }
+svg.weave text { font-size: 13px; fill: var(--ink-2); pointer-events: none; }
+svg.weave text.agent { font-size: 15px; font-weight: 600; fill: var(--ink); }
+svg.weave text.name { fill: var(--ink); }
+svg.weave text.owner { fill: var(--ink-2); }
+svg.weave.lit text.owner { opacity: 0; }
+.weave-tip { position: absolute; transform: translateY(-50%); background: var(--ink); color: var(--page); font-size: 13px; line-height: 1.3; padding: 5px 9px; border-radius: 6px; max-width: 340px; pointer-events: none; z-index: 3; }
+@media (prefers-reduced-motion: reduce) { svg.weave .t, svg.weave .n { transition: none; } }
+table.served { border-collapse: collapse; width: 100%; margin-top: 8px; }
+table.served th, table.served td { text-align: left; padding: 6px 20px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.served th { font-weight: 400; color: var(--ink-2); font-size: 13px; }
+table.served td.nowrap { white-space: nowrap; }
+.values { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.values .out { color: var(--stop); text-decoration: line-through; }
+.notice { border-left: 2px solid var(--accent); padding: 2px 0 2px 14px; margin: 0 0 14px; max-width: 70ch; }
+.notice.stop { border-left-color: var(--stop); }
+@media (max-width: 1250px) { .weave-box { grid-template-columns: minmax(0, 1fr) 270px; gap: 24px; } .weave-panel { padding-left: 18px; } }
+@media (max-width: 900px) { .weave-box { grid-template-columns: minmax(0, 1fr); } .weave-panel { position: static; border-left: 0; padding-left: 0; border-top: 1px solid var(--line); padding-top: 16px; max-height: none; } }
+.story.wide .head { max-width: none; }
+pre.term { font-family: var(--mono, ui-monospace, monospace); font-size: 13px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 6px; overflow-x: auto; margin: 16px 0 0; }
 </style>
 </head>
 <body>
@@ -257,10 +325,13 @@ table.rels td:last-child { text-align: right; }
 <header>
   <h1 class="brand">shuttle <span>the shared memory of how a company’s agents query its data</span></h1>
   <nav aria-label="Views">
+    <a href="#/tour/1" data-view="tour" hidden>The story</a>
     <a href="#/story/1" data-view="story">The story</a>
+    <a href="#/weave" data-view="weave">The graph</a>
     <a href="#/ask" data-view="ask">Ask it yourself</a>
     <a href="#/questions" data-view="questions">Every question</a>
     <a href="#/breaks" data-view="breaks">What breaks if…</a>
+    <a href="#/frontier" data-view="frontier">Not known yet</a>
     <a href="#/map" data-view="map">What is kept</a>
   </nav>
   <div class="tools">
@@ -344,7 +415,7 @@ function judgment(d) {
 }
 
 // ------------------------------------------------------------------ state, data, routing
-const S = { stores: [], store: "", timeline: null, story: null, live: null, cache: new Map(), run: 0,
+const S = { stores: [], store: "", main: "", replay: "", tour: null, timeline: null, story: null, live: null, cache: new Map(), run: 0,
   results: new Map(), fresh: "", asking: false, askError: "", caller: "" };
 // GET, or POST when `send` is given (the two live actions: ask and resolve).
 async function api(path, params, send) {
@@ -389,7 +460,7 @@ function parseHash() {
   const raw = location.hash.replace(/^#\/?/, "");
   const [path, query = ""] = raw.split("?");
   const [view, ...rest] = path.split("/");
-  return { view: view || "story", arg: rest.length ? decodeURIComponent(rest.join("/")) : "", params: new URLSearchParams(query) };
+  return { view: view || (S.tour ? "tour" : "story"), arg: rest.length ? decodeURIComponent(rest.join("/")) : "", params: new URLSearchParams(query) };
 }
 const VIEWS = {};
 async function route() {
@@ -397,10 +468,20 @@ async function route() {
   if (r.params.has("theme")) setTheme(r.params.get("theme"));
   if (r.params.has("names")) setNames(r.params.get("names") === "1");
   // nothing worked out yet: a live session opens on the ask box, a read-only one on the list
-  let view = VIEWS[r.view] ? r.view : "story";
-  if (view === "story" && S.story.first == null) view = S.live.enabled ? "ask" : "questions";
+  let view = VIEWS[r.view] ? r.view : S.tour ? "tour" : "story";
+  // each view reads one store: the main one, the step-by-step replay for the old story, or
+  // the one a link names (?s=key)
+  const named = r.params.get("s");
+  const want = named && S.stores.some((x) => x.key === named) ? named : view === "story" && S.replay ? S.replay : S.main;
+  if (want !== S.store) {
+    S.store = want;
+    try { await reload(); } catch (error) { main.replaceChildren(h("p", { class: "error" }, error.message)); return; }
+    if (run !== S.run) return;
+  }
+  if (view === "story" && S.story.first == null) view = S.timeline.events.length ? "weave" : S.live.enabled ? "ask" : "questions";
+  const lit = view === "query" ? "weave" : view;
   document.querySelectorAll("nav a").forEach((a) => {
-    if (a.dataset.view === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+    if (a.dataset.view === lit) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
     if (a.dataset.view === "ask") a.classList.toggle("cta", S.live.enabled);
   });
   let content;
@@ -409,7 +490,13 @@ async function route() {
       h("p", {}, h("a", { href: "#/questions" }, "See every question asked")));
   }
   if (run !== S.run) return;
+  // links inside a view of another store stay in that store
+  if (S.store !== S.main) content.querySelectorAll('a[href^="#/"]').forEach((a) => {
+    const href = a.getAttribute("href");
+    if (!/^#\/(ask|tour)/.test(href) && !/[?&]s=/.test(href)) a.setAttribute("href", href + (href.includes("?") ? "&" : "?") + "s=" + S.store);
+  });
   main.replaceChildren(content);
+  content.querySelectorAll(".weave-box").forEach((box) => box.ready && box.ready());
   document.title = `shuttle: ${(content.querySelector("h2") || {}).textContent || "memory"}`;
   window.scrollTo(0, 0);
   drawAll();
@@ -517,6 +604,7 @@ function askDiagram(d, show = {}, arrive = {}, choose = null) {
   if (r.status === "answered") {
     if (r.trust) answerBody.push(h("div", {}, `Trust: ${r.trust}`));
     if (own) answerBody.push(h("div", {}, `From a query ${asker(why.asked_by)} wrote itself. shuttle ran it read-only.`));
+    (why.since_corrected || []).forEach((x) => answerBody.push(h("div", { class: "status stop" }, `Answered from a since-corrected query${x.recomputed_as.length ? "; recomputed since" : ""}.`)));
   } else if (back) {
     answerBody.push(h("div", {}, "No stored query fitted. The agent got the part of the schema it needs, to write the query itself. No model was paid to write one."));
   } else if (r.status === "refused") {
@@ -548,6 +636,8 @@ function askDiagram(d, show = {}, arrive = {}, choose = null) {
         stored.taught ? h("div", {}, `Taught by ${stored.written_by || "the calling agent"}. `, stored.checked ? "Its result was checked once before it was served." : "Not checked yet, so it is not served.") : null,
         h("div", {}, fresh ? "Names and other values become blanks, so it fits similar questions too."
           : `Used ${plural(stored.usage_count, "time")} so far. Its values are blanks, filled in for each question.`),
+        (why.blind_spots || []).map((x) => h("div", { class: x.named ? "" : "status stop" }, x.note.charAt(0).toUpperCase() + x.note.slice(1) + ".")),
+        h("div", {}, h("a", { href: `#/query/${stored.id}` }, "Every answer that rested on it")),
         show.proof ? null : stored.evidence.slice(0, 1).map((x) => h("div", {}, x.says))] });
     edges.push(fresh ? { from: "a", to: "t", plain: "kept as", relate: "APPROVED_FROM, reversed" }
       : { from: "a", to: "t", plain: "came from", relate: "FROM_QUERY · INSTANCE_OF" });
@@ -593,11 +683,11 @@ function planDiagram(d) {
 }
 
 // ------------------------------------------------------------------ the story
-function storyFrame(n, titles, headline, lede, figures, picture, next, figuresFirst) {
+function storyFrame(n, titles, headline, lede, figures, picture, next, figuresFirst, base = "story") {
   const steps = h("ol", { class: "steps", "aria-label": "Steps of the story" }, titles.map((title, i) =>
-    h("li", {}, h("a", { href: `#/story/${i + 1}`, "aria-current": i + 1 === n ? "step" : null }, h("i", {}, i + 1), title))));
+    h("li", {}, h("a", { href: `#/${base}/${i + 1}`, "aria-current": i + 1 === n ? "step" : null }, h("i", {}, i + 1), title))));
   const actions = h("div", { class: "actions" },
-    n > 1 ? h("a", { class: "button quiet", href: `#/story/${n - 1}` }, "Back") : null,
+    n > 1 ? h("a", { class: "button quiet", href: `#/${base}/${n - 1}` }, "Back") : null,
     next ? h("a", { class: "button primary", href: next[1], id: "next" }, next[0] + " →") : null);
   return h("div", { class: "story" }, steps,
     h("h2", {}, headline),
@@ -721,11 +811,16 @@ const onward = () => (S.live.enabled ? ["Now ask your own question", "#/ask"] : 
 // ------------------------------------------------------------------ what breaks if
 // What depends on one field. `after` shows the recorded schema change (read from the store
 // that holds it) instead of the present state.
+// The recorded schema change, when it touched this field.
+function changeFor(name) {
+  const all = S.story.schema_change;
+  return all && (all.renamed.some((x) => x.from === name) || all.removed.includes(name)) ? all : null;
+}
 async function fieldView(name, after, open) {
-  const change = after ? S.story.change : null;
+  const change = after ? changeFor(name) : null;
   const params = change ? { store: change.store } : {};
   const fields = (await cached("fields", params)).fields;
-  const field = fields.find((f) => f.name === name);
+  const field = fields.find((f) => f.name === name) || (await cached("fields")).fields.find((f) => f.name === name);
   if (!field) throw new Error(`no stored query reads ${name}`);
   const reach = await cached("impact", { ...params, element: field.key });
   const where = change ? new Map() : answerIndex();
@@ -751,6 +846,12 @@ async function fieldView(name, after, open) {
         : h("div", {}, `Trust: ${t.trust}. Used ${plural(t.usage_count, "time")}.`) });
     edges.push({ from: `t${i}`, to: "f", plain: "reads", relate: "USES" });
   });
+  if (reach.templates.length > templates.length) {
+    cards.push({ id: "more", col: 2, row: templates.length + 1, kind: "Stored queries", label: `:Template ×${reach.templates.length - templates.length}`,
+      title: `and ${plural(reach.templates.length - templates.length, "more stored query", "more stored queries")}`, tone: change ? "stop" : "memory",
+      body: h("div", {}, change ? "Stopped the same way." : "They read this field too.") });
+    edges.push({ from: "more", to: "f", plain: "read", relate: "USES" });
+  }
   const distinct = (ns) => ns.sort((a, b) => a - b).filter((n, i, all) => all.findIndex((m) => S.timeline.events[m].question === S.timeline.events[n].question) === i);
   const asked = distinct([...new Set(reach.answers.map((id) => where.get(id)).filter((n) => n != null))]);
   if (reach.answers.length) {
@@ -773,16 +874,19 @@ async function fieldView(name, after, open) {
   const picture = [diagram(chain ? 4 : reach.answers.length ? 3 : 2, cards, edges),
     queryDetails(GRAPH_QUERY, "One Cypher path query, starting from the field, finds everything that depends on it.", reach.cypher, reach.parameters, open)];
   const changeText = renamed
-    ? `On a copy of the data, ${renamed.from} became ${renamed.to}. shuttle recognised the rename from the values and withdrew the stored query that read the old name. Past answers stay, with the reason.`
-    : "On a copy of the data this field was removed. shuttle noticed and withdrew the stored query that read it. Past answers stay, with the reason.";
+    ? `On a copy of the data, ${renamed.from} became ${renamed.to}. shuttle recognised the rename from the values and withdrew ${reach.templates.length > 1 ? `the ${reach.templates.length} stored queries` : "the stored query"} that read the old name. Past answers stay, with the reason.`
+    : "On a copy of the data this field was removed. shuttle noticed and withdrew what read it. Past answers stay, with the reason.";
   return { picture, changeText };
 }
 VIEWS.breaks = async (r) => {
   const fields = (await cached("fields")).fields;
   const groups = new Map();
   fields.forEach((f) => { const key = f.owner || f.name; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(f); });
-  const picked = fields.find((f) => f.name === r.arg);
-  const can = !!picked && !!S.story.change && S.story.field === picked.name;
+  // nothing picked: open on the field most stored queries read (the tour's, when there is one)
+  const widest = [...fields].filter((f) => f.kind === "property").sort((a, b) => b.templates.length - a.templates.length)[0];
+  const start = r.arg ? null : fields.find((f) => S.tour && S.store === S.main && f.name === S.tour.field) || fields.find((f) => f.name === S.story.field && changeFor(f.name)) || widest;
+  const picked = fields.find((f) => f.name === r.arg) || start;
+  const can = !!picked && !!changeFor(picked.name);
   const after = can && r.params.get("after") === "1";
   const link = (f) => `#/breaks/${encodeURIComponent(f.name)}`;
   const list = h("div", {}, h("h3", {}, "Fields that stored queries read"),
@@ -903,7 +1007,14 @@ VIEWS.ask = async (r) => {
   const agents = live.agents || [];
   // After an ask only the next untried suggestion stays, so the result is not pushed down.
   const tried = new Set(S.timeline.events.map((e) => e.question));
-  const offer = shown ? live.suggested.filter((x) => !tried.has(x.question)).slice(0, 1) : live.suggested;
+  const offer = !live.enabled ? [] : shown ? live.suggested.filter((x) => !tried.has(x.question)).slice(0, 1) : live.suggested;
+  // without keys the box is off, and recorded questions still play: one of each outcome
+  const recorded = [];
+  if (!live.enabled) for (const [group, hint] of [["memory", "answered from memory"], ["taught", "an agent wrote the query and taught it"], ["written", "a new query was written"], ["refused", "refused, not guessed"]]) {
+    const i = S.timeline.events.findIndex((e) => e.group === group && e.kind !== "compound" && e.path !== "handed_back");
+    if (i >= 0) recorded.push({ i, hint, question: S.timeline.events[i].question, as: S.timeline.events[i].asked_by });
+  }
+  const names = (live.missing || []).length ? live.missing : ["ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"];
   if (!agents.includes(S.caller)) S.caller = agents[0] || "";
   const as = live.enabled && agents.length ? h("div", { class: "as", role: "group", "aria-label": "Which agent is asking" }, h("span", {}, "Asking as"),
     agents.map((name) => h("button", { type: "button", "aria-pressed": String(name === S.caller), onclick: (event) => {
@@ -915,9 +1026,13 @@ VIEWS.ask = async (r) => {
     h("h2", {}, live.enabled ? (shown ? "Ask another question" : `Ask the ${live.stores.join(" and ")} data a question.`) : "Ask a question yourself."),
     shown ? null : h("p", { class: "lede" }, live.enabled
       ? "This is live, not a replay: real model calls on the real data. A first ask takes a few seconds. Then ask something similar and watch."
-      : live.why_off),
-    live.enabled ? null : h("p", {}, "The recorded story needs no key: ", h("a", { href: "#/story/1" }, "see it step by step"), "."),
+      : "Asking live needs model keys. Everything else on this page works without them."),
+    live.enabled ? null : h("div", { class: "notice stop", role: "note" }, h("b", {}, "Live asks are off. "), live.why_off.replace(/^Live asks are off:\s*/, "").replace(/^./, (ch) => ch.toUpperCase()),
+      (live.missing || []).length ? h("pre", { class: "term" }, names.map((name) => `${name}=...`).join("\n") + "\n\nuv run shuttle ui --demo") : null),
     form, as,
+    recorded.length ? h("div", {}, h("p", { class: "muted", style: { margin: "18px 0 6px" } }, "Recorded questions still play, with no key:"),
+      h("ul", { class: "suggest", "aria-label": "Recorded questions" }, recorded.map((x) =>
+        h("li", {}, h("a", { class: "play", href: `#/ask/${x.i + 1}` }, x.question), h("span", {}, x.as ? `${x.hint} (asked by ${x.as})` : x.hint))))) : null,
     offer.length ? h("ul", { class: "suggest", "aria-label": shown ? "A question to try next" : "Questions to try" }, offer.map((x) =>
       h("li", {}, h("button", { type: "button", onclick: () => ask(x.question, x.as), disabled: over || null }, x.question), h("span", {}, x.as ? `${x.hint} (as ${x.as})` : x.hint)))) : null,
     live.enabled ? h("p", { class: `meter ${over ? "error" : "muted"}` }, `Spent on models this session: ${money(live.spent_usd)} of a $${live.cap_usd.toFixed(2)} cap. `,
@@ -930,7 +1045,10 @@ VIEWS.ask = async (r) => {
 
 // ------------------------------------------------------------------ every question
 VIEWS.questions = async (r) => {
-  const events = S.timeline.events, n = parseInt(r.arg, 10) - 1;
+  const events = S.timeline.events;
+  // nothing picked: open on the first question answered from memory, else the first one
+  const start = Math.max(events.findIndex((e) => e.group === "memory"), 0);
+  const n = r.arg === "all" ? -1 : r.arg ? parseInt(r.arg, 10) - 1 : start;
   const list = h("ol", { class: "list" }, events.map((e, i) => h("li", {},
     h("a", { href: `#/questions/${i + 1}`, "aria-current": i === n ? "true" : null },
       h("span", { class: "n" }, i + 1), h("span", { class: "q" }, e.question),
@@ -963,6 +1081,476 @@ VIEWS.questions = async (r) => {
     }
   }
   return h("div", { class: "split" }, list, detail);
+};
+
+// ------------------------------------------------------------------ the weave
+// The memory drawn as three columns: asks grouped by agent, stored queries, the fields they
+// read. Threads are the real relationships. Calm by default: structure first, names on demand.
+const W = { sel: null, upto: null, every: false, timer: 0 };
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+function weaveModel(w, every) {
+  const queries = w.queries.map((q, i) => ({ ...q, kind: "query", key: "q:" + q.id, order: i, units: Math.max(1, q.asks) }));
+  const byId = new Map(queries.map((q) => [q.id, q]));
+  const fields = w.fields.filter((f) => f.kind === "property").map((f) => ({ ...f, kind: "field", id: f.key, key: "f:" + f.key, units: Math.max(1, f.queries), readers: [] }));
+  const byKey = new Map(fields.map((f) => [f.id, f]));
+  queries.forEach((q) => { q.fields = q.reads.map((k) => byKey.get(k)).filter(Boolean); q.fields.forEach((f) => f.readers.push(q)); q.bundles = []; });
+  // order the two right-hand columns so that threads run mostly side by side
+  const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 1e9);
+  let groups = [];
+  for (let pass = 0; pass < 3; pass++) {
+    const owners = new Map();
+    fields.forEach((f) => { f.pos = mean(f.readers.map((q) => q.order)); if (!owners.has(f.owner)) owners.set(f.owner, []); owners.get(f.owner).push(f); });
+    groups = [...owners.entries()].map(([owner, members]) => ({ owner, members: members.sort((a, b) => a.pos - b.pos || a.name.localeCompare(b.name)), pos: mean(members.map((f) => f.pos).filter((p) => p < 1e9)) }))
+      .sort((a, b) => a.pos - b.pos || String(a.owner).localeCompare(String(b.owner)));
+    let n = 0;
+    groups.forEach((g) => g.members.forEach((f) => { f.order = n++; }));
+    queries.forEach((q) => { q.pos = q.fields.length ? mean(q.fields.map((f) => f.order)) / Math.max(n, 1) : 2; });
+    [...queries].sort((a, b) => a.pos - b.pos || a.order - b.order).forEach((q, i) => { q.order = i; });
+  }
+  queries.sort((a, b) => a.order - b.order);
+  // the left column: one node per agent and stored query (or per ask), in the queries' order
+  const agents = w.agents.map((a) => ({ ...a, kind: "agent", key: "a:" + a.name, bundles: [] }));
+  const agentOf = new Map(agents.map((a) => [a.name, a]));
+  w.asks.forEach((ask, i) => {
+    const agent = agentOf.get(ask.agent);
+    const id = every ? `${i}` : `${ask.agent}|${ask.query}`;
+    let b = agent.bundles.find((x) => x.id === id);
+    if (!b) { b = { kind: "bundle", id, key: "b:" + id, agent, query: byId.get(ask.query) || null, asks: [], first: i }; agent.bundles.push(b); if (b.query) b.query.bundles.push(b); }
+    b.asks.push({ ...ask, i });
+  });
+  agents.forEach((a) => { a.bundles.sort((x, y) => (x.query ? x.query.order : 1e6) - (y.query ? y.query.order : 1e6) || x.first - y.first); a.bundles.forEach((b) => { b.units = b.asks.length; }); });
+  queries.forEach((q) => { q.first = Math.min(...q.bundles.map((b) => b.first), Infinity); });
+  return { agents, queries, groups, fields, asks: w.asks, counts: w.counts };
+}
+// What lights up with one node: everything on a path through it.
+function weaveLinked(node) {
+  const on = new Set([node.key]);
+  const withQuery = (q) => { on.add(q.key); q.fields.forEach((f) => on.add(f.key)); };
+  if (node.kind === "query") { withQuery(node); node.bundles.forEach((b) => { on.add(b.key); on.add(b.agent.key); }); }
+  else if (node.kind === "bundle") { on.add(node.agent.key); if (node.query) withQuery(node.query); }
+  else if (node.kind === "field") node.readers.forEach((q) => { on.add(q.key); q.bundles.forEach((b) => { on.add(b.key); on.add(b.agent.key); }); });
+  else if (node.kind === "agent") node.bundles.forEach((b) => { on.add(b.key); if (b.query) withQuery(b.query); });
+  return on;
+}
+const queryMark = (q) => (q.corrected_by.length ? "stopped" : q.corrects.length ? "fix" : q.unasked ? "blind" : q.trust === "low" ? "unserved" : "");
+function weaveLegend() {
+  const item = (cls, text) => h("li", {}, h("i", { class: `sw ${cls}` }), text);
+  return h("ul", { class: "legend", "aria-label": "Legend" },
+    item("q", "stored query, taller when reused more"), item("q blind", "has a blind-spot note"),
+    item("q stopped", "corrected, no longer served"), item("q fix", "corrects another"), item("q unserved", "kept but not served"),
+    item("none", "question nothing stored answered"));
+}
+function weavePanel(m, node, linkable) {
+  const where = linkable ? answerIndex() : new Map();
+  const askLink = (a) => { const n = where.get(a.answer); return n == null ? a.question : h("a", { href: `#/questions/${n + 1}` }, a.question); };
+  const askList = (asks, limit = 5) => h("ul", { class: "plainlist" }, asks.slice(0, limit).map((a) => h("li", {}, askLink(a), a.unasked ? h("span", { class: "status stop" }, " · noted") : null)),
+    asks.length > limit ? h("li", { class: "muted" }, `and ${plural(asks.length - limit, "more question")}`) : null);
+  const pick = (target, text) => h("button", { type: "button", class: "linkish", onclick: () => W.select(target.key) }, text);
+  if (!node) {
+    const top = [...m.queries].sort((a, b) => b.asks - a.asks)[0];
+    const blind = m.queries.filter((q) => q.unasked && !q.corrected_by.length).sort((a, b) => b.unasked - a.unasked);
+    const wide = [...m.fields].sort((a, b) => b.queries - a.queries)[0];
+    return h("div", {}, h("h3", {}, "Point at anything"),
+      h("p", { class: "muted" }, "Hover or use the arrow keys to light up what a question, a stored query or a field is connected to. Click to keep it lit."),
+      h("ul", { class: "plainlist starts" },
+        top ? h("li", {}, h("span", { class: "muted" }, "Most reused stored query"), pick(top, `“${clip(top.question, 90)}”`), h("span", { class: "muted" }, `${plural(top.asks, "question")} from ${plural(top.agents.length, "agent")}`)) : null,
+        blind.length ? h("li", {}, h("span", { class: "muted" }, `${plural(blind.length, "stored query", "stored queries")} with a blind spot. The widest:`), pick(blind[0], `“${clip(blind[0].question, 90)}”`), h("span", { class: "muted" }, `${plural(blind[0].unasked, "answer")} carry its note`)) : null,
+        wide ? h("li", {}, h("span", { class: "muted" }, "Most-read field"), pick(wide, wide.name), h("span", { class: "muted" }, `read by ${plural(wide.queries, "stored query", "stored queries")}`)) : null));
+  }
+  if (node.kind === "query") {
+    const asks = node.bundles.flatMap((b) => b.asks).sort((a, b) => a.i - b.i), mark = queryMark(node);
+    const notes = [...new Set(asks.flatMap((a) => a.notes))];
+    return h("div", {}, h("p", { class: "small muted" }, dual("Stored query", ":Template")), h("h3", { class: "big" }, `“${node.question}”`),
+      h("p", { class: "muted" }, node.taught ? `Taught by ${node.written_by}. ` : node.written_by ? `Written by ${node.written_by}. ` : "",
+        `Answered ${plural(asks.length, "question")}${node.agents.length ? ` from ${node.agents.join(", ")}` : ""}. Trust: ${node.trust}.`),
+      mark === "stopped" ? h("p", { class: "status stop" }, "Corrected: another stored query replaces it.") : null,
+      mark === "fix" ? h("p", { class: "status memory" }, "Corrects another stored query.") : null,
+      notes.map((n) => h("p", {}, h("b", {}, n.charAt(0).toUpperCase() + n.slice(1) + "."))),
+      node.unasked ? h("p", { class: "status stop" }, `${plural(node.unasked, "answer")} carry that note.`) : null,
+      h("p", {}, h("a", { class: "more", href: `#/query/${node.id}` }, "Every answer that rested on it →")),
+      h("p", { class: "small muted", style: { "margin-top": "14px" } }, "Asked as"), askList(asks),
+      h("p", { class: "small muted", style: { "margin-top": "14px" } }, "Reads"), h("div", { class: "fields mono" }, node.fields.map((f) => h("a", { href: `#/breaks/${encodeURIComponent(f.name)}` }, f.name))));
+  }
+  if (node.kind === "field") {
+    return h("div", {}, h("p", { class: "small muted" }, dual("Field", ":SchemaElement")), h("h3", { class: "big mono" }, node.name),
+      h("p", { class: "muted" }, `Read by ${plural(node.readers.length, "stored query", "stored queries")}, which answered ${plural(node.readers.reduce((n, q) => n + q.asks, 0), "question")}.`),
+      h("p", {}, h("a", { class: "more", href: `#/breaks/${encodeURIComponent(node.name)}` }, "What breaks if it changes →")),
+      h("ul", { class: "plainlist" }, node.readers.slice(0, 8).map((q) => h("li", {}, pick(q, `“${clip(q.question, 80)}”`))),
+        node.readers.length > 8 ? h("li", { class: "muted" }, `and ${plural(node.readers.length - 8, "more stored query", "more stored queries")}`) : null));
+  }
+  if (node.kind === "agent") {
+    const asks = node.bundles.flatMap((b) => b.asks), stored = new Set(node.bundles.filter((b) => b.query).map((b) => b.query.id));
+    const taught = m.queries.filter((q) => q.taught && q.written_by === node.name).length;
+    return h("div", {}, h("p", { class: "small muted" }, dual("Agent", ":Agent")), h("h3", { class: "big" }, node.name || "No agent named"),
+      h("p", { class: "muted" }, `Asked ${plural(asks.length, "question")}, answered by ${plural(stored.size, "stored query", "stored queries")}. ${asks.filter((a) => a.how === "memory").length} came from memory; it taught ${plural(taught, "stored query", "stored queries")}.`));
+  }
+  const q = node.query;
+  return h("div", {}, h("p", { class: "small muted" }, dual(plural(node.asks.length, "question"), ":Question"), ` · asked by ${asker(node.agent.name)}`),
+    askList(node.asks, 6),
+    q ? [h("p", { class: "small muted", style: { "margin-top": "14px" } }, node.asks.some((a) => a.how === "taught") ? "Taught and answered by the stored query" : "Answered from memory by the stored query"),
+      h("p", {}, pick(q, `“${clip(q.question, 110)}”`))]
+      : h("p", { class: "muted", style: { "margin-top": "12px" } }, node.asks.some((a) => a.how === "refused") ? "Refused: the data does not hold what was asked for. Nothing was guessed." : "No stored query answers this yet."));
+}
+function weaveDraw(host, m, opts) {
+  const wide = host.clientWidth || 900, narrow = wide < 720;
+  const width = Math.max(wide, 560), gutter = narrow ? 92 : 132, tail = narrow ? 150 : 230;
+  const above = host.getBoundingClientRect().top + window.scrollY;
+  const H = clamp(Math.round((window.innerHeight || 800) - above - 40), 440, 860), top = 30;
+  const column = (nodes, gaps, lo, hi) => { const units = nodes.reduce((n, x) => n + x.units, 0) || 1; return clamp((H - gaps) / units, lo, hi); };
+  const svg = sv("svg", { class: "weave", width, height: 10, role: "group", "aria-label": "The memory as a graph: questions by agent, stored queries, fields" });
+  const threads = sv("g", { class: "threads" }), nodes = sv("g", {}), labels = sv("g", { class: "labels" });
+  svg.append(threads, nodes, labels);
+  const text = (x, y, value, cls, anchor) => { const t = sv("text", { x, y, class: cls || "", "text-anchor": anchor || "start" }); t.textContent = value; labels.append(t); return t; };
+  const els = new Map(), all = [];
+  const place = (node, x, y, w, hgt, cls, label) => {
+    Object.assign(node, { x, y, w, h: hgt, cy: y + hgt / 2 });
+    const r = sv("rect", { x, y, width: w, height: Math.max(hgt, 2), rx: Math.min(3, hgt / 2), class: `n ${cls}`, tabindex: "-1", role: "button", "aria-label": label });
+    r.dataset.key = node.key; nodes.append(r); els.set(node.key, r); all.push(node);
+    return r;
+  };
+  // left: agents and their questions
+  const bundles = m.agents.flatMap((a) => a.bundles), gapL = bundles.length > 70 ? 1 : 2, headL = 18;
+  const uL = column(bundles, bundles.length * gapL + m.agents.length * headL, 1.5, 9);
+  let y = top;
+  m.agents.forEach((a) => {
+    const start = y;
+    a.bundles.forEach((b) => {
+      const hgt = Math.max(b.units * uL, 2.5), q = b.query;
+      place(b, gutter, y, 10, hgt, `b ${q ? "" : "none"} ${b.asks.some((x) => x.unasked) ? "blind" : ""}`,
+        `${plural(b.asks.length, "question")} from ${asker(a.name)}${q ? `, answered by the stored query ${q.question}` : ", not answered from memory"}`);
+      y += hgt + gapL;
+    });
+    Object.assign(a, { x: 0, y: start, w: gutter - 12, h: Math.max(y - start - gapL, 14), cy: (start + y) / 2 });
+    const r = sv("rect", { x: 0, y: start, width: gutter - 10, height: a.h, class: "n agent", tabindex: "-1", role: "button", "aria-label": `${asker(a.name)}: ${plural(a.asks, "question")}` });
+    r.dataset.key = a.key; nodes.append(r); els.set(a.key, r); all.push(a);
+    text(gutter - 16, a.cy - 2, a.name || "no agent named", "agent", "end"); text(gutter - 16, a.cy + 15, plural(a.asks, "question"), "sub", "end");
+    y += headL;
+  });
+  const bottomL = y;
+  // middle: stored queries
+  const midX = Math.round(gutter + (width - gutter - tail) * 0.47), gapM = m.queries.length > 50 ? 2 : 3;
+  const uM = column(m.queries, m.queries.length * gapM, 1.5, 9);
+  y = top;
+  m.queries.forEach((q) => {
+    const hgt = Math.max(q.units * uM, 4);
+    place(q, midX, y, 12, hgt, `q ${queryMark(q)}`, `Stored query: ${q.question}. Answered ${plural(q.asks, "question")}.`);
+    y += hgt + gapM;
+  });
+  const bottomM = y;
+  // right: fields, grouped by the kind of record they belong to
+  const rightX = width - tail, gapR = 2, headR = 10;
+  const uR = column(m.fields, m.fields.length * gapR + m.groups.length * headR, 1.2, 8);
+  y = top;
+  m.groups.forEach((g) => {
+    const start = y;
+    g.members.forEach((f) => {
+      const hgt = Math.max(f.units * uR, 3);
+      place(f, rightX, y, 10, hgt, `f ${f.present === false ? "gone" : ""}`, `Field ${f.name}, read by ${plural(f.readers.length, "stored query", "stored queries")}`);
+      y += hgt + gapR;
+    });
+    if (y - start >= 15) text(rightX + 18, (start + y - gapR) / 2 + 4.5, g.owner || "", "owner");
+    y += headR;
+  });
+  const height = Math.max(bottomL, bottomM, y) + 8;
+  svg.setAttribute("height", height); svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  text(gutter, 14, "Questions, by agent", "head"); text(midX, 14, "Stored queries", "head", "middle"); text(rightX, 14, "Fields they read", "head");
+  // threads
+  const lines = [];
+  const thread = (a, b, weight, cls) => {
+    const x1 = a.x + a.w, x2 = b.x, mid = (x1 + x2) / 2;
+    const p = sv("path", { d: `M${x1} ${a.cy} C${mid} ${a.cy} ${mid} ${b.cy} ${x2} ${b.cy}`, class: `t ${cls || ""}`, "stroke-width": weight });
+    threads.append(p); lines.push({ a, b, p });
+  };
+  bundles.forEach((b) => { if (b.query) thread(b, b.query, clamp(b.asks.length * uL * 0.8, 1, 9), b.asks.some((x) => x.unasked) ? "blind" : ""); });
+  m.queries.forEach((q) => q.fields.forEach((f) => thread(q, f, 1.1, "")));
+  // light and dim
+  const tip = h("div", { class: "weave-tip", hidden: true });
+  const paint = (key) => {
+    const node = key && all.find((x) => x.key === key);
+    svg.classList.toggle("lit", !!node);
+    const on = node ? weaveLinked(node) : null;
+    els.forEach((el, k) => el.classList.toggle("on", !!on && on.has(k)));
+    lines.forEach(({ a, b, p }) => p.classList.toggle("on", !!on && on.has(a.key) && on.has(b.key)));
+    labels.querySelectorAll("text.name").forEach((t) => t.remove());
+    if (!node) return;
+    // name the lit fields that have room, and the lit stored queries when few
+    let last = -99;
+    all.filter((x) => x.kind === "field" && on.has(x.key)).sort((a, b) => a.cy - b.cy).forEach((f) => { if (f.cy - last >= 14) { text(rightX + 18, f.cy + 4.5, f.name, "name mono"); last = f.cy; } });
+  };
+  const show = (key, el) => {
+    const node = all.find((x) => x.key === key);
+    paint(key);
+    const label = node.kind === "query" ? `“${clip(node.question, 120)}”` : node.kind === "field" ? node.name
+      : node.kind === "agent" ? `${asker(node.name)} · ${plural(node.asks, "question")}` : `${asker(node.agent.name)} · ${node.asks.length === 1 ? `“${clip(node.asks[0].question, 100)}”` : plural(node.asks.length, "question")}`;
+    tip.textContent = label; tip.hidden = false;
+    const box = el.getBBox(), left = node.kind === "field" ? null : box.x + box.width + 12;
+    tip.style.top = `${box.y + box.height / 2}px`;
+    if (left == null) { tip.style.left = "auto"; tip.style.right = `${width - box.x + 10}px`; } else { tip.style.right = "auto"; tip.style.left = `${left}px`; }
+  };
+  const rest = () => { tip.hidden = true; paint(W.sel); };
+  W.select = (key) => {
+    W.sel = W.sel === key && !opts.sticky ? null : key;
+    paint(W.sel);
+    els.forEach((el, k) => el.classList.toggle("sel", k === W.sel));
+    opts.onselect(W.sel ? all.find((x) => x.key === W.sel) : null);
+  };
+  // keyboard: one tab stop; arrows move within and across the columns
+  const columns = [bundles, m.queries, m.fields];
+  const focusOn = (node) => { els.forEach((el) => el.setAttribute("tabindex", "-1")); const el = els.get(node.key); el.setAttribute("tabindex", "0"); el.focus(); };
+  const across = (node, dir) => {
+    const col = columns.findIndex((c) => c.includes(node)) + dir;
+    if (col < 0 || col > 2) return node.kind === "bundle" && dir < 0 ? node.agent : null;
+    const linked = weaveLinked(node), pool = columns[col].filter((x) => linked.has(x.key));
+    return (pool.length ? pool : columns[col]).reduce((best, x) => (!best || Math.abs(x.cy - node.cy) < Math.abs(best.cy - node.cy) ? x : best), null);
+  };
+  nodes.addEventListener("keydown", (event) => {
+    const key = event.target.dataset && event.target.dataset.key, node = key && all.find((x) => x.key === key);
+    if (!node) return;
+    let to = null;
+    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); W.select(key); return; }
+    if (event.key === "Escape") { W.sel = null; W.select(null); return; }
+    if (node.kind === "agent") {
+      if (event.key === "ArrowDown") to = m.agents[m.agents.indexOf(node) + 1]; else if (event.key === "ArrowUp") to = m.agents[m.agents.indexOf(node) - 1];
+      else if (event.key === "ArrowRight") to = node.bundles[0];
+    } else {
+      const col = columns.find((c) => c.includes(node)), i = col.indexOf(node);
+      if (event.key === "ArrowDown") to = col[i + 1]; else if (event.key === "ArrowUp") to = col[i - 1];
+      else if (event.key === "ArrowRight") to = across(node, 1); else if (event.key === "ArrowLeft") to = across(node, -1);
+    }
+    if (to) { event.preventDefault(); event.stopPropagation(); focusOn(to); }
+  });
+  els.forEach((el, key) => {
+    el.addEventListener("mouseenter", () => show(key, el)); el.addEventListener("mouseleave", rest);
+    el.addEventListener("focus", () => show(key, el)); el.addEventListener("blur", rest);
+    el.addEventListener("click", () => W.select(key));
+  });
+  const first = (W.sel && els.get(W.sel)) || els.get((m.queries[0] || bundles[0] || {}).key);
+  if (first) first.setAttribute("tabindex", "0");
+  // replay: show the memory as it stood after the first `upto` questions
+  W.replay = (upto) => {
+    const seen = (b) => b.first < upto;
+    bundles.forEach((b) => els.get(b.key).classList.toggle("later", !seen(b)));
+    m.queries.forEach((q) => els.get(q.key).classList.toggle("later", !(q.first < upto)));
+    m.fields.forEach((f) => els.get(f.key).classList.toggle("later", !f.readers.some((q) => q.first < upto)));
+    lines.forEach(({ a, b, p }) => p.classList.toggle("later", a.kind === "bundle" ? !seen(a) : !(a.first < upto)));
+    return { asks: Math.min(upto, m.asks.length), queries: m.queries.filter((q) => q.first < upto).length };
+  };
+  host.replaceChildren(svg, tip);
+  if (W.sel && els.has(W.sel)) { paint(W.sel); els.get(W.sel).classList.add("sel"); } else W.sel = null;
+  if (W.upto != null) W.replay(W.upto);
+}
+// The weave with its side panel and replay slider. `opts.store` reads another store than the
+// main one (then questions are not linked); `opts.select` starts with one stored query lit.
+async function weaveView(opts = {}) {
+  const params = opts.store ? { store: opts.store } : {};
+  const w = await cached("weave", params), main = !opts.store || opts.store === S.store;
+  const dense = w.asks.length > 60;
+  const host = h("div", { class: "weave-host" }), panel = h("aside", { class: "weave-panel", "aria-live": "polite" });
+  let m = null;
+  const said = h("span", { class: "muted" });
+  const slider = h("input", { type: "range", min: "1", max: String(w.asks.length), value: String(w.asks.length), "aria-label": "Show the memory after this many answers" });
+  const tell = (upto) => { const now = W.replay(upto); said.textContent = upto >= w.asks.length ? `All ${plural(w.asks.length, "answer")}` : `After ${plural(now.asks, "answer")}: ${plural(now.queries, "stored query", "stored queries")}`; };
+  slider.addEventListener("input", () => { clearInterval(W.timer); W.upto = +slider.value >= w.asks.length ? null : +slider.value; tell(+slider.value); });
+  const play = h("button", { type: "button", class: "linkish", onclick: () => {
+    clearInterval(W.timer);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { slider.value = slider.max; slider.dispatchEvent(new Event("input")); return; }
+    let v = 0; const step = Math.max(1, Math.round(w.asks.length / 90));
+    W.timer = setInterval(() => { if (!slider.isConnected) return clearInterval(W.timer); v = Math.min(v + step, w.asks.length); slider.value = String(v); W.upto = v >= w.asks.length ? null : v; tell(v); if (v >= w.asks.length) clearInterval(W.timer); }, 70);
+  } }, "Replay how it filled up");
+  const every = h("button", { type: "button", class: "linkish", "aria-pressed": String(W.every), onclick: () => { W.every = !W.every; W.sel = null; build(); } }, "");
+  function build() {
+    m = weaveModel(w, W.every || !dense);
+    every.textContent = W.every ? "Group questions by stored query" : "Show every question";
+    every.setAttribute("aria-pressed", String(W.every));
+    weaveDraw(host, m, { sticky: false, onselect: (node) => panel.replaceChildren(weavePanel(m, node, main)) });
+    const node = W.sel && [...m.queries, ...m.fields, ...m.agents, ...m.agents.flatMap((a) => a.bundles)].find((x) => x.key === W.sel);
+    panel.replaceChildren(weavePanel(m, node || null, main));
+    tell(W.upto == null ? w.asks.length : W.upto);
+  }
+  if (opts.select) W.sel = "q:" + opts.select;
+  host.redraw = build;
+  const box = h("div", { class: "weave-box" },
+    h("div", { class: "weave-main" },
+      h("div", { class: "weave-tools" }, weaveLegend(),
+        h("div", { class: "replay" }, play, slider, said, dense ? every : null)),
+      host),
+    panel);
+  box.ready = () => build();
+  return { box, w };
+}
+VIEWS.weave = async (r) => {
+  const store = r.params.get("store") || "";
+  if (r.arg) W.sel = "q:" + r.arg;
+  const { box, w } = await weaveView({ store }), c = w.counts;
+  const label = store && (S.stores.find((s) => s.key === store) || {}).label;
+  return h("div", {},
+    h("h2", {}, c.queries ? `What ${c.agents > 1 ? plural(c.agents, "agent") : "the agents"} worked out, as one graph.` : "Nothing is in memory yet."),
+    h("p", { class: "lede", style: { "margin-bottom": "18px", "max-width": "86ch" } }, c.queries
+      ? `${plural(c.questions, "ask")}, ${plural(c.queries, "stored query", "stored queries")}, ${plural(c.fields, "part")} of the data model. ${c.from_memory} of the ${plural(c.asks, "answer")} came from memory, from a query some agent had already worked out.${label ? ` (${label}.)` : ""}`
+      : "Ask a question, or run `shuttle ui --demo` for a recorded memory."),
+    box,
+    queryDetails(GRAPH_QUERY, "Every thread on the left is one row of this statement over the memory graph; the threads on the right are the stored queries’ USES relationships.", w.cypher));
+};
+
+// ------------------------------------------------------------------ recall: one stored query
+const cap = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+const when = (at) => String(at || "").slice(0, 16).replace("T", " ");
+function valueChips(note) {
+  if (!note.reads.length && !note.left_out.length) return null;
+  return h("div", { class: "values mono" }, note.reads.map((v) => h("span", {}, v)), note.left_out.map((v) => h("span", { class: "out", title: "left out" }, v)));
+}
+function blindNotes(notes) {
+  return notes.map((n) => h("div", { class: "notice stop" }, h("b", {}, cap(n.note) + "."), valueChips(n)));
+}
+// The answers that rested on a stored query, one row each. `where` links them to questions.
+function servedTable(report, where, limit) {
+  const rows = report.served.slice(0, limit || 400), more = report.served.length - rows.length;
+  return h("div", {}, h("table", { class: "served" },
+    h("thead", {}, h("tr", {}, ["When", "Agent", "Question", ""].map((c) => h("th", { scope: "col" }, c)))),
+    h("tbody", {}, rows.map((row) => {
+      const n = where.get(row.answer);
+      return h("tr", {}, h("td", { class: "nowrap muted" }, when(row.at)), h("td", { class: "nowrap" }, row.agents.join(", ") || "–"),
+        h("td", {}, n == null ? row.question : h("a", { href: `#/questions/${n + 1}` }, row.question)),
+        h("td", { class: "small" }, row.recomputed_as.length ? h("span", { class: "status memory" }, "recomputed") : row.unasked ? h("span", { class: "status stop" }, "values not asked for") : report.affected === report.answers && !report.corrected_by.length ? h("span", { class: "status stop" }, "rests on that reading") : row.how === "served" ? "" : h("span", { class: "muted" }, "first run")));
+    }))), more > 0 ? h("p", { class: "muted small" }, `and ${plural(more, "more answer")}`) : null);
+}
+// The shortest path from a stored query to its second opinion, as cards and lines.
+function opinionDiagram(report, other) {
+  const via = other.path.slice(1, -1);
+  const cards = [{ id: "a", col: 1, tone: "stop", kind: "Stored query", label: ":Template", title: `“${clip(report.question, 110)}”`,
+    body: report.notes.filter((n) => n.field === other.field).map((n) => h("div", {}, cap(n.note) + ".")) }];
+  const edges = [];
+  via.forEach((node, i) => {
+    cards.push({ id: `v${i}`, col: 2 + i, kind: node.label === "SchemaElement" ? "Field" : node.label, label: `:${node.label}`, title: h("span", { class: "mono" }, node.name) });
+  });
+  cards.push({ id: "b", col: 2 + via.length, tone: "memory", kind: "Another stored query", label: ":Template", title: `“${clip(other.question, 110)}”`,
+    body: [h("div", {}, cap(other.says) + "."), other.written_by ? h("div", {}, `Written by ${other.written_by.replace(/^agent:/, "")}.`) : null] });
+  const ids = ["a", ...via.map((_, i) => `v${i}`), "b"];
+  other.types.forEach((type, i) => {
+    const forward = i < ids.length - 1 && i === 0;
+    edges.push(forward ? { from: ids[i], to: ids[i + 1], plain: type === "FILTERS" ? "filters on" : "reads", relate: type }
+      : { from: ids[i + 1], to: ids[i], plain: type === "FILTERS" ? "filters on" : "reads", relate: type });
+  });
+  return diagram(ids.length, cards, edges);
+}
+VIEWS.query = async (r) => {
+  const store = r.params.get("store") || "", params = store ? { store } : {};
+  if (!r.arg) return VIEWS.weave(r);
+  const report = await cached("recall", { ...params, id: r.arg });
+  const where = store && store !== S.store ? new Map() : answerIndex();
+  const fixed = report.corrected_by[0], other = report.opinions[0];
+  const who = (report.written_by || "").replace(/^agent:/, "");
+  return h("div", { class: "recall" },
+    h("p", { class: "small muted" }, dual("Stored query", ":Template"), " · ", h("a", { href: `#/weave/${report.id}${store ? `?store=${store}` : ""}` }, "show it in the graph")),
+    h("h2", {}, `“${report.question}”`),
+    h("p", { class: "lede" }, `${who ? `Written by ${who}. ` : ""}${plural(report.answers, "answer")} rested on it${report.agents.length ? `, given to ${report.agents.join(", ")}` : ""}${report.plans.length ? `; ${plural(report.plans.length, "multi-step question")} used them` : ""}. Trust: ${report.trust}.`),
+    fixed ? h("div", { class: "notice" }, h("b", {}, `Corrected by ${fixed.by}. `), "Replaced by ", h("a", { href: `#/query/${fixed.id}${store ? `?store=${store}` : ""}` }, `“${fixed.question}”`),
+      `. ${report.recomputed} of ${plural(report.answers, "answer")} that rested on it ${report.recomputed === 1 ? "was" : "were"} recomputed with no model call; the old answers are kept and marked.`) : null,
+    report.corrects.map((c) => h("div", { class: "notice" }, h("b", {}, `Corrects another stored query (${c.by}): `), h("a", { href: `#/query/${c.id}${store ? `?store=${store}` : ""}` }, `“${c.question}”`))),
+    blindNotes(report.notes),
+    report.unasked ? h("p", {}, `${report.unasked} of the ${plural(report.answers, "answer")} went to a question that did not name those values.`) : null,
+    report.evidence && report.evidence.length ? h("ul", { class: "says" }, report.evidence.map((e) => h("li", {}, e))) : null,
+    other && !fixed ? [h("h3", { style: { "margin-top": "28px" } }, other.kind === "field" ? "Another stored query reads the same word differently" : "Another stored query reads this field differently"),
+      h("p", { class: "muted", style: { "max-width": "70ch" } }, `${plural(other.hops, "hop")} away in the memory graph, through ${other.path.slice(1, -1).map((n) => n.name).join(", ")}.`),
+      opinionDiagram(report, other),
+      queryDetails("Show the Cypher query that finds it", "A shortest-path statement over the memory graph, from this stored query to others that read the same field.", report.opinion_cypher, report.parameters)] : null,
+    h("h3", { style: { "margin-top": "28px" } }, "Every answer that rested on it"),
+    servedTable(report, where),
+    queryDetails("Show the Cypher query behind this list", "One statement over the memory graph: from the stored query to every answer served from it, who got it, and what was recomputed.", report.cypher, report.parameters),
+    queryDetails("Show the stored query itself", "The query kept for reuse; its $values are filled in for each question.", report.query));
+};
+
+// ------------------------------------------------------------------ the frontier
+VIEWS.frontier = async () => {
+  const f = await cached("frontier");
+  return h("div", {},
+    h("h2", {}, "What the memory does not know yet."),
+    h("p", { class: "lede", style: { "max-width": "80ch" } }, `Stored queries read ${plural(f.read, "part")} of the data model. ${plural(f.unread, "part")} ${f.unread === 1 ? "is" : "are"} read by none, and ${plural(f.refusals, "question")} ${f.refusals === 1 ? "was" : "were"} refused rather than guessed.`),
+    h("div", { class: "pair", style: { "align-items": "start" } },
+      h("div", {}, h("h3", {}, "Fields no stored query reads"),
+        f.groups.length ? null : h("p", { class: "muted" }, "Every field is read by at least one stored query."),
+        f.groups.map((g) => h("div", { class: "group" }, h("p", { class: "small muted", style: { margin: "10px 0 2px" } }, g.owner + (g.untouched ? " (never read at all)" : "")),
+          h("div", { class: "fields mono" }, g.fields.map((name) => h("span", {}, name.split(".").pop())))))),
+      h("div", {}, h("h3", {}, "Questions asked and refused"),
+        f.refused.length ? null : h("p", { class: "muted" }, "No question was refused."),
+        h("ul", { class: "plainlist starts" }, f.refused.slice(0, 30).map((q) => h("li", {}, h("span", {}, `“${q.question}”`),
+          h("span", { class: "muted small" }, `${plural(q.times, "time")}${q.agents && q.agents.length ? ` · ${q.agents.join(", ")}` : ""}${q.reason ? ` · ${REFUSAL[q.reason] || q.reason}` : ""}`)))))),
+    queryDetails("Show the Cypher queries behind this page", "Two statements over the memory graph: schema elements with no stored query reading them, and refused answers grouped by question.", f.cypher + "\n\n" + f.refused_cypher, f.parameters));
+};
+
+// ------------------------------------------------------------------ the tour (recorded memory)
+function tourSteps(t) {
+  const steps = [], add = (title, lead, show) => steps.push({ title, lead, show });
+  const sub = t.subject;
+  add("The memory", "", async (ctx) => {
+    const { box, w } = await weaveView({}), k = w.counts;
+    return ctx.wide(`${cap(numberWord(k.agents))} agents asked the memory ${k.questions.toLocaleString()} times. This is what they worked out.`,
+      `An agent that found no answer in memory wrote the query itself and taught it. ${plural(k.queries, "stored query", "stored queries")} now answer for all of them: ${k.from_memory} of the ${plural(k.asks, "answer")} (the steps of multi-step questions included) came straight from memory. Every thread below is a relationship in one Relate graph.`,
+      [box, queryDetails(GRAPH_QUERY, "Every thread on the left is one row of this statement over the memory graph.", w.cypher)]);
+  });
+  add("Asked once, known to all", "An agent asks. Why that answer?", async (ctx) => {
+    const w = await cached("weave"), where = answerIndex();
+    const byId = new Map(w.queries.map((q) => [q.id, q]));
+    const ok = (a) => a.how === "memory" && byId.has(a.query) && byId.get(a.query).taught && byId.get(a.query).written_by !== a.agent && !a.unasked && where.has(a.answer);
+    const pick = w.asks.filter(ok).sort((a, b) => byId.get(b.query).asks - byId.get(a.query).asks)[0] || w.asks.find((a) => a.how === "memory" && where.has(a.answer));
+    if (!pick) return ctx.frame("Nothing was answered from memory yet.", "", null, null);
+    const d = await loadAsk(where.get(pick.answer)), q = byId.get(pick.query);
+    return ctx.frame(`${pick.agent || "An agent"} asks. The memory answers, and can say why.`,
+      `${q.written_by || "Another agent"} had worked this query out. ${pick.agent || "This agent"} asked in its own words and got the answer from memory: no query was written. The stored query has answered ${plural(q.asks, "question")} from ${plural(q.agents.length, "agent")}. The path below is read from the graph with one Cypher statement.`,
+      null, [askDiagram(d, { how: true, proof: true }),
+        h("p", { class: "links" }, h("a", { href: `#/questions/${d.n + 1}` }, "Open this question"), h("a", { href: `#/query/${q.id}` }, "Every answer from this stored query")),
+        queryDetails(GRAPH_QUERY, "One Cypher statement over the memory graph returns everything above for an answer.", d.why.cypher, d.why.parameters, ctx.open)]);
+  });
+  if (sub) add("A blind spot", "But what if one agent got it wrong?", async (ctx) => {
+    const report = await cached("recall", { id: sub });
+    const note = report.notes[0], word = note && note.kind === "field";
+    return ctx.frame(word ? "One agent read a word its own way. Every agent got its answer." : "One stored query quietly leaves part of the data out.",
+      `${(report.written_by || "an agent").replace(/^agent:/, "")} wrote this stored query for one question, and the memory served it to everyone who asked something similar. shuttle compared it with the values in the data and with the rest of the memory, with no model: it ${note ? note.note : ""}.`,
+      h("div", { class: "stats" }, stat(String(report.answers), "answers rested on this stored query"), stat(String(report.affected), word ? "of them rest on that reading of the word" : "went to a question that did not name its values"), stat(String(report.agents.length), `agents got them: ${report.agents.join(", ")}`)),
+      [h("h3", {}, `“${report.question}”`), blindNotes(report.notes), servedTable(report, answerIndex(), 8),
+        h("p", { class: "links" }, h("a", { href: `#/query/${report.id}` }, "Open this stored query"), h("a", { href: `#/weave/${report.id}` }, "See it in the graph")),
+        queryDetails("Show the Cypher query behind this list", "One statement: from the stored query to every answer served from it and who got it.", report.cypher, report.parameters, ctx.open)], true);
+  });
+  if (sub && t.opinion) add("A second opinion", "Does the memory know better?", async (ctx) => {
+    const report = await cached("recall", { id: sub }), other = report.opinions.find((o) => o.id === t.opinion) || report.opinions[0];
+    return ctx.frame(other.kind === "field" ? "Another agent read the same word differently." : "Another agent read the same field differently.",
+      `The memory is a graph, so the nearest other reading is a short path away: ${plural(other.hops, "hop")}, through ${other.path.slice(1, -1).map((n) => n.name).join(", ")}. That stored query, written by ${(other.written_by || "another agent").replace(/^agent:/, "")}, ${other.says}. Nobody had to remember that it exists.`,
+      null, [opinionDiagram(report, other),
+        queryDetails("Show the Cypher query that finds it", "A shortest-path statement over the memory graph.", report.opinion_cypher, report.parameters, ctx.open)]);
+  });
+  if (sub && t.corrected) add("Corrected once", "Fix it once, for everyone", async (ctx) => {
+    const report = await cached("recall", { store: t.corrected, id: sub }), fixed = report.corrected_by[0];
+    const where = answerIndex();
+    return ctx.frame(`One correction reached all ${plural(report.answers, "answer")}.`,
+      `On a copy of the memory, ${fixed.by} replaced the stored query with its second opinion. shuttle followed the graph from the old query to every answer that rested on it, marked each one, and recomputed ${report.recomputed} of them from the values already stored: no model call, nothing asked again. The old answers are kept, linked to the new ones.`,
+      h("div", { class: "stats" }, stat(String(report.answers), "answers marked: answered from a since-corrected query"), stat(String(report.recomputed), "recomputed with the corrected query"), stat("0", "model calls")),
+      [h("div", { class: "notice" }, h("b", {}, "The old stored query is no longer served. "), `Corrected by ${fixed.by}; replaced by “${fixed.question}”.`),
+        servedTable(report, where, 8),
+        h("pre", { class: "term" }, `shuttle recall ${sub.slice(0, 8)} --correct-with ${fixed.id.slice(0, 8)} --by ${fixed.by} --recompute`),
+        h("p", { class: "links" }, h("a", { href: `#/query/${sub}?store=${t.corrected}` }, "Open the corrected stored query"), h("a", { href: `#/weave/${sub}?store=${t.corrected}` }, "See the graph after the correction")),
+        queryDetails("Show the Cypher query behind this list", "The same statement as before: the recomputed answers are one more relationship along the path.", report.cypher, report.parameters, ctx.open)], true);
+  });
+  if (t.field && t.renamed) add("A field is renamed", "And when the data itself changes?", async (ctx) => {
+    const fields = (await cached("fields")).fields, field = fields.find((f) => f.name === t.field);
+    const reach = await cached("impact", { element: field.key });
+    const view = await fieldView(t.field, true, ctx.open);
+    return ctx.frame(["When ", h("code", {}, t.field), " is renamed, the memory knows what breaks."],
+      `${plural(reach.templates.length, "stored query", "stored queries")} read this field, and ${plural(reach.answers.length, "past answer")} came from them. On a copy of the data it became ${t.renamed_to}. shuttle recognised the rename from the values and stopped serving ${t.stopped === reach.templates.length ? "all of them" : plural(t.stopped, "stored query", "stored queries")} before any agent got a wrong answer.`,
+      h("div", { class: "stats" }, stat(String(reach.templates.length), "stored queries read the field"), stat(String(reach.answers.length), "past answers came from them"), stat(String(t.stopped), "stored queries stopped, with the reason kept")),
+      [view.picture, h("p", { class: "links" }, h("a", { href: `#/breaks/${encodeURIComponent(t.field)}` }, "Everything that depends on this field"))], true);
+  });
+  return steps;
+}
+const numberWord = (n) => ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"][n] || String(n);
+VIEWS.tour = async (r) => {
+  const t = S.tour;
+  if (!t) return VIEWS.weave(r);
+  const steps = tourSteps(t), titles = steps.map((x) => x.title), total = steps.length;
+  const n = Math.min(Math.max(parseInt(r.arg, 10) || 1, 1), total);
+  const next = n < total ? [steps[n].lead, `#/tour/${n + 1}`] : ["Now ask it yourself", "#/ask"];
+  const frame = (headline, lede, figures, picture, figuresFirst) => storyFrame(n, titles, headline, lede, figures, picture, next, figuresFirst, "tour");
+  const wide = (headline, lede, picture) => { const el = frame(headline, lede, null, picture); el.classList.add("wide"); return el; };
+  return steps[n - 1].show({ frame, wide, open: r.params.get("query") === "1" });
 };
 
 // ------------------------------------------------------------------ what is kept
@@ -1032,10 +1620,11 @@ async function start() {
   window.addEventListener("keydown", (event) => {
     if (event.target.closest("input, textarea, select, summary, pre") || event.metaKey || event.ctrlKey || event.altKey) return;
     const r = parseHash();
-    if (r.view !== "story") return;
+    if (r.view !== "story" && r.view !== "tour") return;
+    if (event.target.closest("svg.weave, input")) return;
     const n = parseInt(r.arg, 10) || 1, next = document.getElementById("next");
     if (event.key === "ArrowRight" && next) location.hash = next.getAttribute("href");
-    if (event.key === "ArrowLeft" && n > 1) location.hash = `#/story/${n - 1}`;
+    if (event.key === "ArrowLeft" && n > 1) location.hash = `#/${r.view}/${n - 1}${r.params.get("s") ? `?s=${r.params.get("s")}` : ""}`;
   });
   const main = document.getElementById("main");
   try {
@@ -1043,7 +1632,11 @@ async function start() {
     const info = await response.json();
     S.stores = info.stores;
     S.demo = (info.demo_steps || []).length > 0;
-    S.store = info.stores[0].key;
+    S.store = S.main = info.stores[0].key;
+    S.tour = info.tour || null;
+    S.replay = S.tour && info.stores.some((x) => x.key === "memory") ? "memory" : "";
+    const tourLink = document.querySelector('nav a[data-view="tour"]'), oldLink = document.querySelector('nav a[data-view="story"]');
+    if (S.tour) { tourLink.hidden = false; oldLink.textContent = "Step by step"; if (!S.replay) oldLink.hidden = true; }
     await reload();
   } catch (error) {
     main.replaceChildren(h("h2", {}, "The memory store could not be read"), h("p", { class: "error" }, error.message));

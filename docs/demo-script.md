@@ -32,6 +32,24 @@ Without keys, record every beat in tab B: beats 2 to 4 become `#/story/1`, `#/st
 | 9 | 1:48 | README, the Results table | The table | "A Haiku agent with shuttle: 90% of first asks right. Asked again, 57% from memory. Badly named schema: 63 to 77 of 100." |
 | 10 | 1:56 | README top, the repository address | `github.com/wrosko/shuttle` and `uv run shuttle ui --demo` | "Clone it, one command, no key. Thank you." |
 
+## The recorded memory: beats for the newer story
+
+`uv run shuttle ui --demo` (tab B above) now opens on the recorded memory of three agents
+([demo-memory.md](demo-memory.md)); the older story used in beats 6 to 8 is under "Step by
+step" at the same `#/story/N` addresses. These beats can replace beats 6 to 8, or follow
+beat 5. Every number is read from the memory file and is the one `shuttle demo run` prints.
+
+| # | Address and click | On screen | Say (20 words or fewer) |
+| --- | --- | --- | --- |
+| A | `#/tour/1`, hover a tall stored query, then click "Replay how it filled up" | Three columns: questions by agent, 66 stored queries, the fields they read; threads light up | "Three agents, 225 asks. This is what they worked out: one graph, every thread a relationship." |
+| B | `#/tour/3` | "One agent read a word its own way": the note, 5 answers, 2 agents | "Support-bot read Enterprise as a plan tier. The memory served that to everyone: five answers." |
+| C | `#/tour/4` | Two stored queries joined through a field | "Finance-bot read the same word as customer segment. The memory finds that second opinion two hops away." |
+| D | `#/tour/5` | "One correction reached all 5 answers", 5 recomputed, 0 model calls | "Correct it once. Every answer that rested on it is marked and recomputed, with no model call." |
+| E | `#/tour/6` | `Customer.name` renamed: 20 stored queries stopped | "And when a field is renamed, the memory already knows the twenty stored queries that break." |
+
+Say "note" and "second opinion", not "error detection": three of the seven notes in this
+memory are false alarms, and three wrong answers carry no note ([demo-memory.md](demo-memory.md)).
+
 Notes for the take:
 
 - Beat 3: choosing the suggestion switches "Asking as" to finance-bot. If you type
