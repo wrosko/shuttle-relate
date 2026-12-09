@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from shuttle import cli
@@ -37,6 +39,14 @@ def test_explicit_env_file_wins_and_must_exist(tmp_path):
     assert s.env_file == other and s.row_cap == 7
     with pytest.raises(ConfigError, match="does not exist"):
         load_settings(_env(tmp_path, SHUTTLE_ENV_FILE=str(tmp_path / "nope.env")), cwd=tmp_path)
+    with pytest.raises(ConfigError, match="does not exist"):
+        load_settings(_env(tmp_path, SHUTTLE_ENV_FILE=str(tmp_path)), cwd=tmp_path)
+
+
+def test_dev_null_as_env_file_means_no_file(tmp_path):
+    (tmp_path / ".env").write_text("SHUTTLE_ROW_CAP=5\n")
+    s = load_settings(_env(tmp_path, SHUTTLE_ENV_FILE=os.devnull), cwd=tmp_path)
+    assert s.row_cap == 200 and not s.has_key("OPENROUTER_API_KEY")
 
 
 def test_home_fallback_and_environment_overrides_file(tmp_path):

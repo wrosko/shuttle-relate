@@ -31,7 +31,7 @@ uv run shuttle ui --demo
 | --- | --- | --- | --- |
 | 1 | 0:00 | `uv run shuttle doctor` | "shuttle answers agents' questions over a Relate graph. No keys set: this whole demo replays a recorded run." |
 | 2 | 0:10 | Step 0 and step 1 of the demo output | "Empty memory. First question: two models each write a query, the rows match, so it is approved." |
-| 3 | 0:25 | Step 2, the "side by side" lines | "A paraphrase about another team reuses that query. Three calls became two cheap ones, a thirtieth of the cost." |
+| 3 | 0:25 | Step 2, the "side by side" lines | "A paraphrase about another team reuses that query. Three calls became two cheap ones, under 3% of the cost." |
 | 4 | 0:40 | Step 3, the two readings, then "resolve" | "This one is ambiguous. Both readings come back; the agent picks one, and the choice is remembered." |
 | 5 | 0:55 | Step 4 | "The graph has no salaries. Refused before any writer is paid, with the reason." |
 | 6 | 1:05 | Step 5 | "A compound question becomes a plan. Both steps reuse the stored query; asked again, zero model calls." |
@@ -54,8 +54,8 @@ uv run shuttle ui --demo                       # or: --ledger data/demo-run/memo
 uv run shuttle mcp --help
 ```
 
-Numbers to quote come from the run itself (step 9): first asks 13 model calls, $0.0122, 13.5 s
-of model time; the same questions again 4 calls, $0.0003, 1.2 s. They are one recorded run of
+Numbers to quote come from the run itself (step 9): first asks 13 model calls, $0.0122, 13.6 s
+of model time; the same questions again 2 calls, $0.00015, 0.8 s. They are one recorded run of
 three question pairs; say "in this run", not "on average".
 
 The explorer's links carry ids that change on every replay, so navigate by clicking, not by
@@ -63,4 +63,5 @@ pasted URLs. Steps 7 to 10 also exist as terminal output (demo steps 6, 7 and 9)
 browser is not wanted.
 
 If a step prints "not recorded yet" or "DIVERGED", the recording no longer matches the code:
-run `uv run shuttle demo record` (needs both keys) before filming.
+run `uv run shuttle demo record` (needs both keys; `--cached-writers` makes no writer call)
+before filming.

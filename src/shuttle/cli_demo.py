@@ -71,7 +71,7 @@ def register(demo_commands: Any, commands: Any) -> None:
     )
     doctor.set_defaults(run=_doctor)
     doctor.add_argument("--data", help="folder with the demo data (default: ./data)")
-    doctor.add_argument("--json", action="store_true")
+    doctor.add_argument("--json", action="store_true", help="print the checks as JSON")
 
 
 def _paths(args: argparse.Namespace) -> tuple[Path, Path, Path]:

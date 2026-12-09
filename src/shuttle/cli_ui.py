@@ -29,7 +29,7 @@ def register(commands: Any) -> None:
         "(local and read-only; `--demo` needs no key)",
     )
     ui.set_defaults(run=_ui)
-    ui.add_argument("--ledger", help="the memory store to explore (default: SHUTTLE_LEDGER)")
+    ui.add_argument("--ledger", help="the memory store to explore (.rl; default: $SHUTTLE_LEDGER)")
     ui.add_argument(
         "--store", help="the graph it answers questions about (.rl); adds a live drift check"
     )

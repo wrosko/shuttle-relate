@@ -15,6 +15,7 @@ from shuttle.config import load_settings
 from shuttle.errors import ConfigError
 from shuttle.pipeline import Graph, open_sql
 from shuttle.targets import named_sql
+from shuttle.targets.router import SEVERAL
 
 SQL_HELP = (
     "a SQLite file to answer over as well, read-only (repeatable; NAME defaults to the file name)"
@@ -57,7 +58,7 @@ def ask(args: argparse.Namespace) -> None:
     stores = graphs(args)
     ledger = cli._ledger(args, settings, write=True)
     if args.dry_run:
-        print(settings.describe())
+        print(settings.describe(ledger=args.ledger))
         how = f"ask {args.target}" if args.target else "one decision chooses the store"
         print(f"dry run: {how}, then {' -> '.join(ask_settings.order)}; nothing called or written")
         registry = TemplateStore(ledger.conn, read_only=True)
@@ -72,6 +73,16 @@ def ask(args: argparse.Namespace) -> None:
         args.question, stores, ledger, cli._provider(settings, ledger), ask_settings,
         target=args.target,
     )  # fmt: skip
+    from shuttle.plan.model import CompoundAnswer
+
+    if isinstance(outcome, CompoundAnswer):  # no one store's registry answered: a plan
+        if args.json:
+            print(json.dumps({"store": SEVERAL, "status": "planned", **outcome.bundle},
+                             ensure_ascii=False, default=str))  # fmt: skip
+            return
+        print(f"store: {SEVERAL} (planned across stores)")
+        print_plan(outcome)
+        return
     if args.json:
         from shuttle.present import outcome_dict
 
@@ -91,7 +102,7 @@ def compound(args: argparse.Namespace) -> None:
     stores = graphs(args)
     ledger = cli._ledger(args, settings, write=True)
     if args.dry_run:
-        print(settings.describe())
+        print(settings.describe(ledger=args.ledger))
         print("dry run: would ask one routing decision over the stored templates of "
               f"{', '.join(g.name for g in stores)}, one value decision per store, then serve "
               f"each step and join fed steps ({args.join}); nothing called or written")  # fmt: skip
@@ -103,6 +114,11 @@ def compound(args: argparse.Namespace) -> None:
     if args.json:
         print(json.dumps(out.bundle, ensure_ascii=False, default=str))
         return
+    print_plan(out)
+
+
+def print_plan(out: Any) -> None:
+    """A cross-store plan (`CompoundAnswer`) as text: each step, the joins, the notes."""
     calls = ", ".join(f"{count} {verb}" for verb, count in out.model_calls)
     print(f"{out.kind} question, {len(out.steps)} step(s) ({out.method}); "
           f"complete: {'yes' if out.complete else 'no'}; trust: {out.trust or '-'}; "
@@ -171,8 +187,10 @@ def register(demo_commands: Any) -> None:
         "generate-sql", help="generate the company's finance and usage slice as a SQLite file"
     )
     command.set_defaults(run=_generate_sql)
-    command.add_argument("--scale", default="small")
-    command.add_argument("--seed", type=int, default=7)
+    command.add_argument(
+        "--scale", default="small", help="small (the committed manifest) or another scale"
+    )
+    command.add_argument("--seed", type=int, default=7, help="random seed (default: 7)")
     command.add_argument("--out", default="data/finance.sqlite", help="file to write (.sqlite)")
     command.add_argument("--manifest", help="also write this manifest (counts and hashes)")
     command.add_argument("--force", action="store_true", help="replace an existing file")
@@ -185,7 +203,7 @@ def register(demo_commands: Any) -> None:
     command.add_argument("--store", required=True, help="the company graph (.rl), read-only")
     command.add_argument("--sql", required=True, help="the finance SQLite file, read-only")
     command.add_argument("--out", default="data", help="folder for the two .jsonl files")
-    command.add_argument("--seed", type=int, default=7)
+    command.add_argument("--seed", type=int, default=7, help="random seed (default: 7)")
     command.add_argument("--dry-run", action="store_true", help="build and report; write nothing")
 
     command = demo_commands.add_parser(
@@ -204,7 +222,7 @@ def register(demo_commands: Any) -> None:
     command.set_defaults(run=_rename_column)
     command.add_argument("sql", help="the SQLite file to change (use a copy)")
     command.add_argument("column", help="table.column")
-    command.add_argument("new_name")
+    command.add_argument("new_name", help="the column's new name")
     command.add_argument("--dry-run", action="store_true", help="say what would change")
 
 

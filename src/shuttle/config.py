@@ -2,7 +2,7 @@
 
 .env discovery never assumes the working directory is the repo root. The first file found wins:
 
-1. `$SHUTTLE_ENV_FILE` (an error if set and missing)
+1. `$SHUTTLE_ENV_FILE` (an error if set and missing; `/dev/null` means no file)
 2. `.env` in the working directory or any parent
 3. `.env` beside the installed source tree's project root (a source checkout)
 4. `~/.shuttle/.env`
@@ -70,6 +70,13 @@ class Settings:
     def has_key(self, env_var: str) -> bool:
         return bool(self._secrets.get(env_var))
 
+    def missing_keys(self) -> list[str]:
+        """The key variables the configured live backends need and do not have."""
+        needed = [
+            KEY_VARS[b] for b in (self.decide_backend, self.generate_backend) if b in KEY_VARS
+        ]
+        return [v for v in dict.fromkeys(needed) if not self.has_key(v)]
+
     def key(self, backend: str) -> str:
         """The API key for a backend, or MissingKeyError naming the variable."""
         env_var = KEY_VARS[backend]
@@ -78,7 +85,7 @@ class Settings:
             raise MissingKeyError(env_var, backend)
         return value
 
-    def describe(self) -> str:
+    def describe(self, ledger: str | Path | None = None) -> str:
         """Resolved configuration for `shuttle config show`. Says whether keys are set, never
         what they are."""
 
@@ -93,7 +100,7 @@ class Settings:
             f"({key_state(self.decide_backend)})",
             f"generate  backend={self.generate_backend}  model={self.generate_model}  "
             f"({key_state(self.generate_backend)})",
-            f"ledger    {self.ledger_path or '(not set: SHUTTLE_LEDGER)'}",
+            f"ledger    {ledger or self.ledger_path or '(not set: SHUTTLE_LEDGER)'}",
             f"limits    statement_timeout_s={self.statement_timeout_s}  row_cap={self.row_cap}",
             f"order     {' -> '.join(self.order)} -> refuse  (SHUTTLE_ORDER)",
             f"writer    mode={self.writer_mode}  primary={self.writer_primary}  "
@@ -125,7 +132,7 @@ def find_env_file(environ: Mapping[str, str], cwd: Path) -> Path | None:
     explicit = environ.get("SHUTTLE_ENV_FILE")
     if explicit:
         path = Path(explicit).expanduser()
-        if not path.is_file():
+        if path.is_dir() or not path.exists():  # /dev/null is not a regular file, but fine
             raise ConfigError(f"SHUTTLE_ENV_FILE points at a file that does not exist: {path}")
         return path
     candidates = [d / ".env" for d in (cwd, *cwd.parents)]

@@ -10,7 +10,17 @@ import pytest
 from mcp import Client
 
 from shuttle.cli import main
-from shuttle.contracts import SQLITE, Answer, QueryRows, Refusal, RefusalReason
+from shuttle.contracts import (
+    SQLITE,
+    Answer,
+    DecisionAnswer,
+    DecisionResult,
+    DecisionType,
+    Method,
+    QueryRows,
+    Refusal,
+    RefusalReason,
+)
 from shuttle.errors import ConfigError
 from shuttle.graph import TemplateStore
 from shuttle.graph import provenance as prov
@@ -20,10 +30,18 @@ from shuttle.mcp_server import build_server
 from shuttle.misspath import WriterSettings
 from shuttle.pipeline import AskSettings, ask, open_graph, open_sql
 from shuttle.plan.cross import CrossSettings, ask_cross, join_rows
+from shuttle.plan.model import CompoundAnswer
 from shuttle.providers import FakeProvider
 from shuttle.registry import register_template
 from shuttle.targets.mapping import map_stores
-from shuttle.targets.router import SEVERAL, ask_routed
+from shuttle.targets.router import (
+    FALLBACK,
+    PLAN,
+    SEVERAL,
+    Routing,
+    ask_routed,
+    fallback_order,
+)
 from shuttle.targets.sqlite import rename_column, table_digest
 from tests.sqlshop import BY_COUNTRY, FOR_ACCOUNTS, TOTAL, build_shop
 
@@ -269,7 +287,7 @@ def test_one_decision_chooses_the_store(stores, ledger, seeded):
 
 def test_routing_refuses_rather_than_guesses(stores, ledger, seeded):
     several = FakeProvider(decisions(seeded, target=SEVERAL))
-    out = ask_routed("Order totals of the gold customers?", stores, ledger, several)
+    out = ask_routed("Order totals of the gold customers?", stores, ledger, several, fallback=False)
     assert isinstance(out, Refusal) and out.reason is RefusalReason.UNSUPPORTED_TARGET
     assert "compound" in out.detail
     unsure = FakeProvider(decisions(seeded, target=("shop", 0.4)))
@@ -279,6 +297,81 @@ def test_routing_refuses_rather_than_guesses(stores, ledger, seeded):
     assert isinstance(ask_routed("Totals?", stores, ledger, declined), Refusal)
     with pytest.raises(ConfigError, match="no store named"):
         ask_routed("x", stores, ledger, several, target="absent")
+
+
+class _Spread(FakeProvider):
+    """A FakeProvider whose store decision says "several" and spreads probability over the
+    stores as given; every other question goes to the scripted `decisions`."""
+
+    def __init__(self, script, spread):
+        super().__init__(script)
+        self.spread = spread
+
+    def decide(self, state, questions):
+        if [q.id for q in questions] != ["target"]:
+            return super().decide(state, questions)
+        self.decide_calls.append((state, questions))
+        probabilities = ((SEVERAL, 0.5), *self.spread)
+        answer = DecisionAnswer("target", DecisionType.CHOICE, SEVERAL, 0.5, probabilities)
+        return DecisionResult((answer,), model=self.model, backend=self.name)
+
+
+def by_store(seeded, wanted):
+    """A decision script whose template choice picks `wanted` (seeded keys) only when the
+    registry being asked offers it, else "none"."""
+    base = decisions(seeded)
+
+    def decide(state, question):
+        if question.id == "template":
+            offered = {o.id for o in question.options}
+            return next((seeded[k].id for k in wanted if seeded[k].id in offered), "none")
+        return base(state, question)
+
+    return decide
+
+
+def test_several_tries_the_most_probable_store_registry_first(stores, ledger, seeded):
+    provider = _Spread(by_store(seeded, ["total", "tier"]), (("shop", 0.3), ("support", 0.2)))
+    out = ask_routed("What is the order total of Zenith?", stores, ledger, provider)
+    assert isinstance(out, Answer) and out.question.graph == "shop"
+    assert out.rows.rows == ((42.0,),) and not provider.generate_calls
+    rules = [ledger.get_decision(d) for d in out.decision_ids]
+    fallback = [r for r in rules if r.slot == FALLBACK]
+    assert [(r.choice, r.method) for r in fallback] == [("shop", Method.LOCAL)]
+    assert any(r.slot == "target" and r.choice == SEVERAL for r in rules)
+    # the answer rests on the store decision and the rule that tried this store
+    assert {d["slot"] for d in prov.why(ledger.conn, out.answer_id)["decisions"]} >= {
+        "target", FALLBACK,
+    }  # fmt: skip
+
+
+def test_several_moves_on_when_the_first_store_has_no_template(stores, ledger, seeded):
+    provider = _Spread(by_store(seeded, ["tier"]), (("shop", 0.3), ("support", 0.2)))
+    out = ask_routed("What tier is Zenith?", stores, ledger, provider)
+    assert isinstance(out, Answer) and out.question.graph == "support"
+    assert out.rows.rows == (("free",),) and not provider.generate_calls
+    tried = [ledger.get_decision(d).choice for d in out.decision_ids]
+    assert [c for c in tried if c in ("shop", "support")] == ["support"]
+    # the miss on shop is recorded too, as its own refused answer resting on its own rule
+    asked = {q.id: q for _, qs in provider.decide_calls for q in qs}
+    assert "template" in asked
+
+
+def test_several_with_no_single_store_answer_goes_to_the_plan_runner(stores, ledger, seeded):
+    script = by_store(seeded, [])
+    provider = _Spread(script, (("support", 0.3), ("shop", 0.2)))
+    out = ask_routed("Order totals of the gold customers?", stores, ledger, provider)
+    assert isinstance(out, CompoundAnswer)
+    assert "planned across stores" in out.notes[0] and "support, shop" in out.notes[0]
+    rules = [ledger.get_decision(d) for d in out.decision_ids]
+    assert [r.choice for r in rules if r.slot == FALLBACK] == [PLAN]
+
+
+def test_fallback_order_follows_the_store_decision():
+    a, b, c = (type("G", (), {"name": n})() for n in ("a", "b", "c"))
+    routing = Routing(SEVERAL, 0.6, ((SEVERAL, 0.6), ("c", 0.3), ("a", 0.1)))
+    assert fallback_order([a, b, c], routing) == ["c", "a", "b"]
+    assert fallback_order([a, b, c], Routing(SEVERAL, 1.0)) == ["a", "b", "c"]
 
 
 def test_a_named_target_or_a_single_store_asks_no_routing_decision(stores, ledger, seeded):

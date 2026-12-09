@@ -18,9 +18,8 @@ class MissingKeyError(ShuttleError):
         self.env_var = env_var
         self.backend = backend
         super().__init__(
-            f"{env_var} is not set (needed by the {backend} backend). Put it in a .env file "
-            "(see .env.example), point SHUTTLE_ENV_FILE at one, or run in replay mode "
-            "(SHUTTLE_DECIDE_BACKEND=replay SHUTTLE_GENERATE_BACKEND=replay), which needs no key."
+            f"{env_var} is not set (needed by the {backend} backend). Put it in .env (see "
+            "README, 'Run it live'); `uv run shuttle demo run` needs no key."
         )
 
 

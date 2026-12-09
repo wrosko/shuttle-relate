@@ -2,7 +2,7 @@
 cross-store plans, from seeded gold templates. Decision-model calls only.
 
     uv run python scripts/sql_eval.py --store data/company.rl --sql data/finance.sqlite \\
-        --cache ~/.cache/shuttle-sql-eval/decisions.jsonl --out /tmp/sql-eval.jsonl
+        --cache ~/.cache/shuttle-sql-eval/decisions.jsonl --out results/sql-eval.jsonl
 
 Three measurements, each question asked `--passes` times (a later pass reuses the recorded
 decisions, so it shows what a repeat costs):
@@ -10,9 +10,12 @@ decisions, so it shows what a repeat costs):
   routing   one decision per question: which store (or "several")? SQL-only questions should
             go to the SQL store, graph questions to the graph, cross-store ones to "several".
   sql       SQL-only questions through `ask` with the registry rung only: right template,
-            right parameters, rows equal to gold.
+            right parameters, rows equal to gold. When the store decision says "several",
+            `ask` tries each store's registry (most probable first), then the plan runner.
   cross     cross-store questions through the cross-store plan runner: the right two
             templates, a fed list, and the joined rows equal to gold.
+  cross-ask the same cross-store questions through `ask`, to check that the fallback hands
+            them to the plan runner instead of serving one store's template.
 
 Prints the resolved configuration first. A live run needs --cache (kept outside the
 repository); the cache carries a hard spend cap. Nothing is written to the repository.
@@ -36,11 +39,12 @@ from shuttle.evaluation import Meter, load_items, required_rows
 from shuttle.graph import Ledger
 from shuttle.pipeline import REGISTRY, AskSettings, Recorder, open_graph, open_sql
 from shuttle.plan.cross import CrossSettings, ask_cross
+from shuttle.plan.model import CompoundAnswer
 from shuttle.providers import build_provider
 from shuttle.providers.layered import CachedDecisions
 from shuttle.registry import RegistrySettings
 from shuttle.targets.mapping import map_stores
-from shuttle.targets.router import SEVERAL, ask_routed, choose_target, joint_name
+from shuttle.targets.router import FALLBACK, SEVERAL, ask_routed, choose_target, joint_name
 
 
 class _Costed(Meter):
@@ -180,11 +184,18 @@ def _run(args: argparse.Namespace) -> int:
                 lambda q=item["question"]: ask_routed(q, stores, ledger, meter, knobs)
             )
             gold = sql.target.run(item["sql"], item["params"], row_cap=5000)
+            planned = isinstance(out, CompoundAnswer)
+            if planned:  # handed to the plan runner: score its one answered step, if any
+                done = [s.outcome for s in out.steps if isinstance(s.outcome, Answer)]
+                out = done[0] if len(out.steps) == 1 and done else out
             answered = isinstance(out, Answer)
             row = {
                 "measure": "sql", "pass": number, "id": item["id"], "shape": item["shape_id"],
-                "question": item["question"], "answered": answered,
-                "store": out.question.graph,
+                "question": item["question"], "answered": answered, "planned": planned,
+                "store": out.question.graph if answered or isinstance(out, Refusal) else SEVERAL,
+                "fallback": answered and any(
+                    ledger.get_decision(d).slot == FALLBACK for d in out.decision_ids
+                ),
                 "template_right": answered and out.template_id == seeded[item["shape_id"]].id,
                 "params_right": answered and dict(out.query.params) == item["params"],
                 "correct": answered and _same(gold, out.rows, item["required"],
@@ -199,6 +210,9 @@ def _run(args: argparse.Namespace) -> int:
         summary[f"sql pass {number}"] = _summary(rows) | {
             "template_right": sum(r["template_right"] for r in rows),
             "params_right": sum(r["params_right"] for r in rows),
+            "answered_after_fallback": sum(r["fallback"] for r in rows),
+            "planned": sum(r["planned"] for r in rows),
+            "wrong": sum(r["answered"] and not r["correct"] for r in rows),
             "refusals": _count(r["refusal"] for r in rows if r["refusal"]),
         }
 
@@ -232,6 +246,29 @@ def _run(args: argparse.Namespace) -> int:
             "joined": sum(r["joined"] for r in rows),
             "wrong_and_joined": sum(r["joined"] and not r["correct"] for r in rows),
         }
+    # ---- cross-store questions through `ask`: the fallback must reach the plan runner
+    rows = []
+    for item in cross_items:
+        out, latency, cost = timed(
+            lambda q=item["question"]: ask_routed(q, stores, ledger, meter, knobs)
+        )
+        gold = QueryRows(tuple(item["columns"]), tuple(tuple(r) for r in item["rows"]))
+        planned = isinstance(out, CompoundAnswer)
+        joined = out.joins[0].rows if planned and out.joins else None
+        row = {
+            "measure": "cross-ask", "id": item["id"], "shape": item["shape_id"],
+            "question": item["question"], "planned": planned,
+            "single_store_answer": isinstance(out, Answer),
+            "correct": joined is not None and _same(gold, joined, item["required"],
+                                                    item["question"], ""),
+            "latency_s": latency, "cost_usd": cost,
+        }  # fmt: skip
+        rows.append(row)
+        lines.append(json.dumps(row, ensure_ascii=False, default=str))
+    summary["cross via ask"] = _summary(rows) | {
+        "planned": sum(r["planned"] for r in rows),
+        "single_store_answer": sum(r["single_store_answer"] for r in rows),
+    }
     if cache is not None:
         summary["spend"] = {
             "fresh_usd": round(cache.fresh_cost_usd, 5),

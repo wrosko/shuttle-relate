@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,12 @@ from shuttle.registry import (
     register_template,
 )
 
+LEDGER_HELP = "the memory store (.rl; default: $SHUTTLE_LEDGER)"
+ANSWER_HELP = "an answer id, as printed by `ask` or `--json`"
+NOTE_HELP = "a line kept with the record"
+SEED_HELP = "random seed (default: 7, the committed data)"
+SCALE_HELP = "tiny, small (the committed data), medium or large"
+
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
@@ -67,7 +74,7 @@ def _parser() -> argparse.ArgumentParser:
         if store:
             command.add_argument("--store", required=True, help="the graph to question (.rl)")
             command.add_argument("--graph", help="graph name (default: the store's file name)")
-        command.add_argument("--ledger", help="ledger and registry store (default: SHUTTLE_LEDGER)")
+        command.add_argument("--ledger", help=LEDGER_HELP)
         if dry_run:
             command.add_argument(
                 "--dry-run", action="store_true", help="no model calls and no writes"
@@ -75,49 +82,51 @@ def _parser() -> argparse.ArgumentParser:
         return command
 
     config = commands.add_parser("config", help="inspect configuration")
-    config_commands = config.add_subparsers(dest="config_command", required=True)
+    config_commands = config.add_subparsers(dest="config_command", required=True, metavar="COMMAND")
     show = config_commands.add_parser("show", help="resolved backends and models (never keys)")
     show.set_defaults(run=lambda _: print(load_settings().describe()))
 
     command = add(commands, "ask", _ask, "answer a question, or refuse", store=True, dry_run=True)
-    command.add_argument("question")
+    command.add_argument("question", help="the question, in plain language (quote it)")
     command.add_argument("--order", help="rungs to try, e.g. registry,grammar,generator")
     command.add_argument("--json", action="store_true", help="print the outcome as JSON")
     cli_targets.add_sql(command, target=True)
 
     command = add(commands, "resolve", _resolve, "choose a reading of an ambiguous question",
                   store=True, dry_run=True)  # fmt: skip
-    command.add_argument("answer_id")
+    command.add_argument("answer_id", help="the id of the ambiguous answer")
     command.add_argument("choice", help="the number of a candidate reading, or 'none'")
-    command.add_argument("--by", default="caller", help="who is choosing")
-    command.add_argument("--note", default="")
+    command.add_argument("--by", default="caller", help="who is choosing (default: caller)")
+    command.add_argument("--note", default="", help=NOTE_HELP)
     command.add_argument("--json", action="store_true", help="print the outcome as JSON")
 
     command = add(
         commands, "explain", _explain, "the decision trail of an answer", store=False, dry_run=False
     )
-    command.add_argument("answer_id")
+    command.add_argument("answer_id", help=ANSWER_HELP)
 
     command = add(commands, "correct", _correct, "correct a decision", store=True, dry_run=True)
-    command.add_argument("decision_id")
+    command.add_argument("decision_id", help="the decision to correct (from `shuttle explain`)")
     command.add_argument("choice", help="the right option id (true/false for a yes/no decision)")
     command.add_argument("--by", required=True, help="who is correcting")
-    command.add_argument("--note", default="")
+    command.add_argument("--note", default="", help=NOTE_HELP)
     command.add_argument("--order", help="rungs to try when recompiling")
-    command.add_argument("--no-recompile", action="store_true")
+    command.add_argument(
+        "--no-recompile", action="store_true", help="record the correction; recompute nothing"
+    )
 
     command = add(
         commands,
         "replay",
         _replay,
-        "re-run the ledger: zero model calls",
+        "re-run every recorded answer from the memory store: zero model calls",
         store=True,
         dry_run=False,
     )
     command.add_argument("--order", help="replay with this rung order in place of the recorded one")
 
     templates = commands.add_parser("templates", help="the template registry")
-    sub = templates.add_subparsers(dest="templates_command", required=True)
+    sub = templates.add_subparsers(dest="templates_command", required=True, metavar="COMMAND")
     command = add(sub, "list", _templates_list, "list templates", store=False, dry_run=False)
     command.add_argument("--graph", help="only this graph's templates")
     command = add(sub, "add", _templates_add, "register a template", store=True, dry_run=True)
@@ -126,13 +135,14 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--params", default="{}", help="JSON object of example values")
     command.add_argument("--from-answer", help="register the query of a recorded answer")
     command.add_argument("--literals", action="store_true", help="turn literals into parameters")
-    command.add_argument("--description", default="")
+    command.add_argument("--description", default="", help="what the query returns, in words")
     command.add_argument("--by", required=True, help="who or what wrote the template")
     command.add_argument("--approved-by", default="", help="approve it now, as this approver")
-    command = add(sub, "approve", _templates_approve, "approve one", store=False, dry_run=True)
-    command.add_argument("template_id")
+    command = add(sub, "approve", _templates_approve, "record a person's approval of a template",
+                  store=False, dry_run=True)  # fmt: skip
+    command.add_argument("template_id", help="the template's id (from `templates list`)")
     command.add_argument("--by", required=True, help="the person or named approver")
-    command.add_argument("--note", default="")
+    command.add_argument("--note", default="", help=NOTE_HELP)
     command = add(sub, "impact", _templates_impact, "what a rename breaks", store=True,
                   dry_run=False)  # fmt: skip
     command.add_argument("element", help="a label, a relationship type, or Owner.property")
@@ -143,17 +153,19 @@ def _parser() -> argparse.ArgumentParser:
     demo_commands = demo.add_subparsers(dest="demo_command", required=True, metavar="COMMAND")
     command = demo_commands.add_parser("generate", help="generate the company graph into a store")
     command.set_defaults(run=_demo_generate)
-    command.add_argument("--scale", choices=_scales(), default="small")
-    command.add_argument("--seed", type=int, default=7)
+    command.add_argument("--scale", choices=_scales(), default="small", help=SCALE_HELP)
+    command.add_argument("--seed", type=int, default=7, help=SEED_HELP)
     command.add_argument("--out", default="data/company.rl", help="store to write (.rl)")
     command.add_argument("--force", action="store_true", help="replace an existing store")
     command.add_argument("--dry-run", action="store_true", help="print counts; write nothing")
     command = demo_commands.add_parser("questions", help="build questions with gold Cypher")
     command.set_defaults(run=_demo_questions)
     command.add_argument("--store", required=True, help="the generated store (.rl), read-only")
-    command.add_argument("--out", default="data/questions.jsonl")
-    command.add_argument("--seed", type=int, default=7)
-    command.add_argument("--per-shape", type=int, default=8)
+    command.add_argument("--out", default="data/questions.jsonl", help="file to write (.jsonl)")
+    command.add_argument("--seed", type=int, default=7, help=SEED_HELP)
+    command.add_argument(
+        "--per-shape", type=int, default=8, help="paraphrases built per question shape (8)"
+    )
     command.add_argument("--dry-run", action="store_true", help="build and report; write nothing")
     command = demo_commands.add_parser(
         "setup", help="build data/company.rl from the committed dump and verify it"
@@ -169,7 +181,7 @@ def _parser() -> argparse.ArgumentParser:
     cli_targets.register(demo_commands)
 
     store = commands.add_parser("store", help="portable dump and load of Relate stores")
-    store_commands = store.add_subparsers(dest="store_command", required=True)
+    store_commands = store.add_subparsers(dest="store_command", required=True, metavar="COMMAND")
     command = store_commands.add_parser("dump", help="write a store to a .jsonl.gz dump")
     command.set_defaults(run=_store_dump)
     command.add_argument("store", help="the store to read (.rl), opened read-only")
@@ -294,7 +306,7 @@ def _ask(args: argparse.Namespace) -> None:
     graph = _graph(args)
     ledger = _ledger(args, settings, write=True)
     if args.dry_run:
-        print(settings.describe())
+        print(settings.describe(ledger=args.ledger))
         store = TemplateStore(ledger.conn, read_only=True)
         shortlist = candidates(
             args.question, store.list(graph.name), ask_settings.registry, graph.schema
@@ -315,7 +327,12 @@ def _resolve(args: argparse.Namespace) -> None:
     settings = load_settings()
     ledger = _ledger(args, settings, write=True)
     if args.dry_run:
+        ledger.get_answer(args.answer_id)  # an unknown id is an error here too
         offered = ledger.candidates(args.answer_id)
+        if not offered:
+            raise ConfigError(
+                f"answer {args.answer_id} is not ambiguous: there is nothing to resolve"
+            )
         print(f"dry run: would record choice {args.choice} of {len(offered)} candidates")
         for candidate in offered:
             print(f"  [{candidate['choice']}] {candidate['reading']}")
@@ -422,10 +439,12 @@ def _demo_questions(args: argparse.Namespace) -> None:
         store, args.out, args.seed, args.per_shape, dry_run=args.dry_run
     )
     answerable = [r for r in records if r["answerable"]]
+    unanswerable = [r for r in records if not r["answerable"]]
     shapes = len({r["shape_id"] for r in answerable})
+    other = len({r["shape_id"] for r in unanswerable})
     print(
-        f"{len(answerable)} answerable + {len(records) - len(answerable)} unanswerable "
-        f"questions from {shapes} shapes"
+        f"{len(records)} questions over {shapes + other} shapes: {len(answerable)} answerable "
+        f"({shapes} shapes) and {len(unanswerable)} unanswerable ({other} shapes)"
     )
     for key, value in report.items():
         if value:
@@ -452,8 +471,18 @@ def _demo_setup(args: argparse.Namespace) -> None:
         return
     print("\nNext (offline, no key):  uv run shuttle demo run")
     question = result.question or "How many customers are active?"
+    store = _relative(result.store)
     print("With your keys in .env (see README):")
-    print(f'  uv run shuttle ask --store {result.store} --ledger data/ledger.rl "{question}"')
+    ledger = store.parent / "ledger.rl"
+    print(f'  uv run shuttle ask --store {store} --ledger {ledger} "{question}"')
+
+
+def _relative(path: Path) -> Path:
+    """`path` relative to the working directory when it is below it, for hints to copy."""
+    try:
+        return Path(path).resolve().relative_to(Path.cwd().resolve())
+    except ValueError:
+        return Path(path)
 
 
 def _store_dump(args: argparse.Namespace) -> None:
@@ -502,8 +531,17 @@ def _mcp(args: argparse.Namespace) -> None:
 
     settings = load_settings()
     ledger = _ledger(args, settings, write=True)
+    # Start without keys: the read-only tools need none; a tool that needs a model then
+    # returns a refusal naming the missing variable.
+    provider = build_provider(settings, ledger.iter_decisions(), lazy_generate=True,
+                              lazy_decide=True)  # fmt: skip
+    missing = settings.missing_keys()
+    if missing:
+        print(f"shuttle mcp: {' and '.join(missing)} not set: schema, templates, explain, why, "
+              "impact, drift and plan work; ask, ask_compound, resolve and correct refuse when "
+              "they need a model call", file=sys.stderr)  # fmt: skip
     server = build_server(
-        _graph(args), ledger, _provider(settings, ledger), _ask_settings(args, settings),
+        _graph(args), ledger, provider, _ask_settings(args, settings),
         others=cli_targets.sql_graphs(args),
     )  # fmt: skip
     server.run("stdio")
@@ -524,7 +562,23 @@ def _replay(args: argparse.Namespace) -> None:
     print(f"{len(report.items)} answers replayed, {len(report.diverged)} diverged, "
           f"{report.model_calls} model calls")  # fmt: skip
     if report.diverged:
-        raise ShuttleError(f"replay diverged on {len(report.diverged)} answers")
+        raise ShuttleError(f"replay diverged on {len(report.diverged)} answers{notes_hint(args)}")
+
+
+def notes_hint(args: argparse.Namespace) -> str:
+    """Why a replay may diverge: schema notes found beside the store change every decision
+    state, so a memory store recorded without them (the demo's) does not replay with them."""
+    from shuttle.graph.schema import notes_beside
+
+    if os.environ.get("SHUTTLE_SCHEMA_NOTES", "").strip():
+        return ""
+    notes = notes_beside(args.store)
+    if notes is None:
+        return ""
+    return (
+        f" (schema notes from {notes} were attached; a memory store recorded without them, "
+        "such as the demo's, replays with SHUTTLE_SCHEMA_NOTES=off)"
+    )
 
 
 def _templates_list(args: argparse.Namespace) -> None:

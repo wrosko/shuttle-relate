@@ -25,8 +25,9 @@ from shuttle.pipeline import explain as pipeline_explain
 from shuttle.pipeline import resolve as pipeline_resolve
 from shuttle.plan import CompoundSettings, ask_compound
 from shuttle.plan.cross import CrossSettings, ask_cross
+from shuttle.plan.model import CompoundAnswer
 from shuttle.present import outcome_dict, template_dict
-from shuttle.targets.router import ask_routed, pick
+from shuttle.targets.router import SEVERAL, ask_routed, pick
 
 INSTRUCTIONS = (
     "Ask plain-language questions of one graph database. Call `schema` once if you need to know "
@@ -38,9 +39,10 @@ INSTRUCTIONS = (
 
 INSTRUCTIONS_SEVERAL = (
     " This server answers over several data stores ({names}); the graph's memory maps all of "
-    "them. `ask` chooses the store itself unless you name one in `target`; a question that "
-    "needs facts from more than one store goes to `ask_compound`, which runs each step on its "
-    "store and joins the results (`joins` in the result)."
+    "them. `ask` chooses the store itself unless you name one in `target`. When `ask` finds "
+    "that no single store's stored queries answer a question that spans stores, it plans it "
+    "across them and returns `status: planned` with the steps and `joins`, as `ask_compound` "
+    "does; `ask_compound` runs each step on its store and joins the results."
 )
 TARGET = (
     " Optional `target`: the name of one store when several are served (see `schema`); leave "
@@ -205,6 +207,8 @@ def build_server(
 
         def run() -> dict[str, Any]:
             outcome = ask_routed(question, stores, ledger, provider, settings, target=target)
+            if isinstance(outcome, CompoundAnswer):  # no one store answered: planned across
+                return {"store": SEVERAL, "status": "planned", **_plain(outcome.bundle)}
             return {"store": outcome.question.graph, **outcome_dict(outcome)}
 
         return guarded(run)

@@ -4,6 +4,14 @@ One decision call: the state holds the compact schema of every store, the option
 store names plus "several". The choice is a recorded decision that the answer rests on, so
 `why` shows it. With a single store nothing here runs and nothing is asked: the path is
 exactly the single-store `ask`.
+
+When the decision says "several", the question may still be one lookup that more than one
+store could plausibly hold ("which customers ..."). Before planning across stores, each
+store's registry is tried in turn, most probable store first (registry only: no writer is
+paid on a guess). The first stored template that answers wins. Only when none does is the
+question handed to the cross-store plan runner (`shuttle.plan.cross.ask_cross`). Each try and
+the hand-off are recorded as rule decisions (method "local") on the question, so the ledger
+and `why` say how the answer was reached.
 """
 
 from __future__ import annotations
@@ -12,12 +20,16 @@ import dataclasses
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from shuttle.contracts import (
     Ambiguous,
     Answer,
+    DecisionAnswer,
     DecisionQuestion,
+    DecisionResult,
     DecisionType,
+    Method,
     Option,
     Question,
     Refusal,
@@ -25,9 +37,12 @@ from shuttle.contracts import (
 )
 from shuttle.errors import ConfigError
 from shuttle.graph.ledger import Ledger
-from shuttle.pipeline import AskSettings, Graph, Recorder, ask
+from shuttle.pipeline import REGISTRY, AskSettings, Graph, Recorder, ask
 from shuttle.providers.base import Provider
 from shuttle.registry.match import STATE_GUARD
+
+if TYPE_CHECKING:
+    from shuttle.plan.model import CompoundAnswer
 
 SEVERAL = "several"
 ROUTE_INSTRUCTIONS = (
@@ -37,6 +52,12 @@ ROUTE_INSTRUCTIONS = (
     "region or another attribute kept there) and figures about them kept in another."
 )
 MIN_PROBABILITY = 0.5  # below this the choice of store is not trusted (unmeasured default)
+FALLBACK = "fallback"  # the slot of the rule decisions taken after a "several"
+PLAN = "plan"  # the fallback's last option: hand the question to the cross-store plan runner
+FALLBACK_INSTRUCTIONS = (
+    "Rule, not a model: the store decision said 'several'. Try the registry of each store in "
+    "order of the decision's probability; plan across stores only if none answers."
+)
 
 
 @dataclass(frozen=True)
@@ -104,12 +125,16 @@ def ask_routed(
     target: str | None = None,
     record: bool = True,
     min_probability: float = MIN_PROBABILITY,
-) -> Answer | Refusal | Ambiguous:
+    fallback: bool = True,
+) -> Answer | Refusal | Ambiguous | CompoundAnswer:
     """`ask` over the named store, or over the store a decision model chooses.
 
     With one store, or with `target` given, this is `shuttle.pipeline.ask` on that store and
-    nothing else. Otherwise one decision picks the store; "several" (or an untrusted choice)
-    is refused with a reason that says to use `ask_compound`: one query cannot span stores.
+    nothing else. Otherwise one decision picks the store. An untrusted choice is refused with a
+    reason. On "several", with `fallback` (the default) each store's registry is tried in turn
+    and, if none answers, the question goes to the cross-store plan runner, which returns a
+    `CompoundAnswer`; without `fallback`, "several" is refused with a reason that says to use
+    `ask_compound`.
     """
     if target:
         return ask(question, pick(graphs, target), ledger, provider, settings, record=record)
@@ -128,6 +153,8 @@ def ask_routed(
             record=record, prior_decisions=routing.decision_ids,
         )  # fmt: skip
         return dataclasses.replace(outcome, cost_usd=outcome.cost_usd + routing.cost_usd)
+    if routing.target == SEVERAL and fallback:
+        return _fall_back(question, graphs, ledger, provider, settings, routing, asked, record)
     if routing.target == SEVERAL:
         reason = RefusalReason.UNSUPPORTED_TARGET
         detail = (
@@ -148,3 +175,75 @@ def ask_routed(
         return refusal
     stored = ledger.record_answer(refusal)
     return dataclasses.replace(refusal, answer_id=stored.id)
+
+
+def fallback_order(graphs: Sequence[Graph], routing: Routing) -> list[str]:
+    """The stores to try after a "several": by the routing decision's probability for each,
+    highest first; stores it gave no probability keep their configured order, last."""
+    names = [g.name for g in graphs]
+    p = {name: prob for name, prob in routing.probabilities if name in names}
+    return sorted(names, key=lambda name: (name not in p, -p.get(name, 0.0), names.index(name)))
+
+
+def _fall_back(
+    question: str,
+    graphs: Sequence[Graph],
+    ledger: Ledger,
+    provider: Provider,
+    settings: AskSettings | None,
+    routing: Routing,
+    asked: Question,
+    record: bool,
+) -> Answer | Refusal | Ambiguous | CompoundAnswer:
+    from shuttle.plan.cross import CrossSettings, ask_cross  # the plan runner imports this module
+
+    settings = settings or AskSettings()
+    order = fallback_order(graphs, routing)
+    registry_only = dataclasses.replace(settings, order=(REGISTRY,))
+    cost = routing.cost_usd
+    tried: list[str] = []
+    for name in order:
+        rule = _record_rule(ledger, asked, order, name, tried, record)
+        outcome = ask(
+            question, pick(graphs, name), ledger, provider, registry_only,
+            record=record, prior_decisions=(*routing.decision_ids, *rule),
+        )  # fmt: skip
+        cost += outcome.cost_usd
+        tried.append(name)
+        if isinstance(outcome, Answer):
+            return dataclasses.replace(outcome, cost_usd=cost)
+    rule = _record_rule(ledger, asked, order, PLAN, tried, record)
+    cross = CrossSettings(ask=settings)
+    planned = ask_cross(question, graphs, ledger, provider, cross, record=record)
+    note = (
+        f"the store decision said several stores; no stored template of {', '.join(tried)} "
+        "answered it alone, so it was planned across stores"
+    )
+    return dataclasses.replace(
+        planned,
+        cost_usd=planned.cost_usd + cost,
+        decision_ids=(*routing.decision_ids, *rule, *planned.decision_ids),
+        notes=(note, *planned.notes),
+    )
+
+
+def _record_rule(
+    ledger: Ledger,
+    asked: Question,
+    order: Sequence[str],
+    choice: str,
+    tried: Sequence[str],
+    record: bool,
+) -> tuple[str, ...]:
+    """Record one step of the fallback as a rule decision on the routed question; its id."""
+    if not record:
+        return ()
+    options = (*(Option(name, f"the registry of store {name}") for name in order),
+               Option(PLAN, "plan across stores"))  # fmt: skip
+    rule = DecisionQuestion(FALLBACK, DecisionType.CHOICE, FALLBACK_INSTRUCTIONS, options)
+    state = f"Store decision: {SEVERAL}\nAlready tried: {', '.join(tried) or 'none'}"
+    answer = DecisionAnswer(
+        FALLBACK, DecisionType.CHOICE, choice, 1.0, ((choice, 1.0),), method=Method.LOCAL
+    )
+    stored = ledger.record_decisions(asked, state, (rule,), DecisionResult((answer,), "", ""))
+    return tuple(d.id for d in stored)

@@ -44,6 +44,28 @@ class LazyGenerate(LocalEmbedding):
         return self._inner.generate(prompt, schema)
 
 
+class LazyDecide(LocalEmbedding):
+    """A `decide` backend built on first use, so a server can start and serve its read-only
+    tools without a key. A missing key surfaces as a ProviderError that names the variable."""
+
+    def __init__(self, name: str, model: str, build: Any):
+        self.name = name
+        self.model = model
+        self._build = build
+        self._inner: Provider | None = None
+
+    def decide(self, state: str, questions: tuple[DecisionQuestion, ...]) -> DecisionResult:
+        if self._inner is None:
+            try:
+                self._inner = self._build()
+            except MissingKeyError as exc:
+                raise ProviderError(str(exc)) from None
+        return self._inner.decide(state, questions)
+
+    def generate(self, prompt: Prompt, schema: Mapping[str, Any]) -> GenerationResult:
+        raise ProviderError(f"the {self.name} backend only supports decide, not generate")
+
+
 class RoutedProvider(LocalEmbedding):
     """One Provider made of a `decide` backend and a `generate` backend."""
 
@@ -64,12 +86,14 @@ def build_provider(
     replay_records: Iterable[DecisionRecord] | None = None,
     *,
     lazy_generate: bool = False,
+    lazy_decide: bool = False,
 ) -> RoutedProvider:
     """The provider the configuration asks for.
 
     Raises MissingKeyError (naming the variable) when a live backend has no key. Replay
     backends need `replay_records`, normally `Ledger.iter_decisions()`. With `lazy_generate`
-    a live generate backend is built only when first called.
+    a live generate backend is built only when first called; `lazy_decide` does the same for a
+    live decide backend.
     """
     shared: dict[str, Provider] = {}
 
@@ -92,7 +116,14 @@ def build_provider(
             return shared["replay"]
         raise ConfigError(f"unknown backend {name!r}")
 
-    decider = backend(settings.decide_backend, settings.decide_model)
+    if lazy_decide and settings.decide_backend == "openrouter":
+        decider: Provider = LazyDecide(
+            "openrouter",
+            settings.decide_model,
+            lambda: backend("openrouter", settings.decide_model),
+        )
+    else:
+        decider = backend(settings.decide_backend, settings.decide_model)
     if lazy_generate and settings.generate_backend == "anthropic":
         generator: Provider = LazyGenerate(
             "anthropic",

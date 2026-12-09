@@ -10,13 +10,15 @@ dataset, and any resemblance to real entities is coincidence.
 | File | What | Size |
 | --- | --- | --- |
 | `company-small.jsonl.gz` | portable dump of the small-scale graph (5,098 nodes, 9,250 relationships), with index and constraint statements and verification hashes | about 0.15 MB |
-| `questions.jsonl` | 451 answerable questions with gold read-only Cypher, 75 shapes, plus 32 unanswerable ones (`answerable: false`) | about 0.33 MB |
+| `questions.jsonl` | 483 questions over 107 shapes: 451 answerable questions with gold read-only Cypher over 75 shapes, plus 32 unanswerable ones (`answerable: false`, one shape each) | about 0.33 MB |
 | `finance.manifest.json` | row counts and table hashes of the SQL store `demo setup` generates (`finance.sqlite`: billing accounts, payments, daily usage and NPS responses for the same customers; 4 tables, 4,919 rows, 0.37 MB, git-ignored) | under 1 kB |
 | `questions-sql.jsonl` | 45 SQL-only questions with gold SQLite SQL, 12 shapes | 24 kB |
 | `questions-cross.jsonl` | 20 cross-store questions, 5 shapes: the gold graph query, the gold SQL fed with its customer ids, and the joined gold rows | 33 kB |
+| `questions.required.json` | the columns each question shape must return, used by the required-columns scorer in `src/shuttle/evaluation.py` | |
+| `company.schema-notes.toml` | what labels, relationship types and properties mean; attached to the schema the models see when a store of that name is opened (the shipped recording was made without it) | |
 | `SCHEMA.md` | labels, properties and relationship types | |
 | `demo/script.json` | the questions of the nine-step demo (`shuttle demo run`) | under 1 kB |
-| `demo/decisions.jsonl`, `demo/generations.jsonl`, `demo/manifest.json` | the recorded demo run: 16 decision-model calls, 4 writer calls, and the result of every step | about 33 kB |
+| `demo/decisions.jsonl`, `demo/generations.jsonl`, `demo/manifest.json` | the recorded demo run: 14 decision-model calls, 4 writer calls, and the result of every step | about 34 kB |
 
 `.rl` stores (`data/company.rl`) are built locally and git-ignored, as are results and any other
 generated files.
@@ -54,7 +56,7 @@ How the shipped recording was made (2026-12-09):
 uv run shuttle demo record --cached-writers
 ```
 
-- The 16 decision calls (`google/gemini-decision-1`, OpenRouter) were made by that run.
+- The 14 decision calls (`google/gemini-decision-1`, OpenRouter) were made by that run.
 - The 4 writer calls are real `claude-opus-5-5` and `claude-haiku-5-5` responses to the same
   prompts, byte for byte, recorded earlier the same day by `scripts/stream.py` and served from
   its response cache. `--cached-writers` makes no Anthropic call: a writer prompt the cache

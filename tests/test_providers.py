@@ -461,6 +461,14 @@ def test_lazy_generate_turns_a_missing_key_into_a_provider_error(tmp_path):
         provider.generate(Prompt("s", "c"), OUT_SCHEMA)
 
 
+def test_lazy_decide_lets_a_server_start_without_a_key(tmp_path):
+    settings = _settings(tmp_path, SHUTTLE_GENERATE_BACKEND="fake")
+    provider = build_provider(settings, lazy_decide=True)  # no OPENROUTER_API_KEY: still built
+    with pytest.raises(ProviderError, match="OPENROUTER_API_KEY is not set"):
+        provider.decide("s", (START,))
+    assert settings.missing_keys() == ["OPENROUTER_API_KEY"]
+
+
 def test_an_exhausted_account_is_a_typed_one_line_quota_error():
     import anthropic
 

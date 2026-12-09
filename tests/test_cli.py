@@ -104,6 +104,11 @@ def test_errors_print_one_line(env, capsys, tmp_path):
            "--by", "t", *env]  # fmt: skip
     assert main(bad) == 2
     assert "label Nope" in capsys.readouterr().err
+    # a dry run checks what it can: an unknown answer id is the same one-line error
+    assert main(["ask", "Who directed The Matrix?", *env]) == 0
+    capsys.readouterr()
+    assert main(["resolve", "nope", "1", *env, "--dry-run"]) == 2
+    assert "no answer with id 'nope'" in capsys.readouterr().err
 
 
 def test_a_provider_out_of_budget_prints_one_line(env, capsys, monkeypatch):

@@ -15,12 +15,14 @@ from shuttle.graph.plans import PlanStore
 from shuttle.plan import CompoundSettings, ask_compound, replay_plans
 from shuttle.registry import candidates
 
+JSON_HELP = "print the result as JSON"
+
 
 def register(commands: Any, add: Any) -> None:
     """Add the commands to the parser. `add` is the helper `shuttle.cli` uses for its own."""
     text = "answer a question that may need several lookups"
     command = add(commands, "compound", _compound, text, store=True, dry_run=True)
-    command.add_argument("question")
+    command.add_argument("question", help="the question, in plain language (quote it)")
     command.add_argument("--order", help="rungs to try for each sub-question")
     command.add_argument("--json", action="store_true", help="print the bundle as JSON")
     command.add_argument("--synthesize", action="store_true", help="add a prose answer")
@@ -31,27 +33,27 @@ def register(commands: Any, add: Any) -> None:
                          help="how a cross-store plan joins a fed step to its source")  # fmt: skip
 
     command = add(commands, "why", _why, "what an answer rests on", store=False, dry_run=False)
-    command.add_argument("answer_id")
-    command.add_argument("--json", action="store_true")
+    command.add_argument("answer_id", help="an answer id, as printed by `ask` or `--json`")
+    command.add_argument("--json", action="store_true", help=JSON_HELP)
 
     command = add(commands, "impact", _impact, "what a schema element's rename reaches",
                   store=False, dry_run=False)  # fmt: skip
     command.add_argument("element", help="a label, a relationship type, or Owner.property")
-    command.add_argument("--graph", help="graph name")
+    command.add_argument("--graph", help="the store's name in the memory store")
     command.add_argument("--store", help="the graph's store (its file name is the graph name)")
-    command.add_argument("--json", action="store_true")
+    command.add_argument("--json", action="store_true", help=JSON_HELP)
     cli_targets.add_sql(command)
 
     text = "diff the live schema against the stored snapshot"
     command = add(commands, "drift", _drift, text, store=True, dry_run=True)
-    command.add_argument("--json", action="store_true")
+    command.add_argument("--json", action="store_true", help=JSON_HELP)
     cli_targets.add_sql(command)
 
     plan = commands.add_parser("plan", help="recorded plans of compound questions")
-    sub = plan.add_subparsers(dest="plan_command", required=True)
+    sub = plan.add_subparsers(dest="plan_command", required=True, metavar="COMMAND")
     command = add(sub, "show", _plan_show, "a plan's steps", store=False, dry_run=False)
-    command.add_argument("plan_id")
-    command.add_argument("--json", action="store_true")
+    command.add_argument("plan_id", help="a plan id (from `plan list` or `compound`)")
+    command.add_argument("--json", action="store_true", help=JSON_HELP)
     command = add(sub, "list", _plan_list, "recorded plans", store=False, dry_run=False)
     command.add_argument("--graph", help="only this graph's plans")
     add(sub, "replay", _plan_replay, "re-derive every plan: zero model calls", store=True,
@@ -75,7 +77,7 @@ def _compound(args: argparse.Namespace) -> None:
     if args.dry_run:
         from shuttle.graph import TemplateStore
 
-        print(settings.describe())
+        print(settings.describe(ledger=args.ledger))
         store = TemplateStore(ledger.conn, read_only=True)
         servable = candidates(
             args.question, store.list(graph.name), ask_settings.registry, graph.schema
@@ -178,6 +180,13 @@ def _impact(args: argparse.Namespace) -> None:
     print(f"{len(reach['templates'])} templates, {len(reach['answers'])} past answers and "
           f"{len(reach['plans'])} plans depend on {args.element}"
           + (f" (via {', '.join(sorted(reach['via']))})" if reach["via"] else ""))  # fmt: skip
+    if not reach["templates"]:
+        print(f"(no stored template of {graph} uses {args.element}; names are case-sensitive: "
+              "Label, REL_TYPE or Label.property)")  # fmt: skip
+
+
+def _n(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
 
 
 def _drift(args: argparse.Namespace) -> None:
@@ -213,8 +222,8 @@ def _print_drift(report: drift.DriftReport) -> None:
     verb = "would be demoted" if report.dry_run else "demoted (no longer served)"
     for item in report.demoted:
         print(f"{verb}: {item.template_id}  uses {', '.join(item.gone)}  "
-              f"({item.answers} past answers)  {item.question}")  # fmt: skip
-    print(f"{len(report.demoted)} templates {verb}"
+              f"({_n(item.answers, 'past answer')})  {item.question}")  # fmt: skip
+    print(f"{_n(len(report.demoted), 'template')} {verb}"
           + ("" if report.dry_run else f"; new snapshot {report.snapshot_id}"))  # fmt: skip
 
 
@@ -269,4 +278,5 @@ def _plan_replay(args: argparse.Namespace) -> None:
     print(f"{len(report.items)} plans replayed, {len(report.diverged)} diverged, "
           f"{report.model_calls} model calls")  # fmt: skip
     if report.diverged:
-        raise ShuttleError(f"plan replay diverged on {len(report.diverged)} plans")
+        hint = cli.notes_hint(args)
+        raise ShuttleError(f"plan replay diverged on {len(report.diverged)} plans{hint}")

@@ -1,13 +1,17 @@
 # MCP server
 
-`shuttle mcp` serves one graph and one ledger to an AI agent over MCP (stdio). The agent asks
-plain-language questions; shuttle answers from stored query templates or a freshly written
-query, and says how much to trust each answer. Every result is a JSON object; every error is
-one line.
+`shuttle mcp` serves one graph and one memory store to an AI agent over MCP (stdio). The agent
+asks plain-language questions; shuttle answers from stored query templates or a freshly
+written query, and says how much to trust each answer. Every result is a JSON object; every
+error is one line.
 
 ```
-shuttle mcp --store GRAPH.rl --ledger LEDGER.rl [--graph NAME]
+uv run shuttle mcp --store GRAPH.rl --ledger MEMORY.rl [--graph NAME] [--sql [NAME=]PATH ...]
 ```
+
+The server starts without keys. It then prints one line to stderr naming the missing
+variables; the read-only tools (`schema`, `templates`, `explain`, `why`, `impact`, `drift`,
+`plan`) work, and a tool call that needs a model returns a refusal naming the variable.
 
 ## Tools
 
@@ -27,11 +31,13 @@ shuttle mcp --store GRAPH.rl --ledger LEDGER.rl [--graph NAME]
 
 ## What trust means
 
-- `high`: the caller chose the reading, or a named approver approved it, or two writers agreed
-  and it was reused 3 times, each passing the result check, without contradiction.
-- `medium`: two independent query writers returned the same rows.
+- `high`: the caller chose the reading with `resolve`; or a person recorded an approval; or two
+  writers agreed and the template was then reused 3 times, each passing the result check,
+  without a contradiction.
+- `medium`: two independent query writers returned the same rows. A schema change since the
+  template was written caps trust here.
 - `low`: nothing confirms it, or a contradiction, correction or schema change is newer than the
-  confirmation. Treat it as unconfirmed and say so.
+  confirmation, or a schema element it uses is gone. Treat it as unconfirmed and say so.
 
 ## Claude Code
 
@@ -40,6 +46,11 @@ From the repository root (`uv run shuttle demo setup` builds `data/company.rl`):
 ```
 claude mcp add shuttle -- uv run shuttle mcp --store data/company.rl --ledger data/ledger.rl
 ```
+
+Without keys, start from the demo's memory store instead, which already holds templates,
+plans and evidence: run `uv run shuttle demo run --workdir data/demo-run` once and pass
+`--ledger data/demo-run/memory.rl`. Questions the demo asked are then answered with no model
+call.
 
 Or in `.mcp.json` at the project root, with relative paths:
 
@@ -54,9 +65,7 @@ Or in `.mcp.json` at the project root, with relative paths:
 }
 ```
 
-`data/ledger.rl` is created on first use and is git-ignored. To start from a memory store that
-already holds templates, plans and evidence, keep the demo's:
-`uv run shuttle demo run --workdir data/demo-run` and pass `--ledger data/demo-run/memory.rl`.
+`data/ledger.rl` is created on first use and is git-ignored.
 
 ## Other MCP clients
 
@@ -65,8 +74,8 @@ Any client that starts a stdio server: command `uv`, args
 directory the repository root, `env` optional (for example `SHUTTLE_DECIDE_BACKEND`).
 
 Keys go in the `.env` file (see `.env.example`), never in `.mcp.json`. shuttle finds `.env`
-from any working directory. Replay mode needs no key:
-`SHUTTLE_DECIDE_BACKEND=replay SHUTTLE_GENERATE_BACKEND=replay`.
+from any working directory. Replay mode serves only judgments the memory store already holds
+and needs no key: `SHUTTLE_DECIDE_BACKEND=replay SHUTTLE_GENERATE_BACKEND=replay`.
 
 ## Approval
 
@@ -80,7 +89,9 @@ step. A person may inspect or override with the CLI (`shuttle explain`, `shuttle
 Started with `--sql [NAME=]PATH` (repeatable), the server also answers over SQLite files,
 read-only. `ask`, `ask_compound` and `schema` then accept an optional `target`: the name of
 one store (`schema` lists them in `stores`). With `target` empty, `ask` asks one routing
-decision and returns `store` with the outcome (or refuses when the question needs several
-stores: use `ask_compound`), and `ask_compound` plans across every store and returns `joins`
-(the combined rows of a step fed by another step's result). `impact` takes the same
-`target`. Without `--sql` every tool behaves as described above.
+decision and returns `store` with the outcome. When that decision says the question needs
+several stores, `ask` tries each store's stored templates (most probable store first); if
+none answers, it plans the question across the stores and returns `status: "planned"`,
+`store: "several"` and the same fields as `ask_compound`. `ask_compound` plans across every
+store and returns `joins` (the combined rows of a step fed by another step's result).
+`impact` takes the same `target`. Without `--sql` every tool behaves as described above.

@@ -1,0 +1,255 @@
+# Reference
+
+How shuttle answers a question, every command, the Python entry points, the demo data and
+the repository layout. The [README](../README.md) is the overview; measured results are in
+[measurements.md](measurements.md); the MCP tools are in [mcp.md](mcp.md).
+
+## How a question is answered
+
+`ask` tries a list of rungs in order and stops at the first one that produces a query that
+runs. The order is a setting (`SHUTTLE_ORDER`, or `--order`); the default is
+`registry,generator`:
+
+1. **registry**: stored, parameterised query templates in the memory store. One decision
+   picks a template or "none" from the whole registry (compact schema and one line per
+   template in the state; a hybrid shortlist only above 150 templates); a match below
+   p = 0.90 is not used. One more call fills every parameter from options drawn from the
+   graph, the schema or the question. A match below p = 0.97 gets a result check (question,
+   query, a few rows) and falls through if it fails.
+2. **generator**: the miss path (`src/shuttle/misspath/`). First one decision asks whether the
+   schema can answer the question at all; if not, a refusal, and no writer is paid. Otherwise
+   two writers each return a query, its parameters and a one-sentence reading of the question.
+   Each query must be read-only, name only schema elements that exist, and run within the
+   timeout; a writer gets one repair turn after an error or an empty result. If both results
+   hold the same rows (columns in any order; one may show extra columns) the answer is served
+   and the query is registered as a template, literals turned into parameters. If they differ
+   the outcome is `ambiguous`: both readings with a preview of their rows, and the caller picks
+   one with `resolve`. A writer is paid once per prompt: asking again reads the memory store.
+3. **grammar** (optional, off by default): a decision model picks from schema-derived menus
+   and a pure compiler writes the query.
+
+If no rung answers, the result is a refusal with a reason and what is missing. Every decision,
+generation, query, outcome and the settings in force are nodes in the memory store; `replay`
+re-runs all of it, writers and agreement included, with no model call.
+
+### Trust
+
+No person needs to approve anything. Approval is evidence, stored as `Evidence` nodes
+attached to a template, and the trust level is computed from it each time the template is
+served (`src/shuttle/trust.py`):
+
+| level | rule |
+| --- | --- |
+| low | no positive evidence stands (none yet, or a contradiction or correction is newer than all of it), or a schema element the template uses is gone |
+| medium | two independent writers agreed on the result |
+| high | the calling agent chose this reading with `resolve`; or a person recorded an approval (`templates approve`); or writer agreement plus 3 later reuses whose results passed the result check, without a contradiction |
+
+A schema change since the template was written caps it at medium. Negative evidence is a
+**contradiction** (two answers from the same template and parameter values differ) or a
+**correction** (`correct` on a decision the template came from); either demotes the template
+to low until new positive evidence arrives. The registry serves templates at or above
+`SHUTTLE_MIN_TRUST` (default medium). `proposed`/`approved` is derived: approved means medium
+or higher. Every answer carries `trust`, `trust_reasons`, `path` (`registry` or `writer`),
+`reading` and `reused`. Single-writer mode and `SHUTTLE_ON_DISAGREE=serve_primary` serve
+answers at low trust and do not approve them.
+
+### Compound questions
+
+`shuttle compound` (Python: `shuttle.plan.ask_compound`) takes one question and returns every
+sub-answer with its path, trust, reading and rows as one machine-readable bundle. It writes a
+prose answer only with `--synthesize`: the caller is an agent.
+
+1. **route** (one decision call): is the question compound, and which registered template does
+   lookup 1..6 (one `choice` per lookup over the template list, plus "none" and "unlisted").
+2. **expand** (one decision call): which grounded values the question gives for each routed
+   template's parameters, one yes/no per value, so "compare A and B" becomes the same lookup
+   twice. A parameter with no value in the question is filled from an earlier step's rows by
+   one more decision.
+3. Each sub-question, phrased as the template's own question with the values in place, goes
+   through `ask` (registry, then writers, then refusal), so it is recorded, explained and
+   reused like any other answer.
+4. Only when a part has no template or cannot be instantiated does one `generate` call
+   (`claude-haiku-5-5`) write the sub-questions, with `{{s1.column}}` placeholders for values
+   an earlier step finds.
+
+The plan is stored as a graph: `(:Plan)-[:PLANS]->(:Question)`,
+`(:Plan)-[:HAS_STEP]->(:Step)-[:ANSWERED_BY]->(:Answer)`, `(:Step)-[:DEPENDS_ON]->(:Step)`,
+`(:Step)-[:ROUTED_TO]->(:Template)`, `(:Plan)-[:RESTS_ON]->(:Decision)`. A judgment the memory
+store already holds for the same state is served from it, so asking a compound question again
+makes no model call while the registry is unchanged.
+
+### Provenance and drift
+
+`why`, `impact`, the "what to recompute after a correction" query and the plan DAG are each
+one Cypher statement over the memory store (`src/shuttle/graph/provenance.py`).
+
+`drift` keeps a snapshot of the data graph's schema in the memory store as `SchemaElement`
+nodes (the same nodes templates point at with `USES`), with a description and sampled values
+for every property. A later run diffs the live schema against it, proposes renames (a removed
+and an added property of one owner whose sampled values overlap by 80% or more), records
+"contradiction" evidence by `schema-drift` on every template that uses a removed element (its
+trust drops to low and `ask` stops serving it), marks the elements as gone and takes a new
+snapshot. `--dry-run` only reads.
+
+For large registries a hybrid shortlist runs before the template decision
+(`src/shuttle/graph/retrieval.py`): one Cypher statement that fuses a full-text `SEARCH`, a
+vector `SEARCH` and a schema-graph source by reciprocal rank, with the servable filter applied
+before each `LIMIT`. It is used only above 150 templates; below that the decision model sees
+every template, which measured best. Embeddings are local and optional:
+`uv sync --extra embed` installs `model2vec` (`minishlab/potion-base-8M`, 256 dimensions);
+without it a deterministic hashed bag of words stands in.
+
+### More than one store
+
+- **Targets.** `src/shuttle/targets/` holds a `Target` protocol (`describe`,
+  `check_read_only`, `run`, `values`, a `dialect`). The Relate behaviour sits behind it
+  unchanged; `SqliteTarget` is the second implementation (standard-library `sqlite3`). SQL
+  text is only in `targets/sqlite.py` (and the demo's gold queries in `targets/demo_sql.py`);
+  Cypher stays in `graph/`.
+- **Read-only SQL.** The file is opened with `mode=ro`; the session sets `query_only`, turns
+  `trusted_schema` off and allows no attached database; an authorizer permits only `SELECT`,
+  reads of the main database and functions outside a denylist; the statement must be one
+  `SELECT`/`WITH` statement with named parameters only. Values are always bound. A progress
+  handler enforces the statement timeout; results are capped.
+- **The schema map.** `shuttle drift --sql` snapshots the SQL schema into the memory graph:
+  tables as label elements, columns as property elements, foreign keys as relationship
+  elements with `REFERENCES` between their tables, every element tied to its `(:Target)`.
+  Columns whose sampled identifiers are all values of one graph property get a proposed
+  `JOINS_TO` edge (`payments.customer_id` to `Customer.id` in the demo).
+- **Routing.** With more than one store, one decision chooses the store from compact schema
+  descriptions, or says the question needs several. A low-confidence choice is a refusal that
+  names the stores. On "several", `ask` tries each store's registry in turn (most probable
+  first, registry only), and if no stored template answers, hands the question to the
+  cross-store plan runner. Each try and the hand-off are recorded as rule decisions
+  (`slot: fallback`, method `local`) that the answer rests on, so `why` shows them.
+- **Writers.** For a SQL store the writers get the SQL dialect rules and the tables in the
+  cached part of the prompt and return SQLite SQL with named parameters. The prompts of the
+  Relate-only path are byte-for-byte unchanged.
+- **Cross-store plans.** `shuttle compound --sql ...` routes the parts of a question over the
+  stored templates of every store. A step whose template takes a list parameter is fed from
+  the column of an earlier step's result, and the two results are joined in Python on that key
+  (`--join inner|left`). The join is a `(:Join)` node in the plan graph with `LEFT`/`RIGHT`
+  steps and `ON_KEY` schema elements. A part with no template is reported, not written.
+- **Limits.** SQLite only; one join kind per plan and sequential feeds only; join-key
+  proposals come from sampled value overlap and stay "proposed"; the SQL reader is
+  conservative, so a column in an unusual construct is linked through its table only.
+
+## Commands
+
+Every command prints one line and exits non-zero on a user error. Every command that writes
+takes `--dry-run` (no model calls, no writes). `--ledger` names the memory store (a `.rl`
+file); it defaults to `$SHUTTLE_LEDGER`. `shuttle COMMAND --help` lists every option.
+
+```sh
+export SHUTTLE_LEDGER=data/ledger.rl                 # or pass --ledger to each command
+uv run shuttle templates add --store data/company.rl --by me --approved-by me --literals \
+    --question "Who is on call for kiln-api?" \
+    --cypher "MATCH (e:Employee)-[:ON_CALL_FOR]->(s:Service {name: 'kiln-api'}) RETURN e.name AS name"
+uv run shuttle templates list
+uv run shuttle templates approve TEMPLATE_ID --by me
+uv run shuttle templates impact Service.name --store data/company.rl   # what a rename breaks
+uv run shuttle ask "Who is on call for cobble-queue?" --store data/company.rl [--order registry,grammar] [--json]
+uv run shuttle resolve ANSWER_ID 1 --store data/company.rl   # choose reading 1 of an ambiguous answer
+uv run shuttle explain ANSWER_ID                    # the query and every decision behind it
+uv run shuttle correct DECISION_ID CHOICE --by me --store data/company.rl   # supersede + recompile
+uv run shuttle replay --store data/company.rl       # re-run every recorded answer: zero model calls
+uv run shuttle compound "Compare the headcount per role of Identity and Billing Systems." \
+    --store data/company.rl [--json] [--synthesize] [--no-proposer]
+uv run shuttle plan list
+uv run shuttle plan show PLAN_ID                    # the step DAG: dependencies, reuse, trust
+uv run shuttle plan replay --store data/company.rl  # re-derive every plan: zero model calls
+uv run shuttle why ANSWER_ID [--json]               # decisions, template, evidence, schema elements, plans
+uv run shuttle impact Customer.region --store data/company.rl   # templates, past answers and plans it reaches
+uv run shuttle drift --store data/company.rl [--dry-run]        # diff the live schema against the snapshot
+uv run shuttle mcp --store data/company.rl          # the same tools for an AI agent: docs/mcp.md
+uv run shuttle ui --ledger data/ledger.rl --store data/company.rl   # the explorer on your memory store
+```
+
+Schema notes: a `<store>.schema-notes.toml` beside a store (the demo ships
+`data/company.schema-notes.toml`) is attached to the schema the models see. The recorded demo
+was made without notes, so to replay the demo's memory store from the command line set
+`SHUTTLE_SCHEMA_NOTES=off`:
+`SHUTTLE_SCHEMA_NOTES=off uv run shuttle replay --store data/company.rl --ledger data/demo-run/memory.rl`.
+
+From Python: `shuttle.pipeline.ask(question, graph, ledger, provider, settings)` returns an
+`Answer`, a `Refusal` or an `Ambiguous`; `resolve(answer_id, choice, graph, ledger)`,
+`explain`, `correct`, `recompile`, `replay`; templates: `shuttle.registry.register_template`,
+`register_from_answer`, `TemplateStore.add_evidence / approve / impact`;
+`shuttle.targets.router.ask_routed` for several stores.
+
+## Demo data
+
+A synthetic, fictional software company ("Larkspur": customers, tickets, invoices, services,
+deployments, incidents) in one connected graph, plus a SQLite finance store for the same
+customers. Nothing in it comes from a real source; see [data/README.md](../data/README.md) for
+provenance and licence and [data/SCHEMA.md](../data/SCHEMA.md) for the schema.
+
+```sh
+uv run shuttle demo setup                      # data/company.rl and data/finance.sqlite; offline
+uv run shuttle demo generate --scale small --seed 7 --out data/company.rl --force   # or regenerate
+uv run shuttle demo generate --scale medium --dry-run                               # counts only
+uv run shuttle demo questions --store data/company.rl --out data/questions.jsonl
+uv run shuttle store dump data/company.rl --out results/company.jsonl.gz            # portable dump
+uv run shuttle store load results/company.jsonl.gz --out results/copy.rl [--check|--dry-run|--force]
+uv run shuttle demo generate-sql --out data/finance.sqlite --force --dry-run
+uv run shuttle demo store-questions --store data/company.rl --sql data/finance.sqlite --dry-run
+```
+
+The same seed and scale always give the same graph. A load is verified by node and
+relationship counts and id-independent content hashes, and a mismatch leaves the target
+untouched. Measured with seed 7 on an Apple-silicon Mac (build is pure Python; load is Relate
+`UNWIND` batches):
+
+| Scale | Nodes | Relationships | Store size | Generate (build + load) |
+| --- | --- | --- | --- | --- |
+| tiny (tests) | 626 | 1,130 | 0.6 MB | 0.1 s |
+| small | 5,098 | 9,250 | 4.9 MB | 0.4 s |
+| medium | 49,912 | 88,310 | 48 MB | 3.2 s |
+| large | 292,991 | 503,800 | 102 MB | 19 s |
+
+`demo setup` (load and verify the committed small dump, 0.15 MB) takes about 0.5 s.
+Questions (small): 483 over 107 shapes: 451 answerable over 75 shapes and 32 unanswerable.
+
+## Developing
+
+```sh
+uv sync
+uv run shuttle config show     # resolved backends, models and whether each key is set
+uv run ruff check . && uv run ruff format --check . && uv run pytest
+```
+
+Tests use a scripted `FakeProvider` and stores in temporary directories: no network, no key.
+An opt-in live check calls each model once or twice (well under one cent):
+`SHUTTLE_LIVE=1 uv run pytest tests/test_live.py -s`. Setting both backends to `replay`
+(`SHUTTLE_DECIDE_BACKEND=replay SHUTTLE_GENERATE_BACKEND=replay`) serves recorded decisions
+from a memory store and needs no key. A provider that is out of budget raises a one-line
+`QuotaError` naming it; it is never retried in a loop and never recorded as a refusal. After a
+change to a prompt, a decision state or `data/demo/script.json`, record the demo again
+(`uv run shuttle demo record`): `tests/test_demo_run.py` replays the shipped recording.
+
+## Layout
+
+- `src/shuttle/contracts.py`: the frozen dataclasses every layer exchanges.
+- `src/shuttle/config.py`, `cli.py`, `errors.py`: settings, the command line, typed errors.
+- `src/shuttle/providers/`: the only place model APIs are called (`decide`, `generate`);
+  `layered.py` adds recorded-first lookup and the on-disk decision cache.
+- `src/shuttle/graph/`: the only place Cypher is written (store access, schema reader, value
+  grounding, ledger, template registry store, plans, provenance, drift, retrieval, explorer).
+- `src/shuttle/registry/`: template parsing, registration, shortlist, matching, slot filling.
+- `src/shuttle/misspath/`: the writers (prompt, checks, repair, agreement).
+- `src/shuttle/trust.py`, `compare.py`, `present.py`: the trust rule, result comparison, and
+  outcomes as JSON.
+- `src/shuttle/mcp_server.py`: the MCP server.
+- `src/shuttle/demo/`: the synthetic data generator, `scenario.py` (the nine demo steps) and
+  `recording.py` (replay, live, record); `cli_demo.py`: `demo run`, `demo record`, `doctor`.
+- `data/demo/`: the demo script and the recorded run.
+- `src/shuttle/explorer/`: the visual explorer (`server.py`, pure `views.py`, the one-file
+  page `index.html`); `cli_ui.py`: `shuttle ui`.
+- `src/shuttle/grammar/`: the optional slot grammar.
+- `src/shuttle/plan/`: compound questions (decompose, run, replay, scoring) and `cross.py`
+  (cross-store plans); `cli_plans.py`: their commands.
+- `src/shuttle/targets/`: the `Target` protocol, the Relate and SQLite targets, the SQL
+  reader, the store router and the schema map; `cli_targets.py`: `--sql` and the SQL demo
+  commands.
+- `src/shuttle/pipeline.py`: `ask`, `resolve`, `explain`, `correct`, `recompile`, `replay`.
+- `src/shuttle/evaluation.py`, `scripts/`: measurement (see [measurements.md](measurements.md)).
