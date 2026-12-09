@@ -42,6 +42,10 @@ DEFAULTS = {
     "SHUTTLE_ON_DISAGREE": "ambiguous",
     "SHUTTLE_MIN_TRUST": "medium",
     "SHUTTLE_SHORTLIST_ABOVE": "150",  # hybrid template shortlist above this many templates; 0 off
+    # two-stage match: the shortlist is asked first and an uncertain choice (or a "none") falls
+    # back to: all (every template) | widen (top 40) | check (result check) | off (one stage)
+    "SHUTTLE_MATCH_FALLBACK": "all",
+    "SHUTTLE_TWO_STAGE_ABOVE": "20",  # with a fallback, the shortlist runs above this many
     # what a miss does on the MCP server: teach (the calling agent writes the query and memory
     # keeps it; no writer model), writers (two LLM writers, approved by agreement) or cheap
     # (writers, the cheap pair). `shuttle ask` is for people: writers unless --miss teach.
@@ -52,6 +56,7 @@ DEFAULTS = {
 }
 EMBEDDERS = ("auto", "hash", "model2vec", "embeddinggemma")
 MISS_MODES = ("teach", "writers", "cheap")
+MATCH_FALLBACKS = ("off", "all", "widen", "check")
 WRITER_MODES = ("agreement", "single", "off")
 ON_DISAGREE = ("ambiguous", "serve_primary")
 TRUST_LEVELS = ("low", "medium", "high")
@@ -76,6 +81,8 @@ class Settings:
     on_disagree: str = "ambiguous"  # ambiguous | serve_primary
     min_trust: str = "medium"  # the registry serves templates at or above this level
     shortlist_above: int = 150  # the hybrid (full-text + vector + graph) shortlist runs above
+    match_fallback: str = "all"  # two-stage match: off | all | widen | check
+    two_stage_above: int = 20  # with a fallback and a model embedder, the shortlist runs above
     miss: str = "teach"  # teach | writers ("cheap" resolves to writers with the cheap pair)
     embedder: str = "auto"  # auto | hash | model2vec | embeddinggemma (providers.embedding)
     _secrets: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
@@ -122,7 +129,9 @@ class Settings:
             f"registry  serves templates at trust >= {self.min_trust}  (SHUTTLE_MIN_TRUST)",
             f"shortlist hybrid template shortlist (full-text + vector + graph) "
             f"{'off' if self.shortlist_above <= 0 else f'above {self.shortlist_above} templates'}"
-            f"  (SHUTTLE_SHORTLIST_ABOVE); `shuttle templates search` runs it at any size",
+            f" with SHUTTLE_MATCH_FALLBACK=off  (SHUTTLE_SHORTLIST_ABOVE; 0 turns both off); "
+            "`shuttle templates search` runs it at any size",
+            f"two-stage {self._two_stage()}  (SHUTTLE_MATCH_FALLBACK, SHUTTLE_TWO_STAGE_ABOVE)",
             f"miss      {self.miss}  (SHUTTLE_MISS, for `shuttle mcp`: teach = the calling agent "
             "writes the query and memory keeps it; writers = two LLM writers; cheap = the cheap "
             "pair. `shuttle ask` uses the writers unless --miss teach)",
@@ -131,6 +140,14 @@ class Settings:
             f"env file  {self.env_file or '(none found)'}",
         ]
         return "\n".join(lines)
+
+    def _two_stage(self) -> str:
+        if self.match_fallback == "off" or self.shortlist_above <= 0:
+            return "off: the shortlist alone, above the shortlist threshold"
+        return (
+            f"shortlist first above {self.two_stage_above} templates, an uncertain choice falls "
+            f"back to {self.match_fallback} (a 'none' too); any embedder"
+        )
 
 
 def _embedder_state(choice: str) -> str:
@@ -235,6 +252,7 @@ def load_settings(environ: Mapping[str, str] | None = None, cwd: Path | None = N
         ("SHUTTLE_WRITER_MODE", WRITER_MODES),
         ("SHUTTLE_ON_DISAGREE", ON_DISAGREE),
         ("SHUTTLE_MIN_TRUST", TRUST_LEVELS),
+        ("SHUTTLE_MATCH_FALLBACK", MATCH_FALLBACKS),
     ):
         if values[name] not in allowed:
             raise ConfigError(f"{name} must be one of {', '.join(allowed)}; got {values[name]!r}")
@@ -288,6 +306,8 @@ def load_settings(environ: Mapping[str, str] | None = None, cwd: Path | None = N
         on_disagree=values["SHUTTLE_ON_DISAGREE"],
         min_trust=values["SHUTTLE_MIN_TRUST"],
         shortlist_above=_non_negative_int(values, "SHUTTLE_SHORTLIST_ABOVE"),
+        match_fallback=values["SHUTTLE_MATCH_FALLBACK"],
+        two_stage_above=_non_negative_int(values, "SHUTTLE_TWO_STAGE_ABOVE"),
         miss=miss,
         embedder=values["SHUTTLE_EMBEDDER"],
         _secrets={v: values[v] for v in KEY_VARS.values() if values.get(v)},

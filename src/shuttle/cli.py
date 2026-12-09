@@ -274,7 +274,11 @@ def _ask_settings(args: argparse.Namespace, settings: Settings) -> AskSettings:
     return AskSettings(
         order=order,
         registry=RegistrySettings(min_trust=settings.min_trust),
-        retrieval=RetrievalSettings(above=settings.shortlist_above),
+        retrieval=RetrievalSettings(
+            above=settings.shortlist_above,
+            fallback="" if settings.match_fallback == "off" else settings.match_fallback,
+            fallback_above=settings.two_stage_above,
+        ),
         statement_timeout_s=settings.statement_timeout_s,
         row_cap=settings.row_cap,
         writer=writer,

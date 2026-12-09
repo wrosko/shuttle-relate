@@ -85,6 +85,7 @@ def ask_settings(settings: AskSettings, teach: TeachSettings) -> AskSettings:
         top=teach.shortlist_top,
         phrasings=True,
         registry_order=False,  # as teach mode was measured: fused-score order
+        fallback="",  # one stage: teach mode's own floor and result check (`TeachSettings`)
     )
     registry = dataclasses.replace(
         settings.registry,

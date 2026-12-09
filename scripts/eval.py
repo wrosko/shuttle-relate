@@ -36,7 +36,7 @@ from shuttle.pipeline import AskSettings, open_graph
 from shuttle.providers import build_provider
 from shuttle.providers.layered import CachedDecisions
 from shuttle.registry import RegistrySettings
-from shuttle.retrieve import RetrievalSettings
+from shuttle.retrieve import RetrievalSettings, two_stage
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -78,6 +78,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--shortlist-top", type=int, help="templates the hybrid shortlist keeps")
     parser.add_argument("--shortlist-order", choices=("registry", "fused"), default="registry",
                         help="order of the shortlisted templates in the match state")  # fmt: skip
+    parser.add_argument("--fallback", choices=("off", "all", "widen", "check"),
+                        help="two-stage match: what an uncertain choice falls back to")  # fmt: skip
+    parser.add_argument("--fallback-above", type=int,
+                        help="with a fallback, the shortlist runs above this size")  # fmt: skip
+    parser.add_argument("--fallback-top", type=int, help="templates the 'widen' fallback keeps")
+    parser.add_argument("--fallback-on-none", choices=("yes", "no"),
+                        help="a confident 'none' from the shortlist falls back too")  # fmt: skip
+    parser.add_argument("--fallback-below", type=float,
+                        help="a shortlist choice under this falls back too")  # fmt: skip
+    parser.add_argument("--fallback-hash", choices=("yes", "no"),
+                        help="the fallback also with the hashed bag-of-words embedder")  # fmt: skip
     parser.add_argument(
         "--pad-to", type=int, help="add schema-derived distractor templates up to this size"
     )
@@ -88,6 +99,49 @@ def main(argv: list[str] | None = None) -> int:
     except ShuttleError as error:
         print(f"eval: {error}", file=sys.stderr)
         return 2
+
+
+class MatchCalls:
+    """Wraps the provider to note each question's template-choice calls: how many templates
+    the state listed, the choice and its probability. Everything else passes through."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self._calls: list[dict] = []
+        self.per_question: list[list[dict]] = []
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def decide(self, state, questions):
+        result = self._inner.decide(state, questions)
+        if [q.id for q in questions] == ["template"]:
+            answer = result.answer("template")
+            self._calls.append({
+                "templates": len(questions[0].options) - 1,
+                "choice": None if answer is None else answer.choice,
+                "p": None if answer is None else round(answer.probability, 4),
+            })  # fmt: skip
+        return result
+
+    def close(self, _result) -> None:
+        self.per_question.append(self._calls)
+        self._calls = []
+
+    def summary(self, settings: AskSettings) -> dict:
+        """Share of questions settled by the first template choice (no second one), and how
+        many had a second."""
+        floor = settings.registry.min_match_probability
+        firsts = [calls[0] for calls in self.per_question if calls]
+        settled = sum(c["p"] is not None and c["p"] >= floor for c in firsts)
+        return {
+            "questions_with_a_choice": len(firsts),
+            "first_choice_at_floor": settled,
+            "second_choice": sum(len(calls) > 1 for calls in self.per_question),
+            "first_choice_templates_median": (
+                sorted(c["templates"] for c in firsts)[len(firsts) // 2] if firsts else 0
+            ),
+        }
 
 
 def _override(settings, **values):
@@ -107,6 +161,12 @@ def _run(args: argparse.Namespace) -> int:
             RetrievalSettings(registry_order=args.shortlist_order == "registry"),
             above=args.shortlist_above,
             top=args.shortlist_top,
+            fallback={None: None, "off": ""}.get(args.fallback, args.fallback),
+            fallback_above=args.fallback_above,
+            fallback_top=args.fallback_top,
+            fallback_hash={"yes": True, "no": False}.get(args.fallback_hash),
+            fallback_on_none={"yes": True, "no": False}.get(args.fallback_on_none),
+            fallback_below=args.fallback_below,
         ),  # fmt: skip
         order=tuple(part.strip() for part in args.order.split(",") if part.strip()),
         registry=_override(
@@ -153,13 +213,18 @@ def _run(args: argparse.Namespace) -> int:
         padded = pad_registry(graph, ledger, args.pad_to)
         print(f"registry padded with {padded} distractor templates")
     generator = recorded_generator(args.generator) if args.generator else None
-    run = evaluate(graph, ledger, provider, chosen.evaluate, ask_settings, run=run,
-                   generator=generator, gold_row_cap=args.row_cap)  # fmt: skip
+    stages = MatchCalls(provider)
+    print(f"embedder  {stages.embedding_model}; two-stage match: "
+          f"{two_stage(ask_settings.retrieval, stages)}")  # fmt: skip
+    run = evaluate(graph, ledger, stages, chosen.evaluate, ask_settings, run=run,
+                   generator=generator, gold_row_cap=args.row_cap,
+                   progress=stages.close)  # fmt: skip
     if args.out:
         with Path(args.out).open("w", encoding="utf-8") as handle:
-            for result in run.results:
-                handle.write(json.dumps(result.as_dict(), ensure_ascii=False) + "\n")
-    summary = {"all": summarise(run.results)}
+            for result, calls in zip(run.results, stages.per_question, strict=True):
+                line = {**result.as_dict(), "match_calls": calls}
+                handle.write(json.dumps(line, ensure_ascii=False) + "\n")
+    summary = {"all": summarise(run.results), "stages": stages.summary(ask_settings)}
     for name, subset in (
         ("registered_shapes", [r for r in run.results if r.registered_shape]),
         ("unregistered_answerable",

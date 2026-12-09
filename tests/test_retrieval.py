@@ -197,7 +197,8 @@ def records(store):
 def test_shortlist_is_the_input_at_or_below_the_threshold(ledger, registry):
     templates = records(registry)
     provider = FakeProvider()
-    for settings in (None, RetrievalSettings(above=0), RetrievalSettings(above=len(templates))):
+    one_stage = RetrievalSettings(above=len(templates), fallback="")
+    for settings in (None, RetrievalSettings(above=0), one_stage):
         out = shortlist_templates("q", templates, ledger.conn, provider, settings, writable=True)
         assert out == tuple(templates)
     assert retrieval.index_state(ledger.conn)["fulltext"] is False  # nothing was indexed
@@ -205,7 +206,7 @@ def test_shortlist_is_the_input_at_or_below_the_threshold(ledger, registry):
 
 def test_shortlist_above_the_threshold_is_a_filtered_ordered_subset(ledger, registry):
     templates = records(registry)
-    settings = RetrievalSettings(above=3, top=4, registry_order=False)
+    settings = RetrievalSettings(above=3, top=4, registry_order=False, fallback="")
     out = shortlist_templates(
         "Which invoices are overdue?", templates, ledger.conn, FakeProvider(), settings,
         writable=True,
@@ -218,11 +219,11 @@ def test_by_default_the_shortlist_keeps_registry_order(ledger, registry):
     templates = records(registry)
     fused = shortlist_templates(
         "Which invoices are overdue?", templates, ledger.conn, FakeProvider(),
-        RetrievalSettings(above=3, top=4, registry_order=False), writable=True,
+        RetrievalSettings(above=3, top=4, registry_order=False, fallback=""), writable=True,
     )  # fmt: skip
     kept = shortlist_templates(
         "Which invoices are overdue?", templates, ledger.conn, FakeProvider(),
-        RetrievalSettings(above=3, top=4), writable=True,
+        RetrievalSettings(above=3, top=4, fallback=""), writable=True,
     )  # fmt: skip
     assert {t.id for t in kept} == {t.id for t in fused}
     position = {t.id: i for i, t in enumerate(templates)}
@@ -233,7 +234,8 @@ def test_by_default_the_shortlist_keeps_registry_order(ledger, registry):
 def test_read_only_store_never_indexed_returns_the_input(ledger, registry):
     templates = records(registry)
     out = shortlist_templates(
-        "overdue invoices", templates, ledger.conn, FakeProvider(), RetrievalSettings(above=3),
+        "overdue invoices", templates, ledger.conn, FakeProvider(),
+        RetrievalSettings(above=3, fallback=""),
         writable=False,
     )  # fmt: skip
     assert out == tuple(templates)
@@ -251,7 +253,7 @@ def test_vector_branch_is_skipped_for_a_different_embedding_model(ledger, regist
 
     out = shortlist_templates(
         "overdue invoices", templates, ledger.conn, Other(),
-        RetrievalSettings(above=3, registry_order=False), writable=False,
+        RetrievalSettings(above=3, registry_order=False, fallback=""), writable=False,
     )  # fmt: skip
     assert out and out[0].id == "invoices"
 
@@ -284,7 +286,7 @@ def test_ask_still_answers_from_the_registry_with_a_low_threshold(movies_path, l
             literals=True, proposed_by="tester", approved_by="reviewer",
         )  # fmt: skip
     provider = FakeProvider({"template": first.id, "param-p1": "Carrie-Anne Moss"})
-    settings = AskSettings(retrieval=RetrievalSettings(above=1, top=2))
+    settings = AskSettings(retrieval=RetrievalSettings(above=1, top=2, fallback=""))
     outcome = ask("What films was Carrie-Anne Moss in?", graph, ledger, provider, settings)
     assert outcome.rows.rows == (("The Matrix",),)
     offered = provider.decide_calls[0][1][0].option_ids

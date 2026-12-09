@@ -2,8 +2,9 @@
 
 Below `RetrievalSettings.above` templates the decision model sees every template (the measured
 default); above it the registry is narrowed to the templates a full-text, vector and
-schema-graph search rank highest (`shuttle.graph.retrieval`). Retrieval problems never raise:
-the input templates come back unchanged and the registry's own keyword shortlist applies.
+schema-graph search rank highest (`shuttle.graph.retrieval`). With a `fallback` the match is
+two-stage and the shortlist starts at `fallback_above` (`two_stage`). Retrieval problems never
+raise: the input templates come back unchanged and the registry's own keyword shortlist applies.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from shuttle.contracts import NEGATIVE_EVIDENCE, POSITIVE_EVIDENCE, TemplateRecord
-from shuttle.errors import ProviderError, RegistryError
+from shuttle.errors import ConfigError, ProviderError, RegistryError
 from shuttle.graph import TemplateStore, retrieval
 from shuttle.graph import teach as memory
 from shuttle.graph.store import Connection
@@ -37,6 +38,46 @@ class RetrievalSettings:
     # hand the shortlist on in registry order rather than fused-score order: with the
     # shortlist in the match state, fused order lost 8 of 120 questions (docs/measurements.md)
     registry_order: bool = True
+    # Two-stage match: the shortlist is asked first, and an uncertain choice (a template or
+    # "none" under the match floor) falls back: "all" asks again with every servable template,
+    # "widen" with the top `fallback_top`, "check" accepts the named template from
+    # `check_min` if its result passes the result check; "" is one stage (the shortlist alone).
+    # "all" with `fallback_on_none` is the measured default (docs/measurements.md, two-stage
+    # match): at 60 and 150 templates within a point of every template at 25-43% less cost.
+    fallback: str = "all"
+    fallback_above: int = 20  # with a fallback, the shortlist runs above this many templates
+    fallback_top: int = 40  # "widen"
+    check_min: float = 0.6  # "check": teach mode's floor (`TeachSettings.match_min`)
+    # the fallback (and its lower threshold) also with the hashed bag-of-words embedder: it
+    # passed the same rule (95 of 120 at 60 templates, 90 at 150; docs/measurements.md)
+    fallback_hash: bool = True
+    # "all" / "widen": a "none" from the shortlist falls back too, however confident (a
+    # shortlist cannot establish that no template fits: 3 of 4 losses at 60 without it)
+    fallback_on_none: bool = True
+    # "all" / "widen": a shortlist choice under this also falls back (0: the match floor);
+    # e.g. the result check's `verify_below`, so a stage-1 match is never only result-checked
+    fallback_below: float = 0.0
+
+
+FALLBACKS = ("", "all", "widen", "check")
+
+
+def two_stage(settings: RetrievalSettings | None, provider: Any) -> bool:
+    """Whether the match is two-stage: the shortlist is on, a fallback is set, and the
+    embedder is a model (or `fallback_hash`)."""
+    if settings is None or settings.above <= 0 or not settings.fallback:
+        return False
+    if settings.fallback not in FALLBACKS:
+        raise ConfigError(f"unknown match fallback: {settings.fallback!r}")
+    model = str(getattr(provider, "embedding_model", "") or "")
+    return settings.fallback_hash or not model.startswith("hash")
+
+
+def shortlist_above(settings: RetrievalSettings | None, provider: Any) -> int:
+    """The registry size above which the shortlist runs (0: never)."""
+    if settings is None or settings.above <= 0:
+        return 0
+    return settings.fallback_above if two_stage(settings, provider) else settings.above
 
 
 def shortlist_templates(
@@ -50,7 +91,8 @@ def shortlist_templates(
 ) -> tuple[TemplateRecord, ...]:
     """The templates most relevant to the question, in fused-score order, or all of them."""
     templates = tuple(templates)
-    if settings is None or settings.above <= 0 or len(templates) <= settings.above:
+    above = shortlist_above(settings, provider)
+    if settings is None or above <= 0 or len(templates) <= above:
         return templates
     try:
         model = provider.embedding_model

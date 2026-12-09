@@ -105,7 +105,7 @@ from shuttle.registry import (
 )
 from shuttle.registry.match import STATE
 from shuttle.registry.parse import parse
-from shuttle.retrieve import RetrievalSettings, shortlist_templates
+from shuttle.retrieve import RetrievalSettings, shortlist_templates, two_stage
 from shuttle.targets import SqliteTarget, run_query, stored_values
 from shuttle.text import content_tokens
 from shuttle.trust import at_least, standing
@@ -345,10 +345,14 @@ def ask(
     templates = TemplateStore(ledger.conn, read_only=True).list(graph.name, as_of=as_of)
     repeats = settings.registry.exact_repeats and recompiled_from is None  # re-derive on recompile
     uses = ledger.template_uses(graph.name, as_of) if repeats else ()
+    every = templates
     templates = shortlist_templates(
         question, templates, ledger.conn, provider, settings.retrieval,
         writable=record and not ledger.read_only,
     )  # fmt: skip
+    fallback, registry_floor = _fallback(
+        question, every, templates, ledger, provider, settings.retrieval
+    )
     order = settings.order
     gate = (  # one more decision after a registry miss, before a writer (or the caller) writes
         (built_in or teach)
@@ -359,6 +363,13 @@ def ask(
     )
     answerable: float | None = None
     registry_settings = dataclasses.replace(settings.registry, exact_repeats=repeats)
+    on_none = bool(fallback and settings.retrieval and settings.retrieval.fallback_on_none)
+    below = settings.retrieval.fallback_below if fallback and settings.retrieval else 0.0
+    if registry_floor is not None:  # "check": teach mode's lower floor, then the result check
+        registry_settings = dataclasses.replace(
+            registry_settings,
+            min_match_probability=min(registry_settings.min_match_probability, registry_floor),
+        )
 
     def ground(kind: str, owner: str, prop: str, text: str) -> tuple[Any, ...]:
         return stored_values(graph.handle, kind, owner, prop, text, content_tokens(text))
@@ -376,7 +387,8 @@ def ask(
             if rung == REGISTRY:
                 result = match_template(
                     question, templates, graph.schema, recorder.decide, ground,
-                    registry_settings, ask_answerable=gate, uses=uses,
+                    registry_settings, ask_answerable=gate, uses=uses, fallback=fallback,
+                    fallback_on_none=on_none, fallback_below=below,
                 )  # fmt: skip
                 answerable = result.answerable
                 matched = result if isinstance(result, Matched) else None
@@ -496,6 +508,29 @@ def ask(
         refusal, recompiled_from=recompiled_from, settings_id=settings_id, asked_at=asked_at
     )
     return dataclasses.replace(refusal, answer_id=stored.id)
+
+
+def _fallback(
+    question: str,
+    every: Sequence[TemplateRecord],
+    shortlisted: Sequence[TemplateRecord],
+    ledger: Ledger,
+    provider: Provider,
+    settings: RetrievalSettings | None,
+) -> tuple[Callable[[], Sequence[TemplateRecord]] | None, float | None]:
+    """The second stage of a two-stage match (`shuttle.retrieve.two_stage`), when the
+    shortlist narrowed the registry: the templates an uncertain choice is asked again over
+    ("all", "widen"), or the lower match floor ("check"; the result check then decides)."""
+    if settings is None or len(shortlisted) >= len(every) or not two_stage(settings, provider):
+        return None, None
+    if settings.fallback == "check":
+        return None, settings.check_min
+    if settings.fallback == "all":
+        return (lambda: every), None
+    wider = dataclasses.replace(settings, top=settings.fallback_top)
+    return (
+        lambda: shortlist_templates(question, every, ledger.conn, provider, wider, writable=False)
+    ), None
 
 
 def _not_in_memory(context: RungContext) -> Declined:

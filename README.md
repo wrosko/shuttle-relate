@@ -331,14 +331,14 @@ index):
 The base install is 79 MB. Weights download once from Hugging Face on first use; a chosen
 model that is not installed prints one line and falls back to `hash`.
 
-On the ask path vectors are not used by default: the decision model sees every servable
-template until the registry holds more than `SHUTTLE_SHORTLIST_ABOVE` templates (default 150;
-`0` turns the shortlist off). Above that the shortlist keeps 15 templates, handed to the
-decision model in registry order. Measured: at 60 templates a shortlist costs 7 to 9 correct
-answers in 120 whatever the embedder (the decision model is less sure with fewer alternatives
-in view; retrieval finds the right template 98 to 99% of the time); at 150 templates a
-potion-base-8M shortlist of 15 got 85 right against 83 for every template, at a fifth of the
-cost, nothing silently wrong ([docs/measurements.md](docs/measurements.md#template-search-with-real-embedding-models-2026-12-09)).
+On the ask path the match is two-stage once the registry holds more than 20 templates
+(`SHUTTLE_TWO_STAGE_ABOVE`): the decision model first sees the shortlist's 15 templates, and a
+choice under the 0.9 floor, or any "none", is asked again with every template
+(`SHUTTLE_MATCH_FALLBACK=all`; `off` restores the one-stage shortlist above
+`SHUTTLE_SHORTLIST_ABOVE`, 150). Measured on 120 questions: 94 right against 95 for every
+template at 60 templates for 25% less, and 92 against 83 at 150 for 43% less, nothing
+silently wrong, with potion-base-8M or the hash embedder
+([docs/measurements.md](docs/measurements.md#two-stage-template-match-2026-12-09)).
 The committed demo registry has 2 templates, so it never runs there.
 
 ## Field meanings and definitions
@@ -507,7 +507,7 @@ graphs are not in this repository.
 | --- | --- | --- | --- | --- |
 | Demo: first asks against repeats | 13 calls, $0.0135, 13.6 s of model time against 3 calls, $0.00023, 0.9 s | 3 question pairs, 1 run | `uv run shuttle demo run` | questions chosen for the demo |
 | Live demo from a fresh clone | every step ok, 23 model calls, $0.0211, 24 s | 1 run | `uv run shuttle demo run --mode live` | prompt cache warm; cold, the same calls cost $0.0599 |
-| Template shortlist with a real embedder | recall@15 of the one-statement hybrid 94 to 98% (potion-base-8M or EmbeddingGemma 2) against 88 to 90% (hashed) at 150 to 448 templates; end to end at 150 templates a shortlist of 15 got 85 right against 83 for every template at $0.00038 against $0.00203, none silently wrong; at 60 it lost 7 to 9 | 174 queries offline; 120 questions end to end, 1 run each | `scripts/retrieval_eval.py`, `scripts/eval.py --pad-to 150` | padded with schema-derived distractors; synthetic data |
+| Template shortlist with a real embedder | recall@15 of the one-statement hybrid 94 to 98% (potion-base-8M or EmbeddingGemma 2) against 88 to 90% (hashed) at 150 to 448 templates; end to end the two-stage match (shortlist 15, then every template on an uncertain choice or "none") got 94 right against 95 for every template at 60 templates ($0.00078 against $0.00104) and 92 against 83 at 150 ($0.00116 against $0.00203), none silently wrong | 174 queries offline; 120 questions end to end, a second run identical | `scripts/retrieval_eval.py`, `scripts/eval.py --fallback all --fallback-on-none yes [--pad-to 150]` | padded with schema-derived distractors; synthetic data; the "none" rule was chosen on the 60-template rows |
 | Cold start with writers, empty registry, company test split | 221 of 282 right (78.4%) on the required-columns scorer, 233 (82.6%) if a caller picks the first reading of an ambiguous question; exact 26.6%, overlap 86.5%; 20 of 20 unanswerable refused; $0.0040 per question, median 1.3 s | 282 | `scripts/stream.py` | the rule that two results agree when they differ only in columns shown was set after seeing 51 of these questions |
 | Learning curve of that run | registry hits 0% in questions 1-25, 56% in 76-100, 80% in 176-200; cost per question $0.0077 falling to $0.0022 | 282 | same | new shapes keep arriving, so the share drops again at the end |
 | Same questions asked again | 226 of 282 right (80.1%); 244 from the registry, 6 to the writers; $0.00031 per question, median 0.02 s | 282 | same | 39 answers scored wrong at medium trust are served again |

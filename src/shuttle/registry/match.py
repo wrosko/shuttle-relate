@@ -291,8 +291,17 @@ def match_template(
     *,
     ask_answerable: bool = False,
     uses: Sequence[tuple[str, str, Mapping[str, Any], tuple[str, ...]]] = (),
+    fallback: Callable[[], Sequence[TemplateRecord]] | None = None,
+    fallback_on_none: bool = False,
+    fallback_below: float = 0.0,
 ) -> Matched | Declined:
     """Answer a question from the registry, or say why not.
+
+    `fallback` makes the match two-stage: `templates` is then a shortlist, and when its choice
+    is uncertain (a template under `min_match_probability`, "none" under it, or no answer) the
+    choice is asked once more over the templates `fallback` returns (`uncertain`); with
+    `fallback_on_none` also after a confident "none", which a shortlist cannot establish, and
+    with `fallback_below` also after a template chosen under that (above the floor).
 
     With `ask_answerable`, a question no template matched is followed by one more decision:
     can the schema answer it at all? Its probability comes back on the result (`answerable`),
@@ -310,38 +319,23 @@ def match_template(
         if repeat is not None:
             return repeat
     shortlisted = candidates(question, templates, settings, schema)
-    questions: list[DecisionQuestion] = []
-    if settings.representation == STATE:
-        parts = [schema.compact()]
-        if shortlisted:
-            lines = [state_line(t, settings) for t in shortlisted]
-            parts.append("\n".join([STATE_HEADER, *lines]))
-            parts.append(settings.match_instructions)
-        parts.append(f"User question: {question}")
-        parts.append(STATE_GUARD)
-        state = "\n\n".join(parts)
-        options = [Option(t.id, t.id) for t in shortlisted]
-        options.append(Option(NONE, "none of the templates"))
-        instructions = MATCH_QUESTION
-    else:
-        state = json.dumps({"task": MATCH_TASK, "question": question}, ensure_ascii=False)
-        options = [Option(t.id, represent(t, settings.representation)) for t in shortlisted]
-        options.append(
-            Option(NONE, "None of these templates: the question asks for something else.")
-        )
-        instructions = settings.match_instructions
-    if shortlisted:
-        questions.append(
-            DecisionQuestion("template", DecisionType.CHOICE, instructions, tuple(options))
-        )
-    result = decide(state, tuple(questions)) if questions else None
+    answer = choose_template(question, shortlisted, schema, decide, settings)
+    again = (
+        uncertain(answer, settings)
+        or (fallback_on_none and answer is not None and answer.choice == NONE)
+        or (answer is not None and answer.choice != NONE and answer.probability < fallback_below)
+    )
+    if fallback is not None and shortlisted and again:
+        wider = candidates(question, fallback(), settings, schema)
+        if {t.id for t in wider} - {t.id for t in shortlisted}:
+            shortlisted = wider
+            answer = choose_template(question, shortlisted, schema, decide, settings)
 
     def gate() -> float | None:
         if not ask_answerable or top_template(answer) >= settings.skip_gate_above:
             return None
         return answerable_probability(question, schema, decide, settings)
 
-    answer = result.answer("template") if result is not None else None
     if not shortlisted:
         return Declined(
             RefusalReason.NOT_APPROVED,
@@ -377,6 +371,45 @@ def match_template(
         answer.probability,
         None,
     )
+
+
+def uncertain(answer: DecisionAnswer | None, settings: RegistrySettings) -> bool:
+    """A template choice the second stage of a two-stage match looks at again: no answer, or
+    a template or "none" chosen with less than `min_match_probability`."""
+    return answer is None or answer.declined or answer.probability < settings.min_match_probability
+
+
+def choose_template(
+    question: str,
+    shortlisted: Sequence[TemplateRecord],
+    schema: SchemaSummary,
+    decide: Decide,
+    settings: RegistrySettings,
+) -> DecisionAnswer | None:
+    """One template-choice decision over `shortlisted` (None when there is nothing to choose)."""
+    if settings.representation == STATE:
+        parts = [schema.compact()]
+        if shortlisted:
+            lines = [state_line(t, settings) for t in shortlisted]
+            parts.append("\n".join([STATE_HEADER, *lines]))
+            parts.append(settings.match_instructions)
+        parts.append(f"User question: {question}")
+        parts.append(STATE_GUARD)
+        state = "\n\n".join(parts)
+        options = [Option(t.id, t.id) for t in shortlisted]
+        options.append(Option(NONE, "none of the templates"))
+        instructions = MATCH_QUESTION
+    else:
+        state = json.dumps({"task": MATCH_TASK, "question": question}, ensure_ascii=False)
+        options = [Option(t.id, represent(t, settings.representation)) for t in shortlisted]
+        options.append(
+            Option(NONE, "None of these templates: the question asks for something else.")
+        )
+        instructions = settings.match_instructions
+    if not shortlisted:
+        return None
+    asked = DecisionQuestion("template", DecisionType.CHOICE, instructions, tuple(options))
+    return decide(state, (asked,)).answer("template")
 
 
 def top_template(answer: DecisionAnswer | None) -> float:

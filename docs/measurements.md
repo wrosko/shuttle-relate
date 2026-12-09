@@ -879,3 +879,111 @@ SHUTTLE_EMBEDDER=model2vec uv run python scripts/eval.py --store data/company.rl
     --questions data/questions.jsonl --register per-shape --sample 120 --order registry \
     --shortlist-above 25 --shortlist-top 15 --cache ~/.cache/shuttle-embed/decisions.jsonl
 ```
+
+## Two-stage template match (2026-12-09)
+
+The section above found that a shortlist loses answers at 60 templates because the decision
+model is less sure with fewer alternatives, not because retrieval misses. This measures a
+two-stage match: stage 1 asks the decision model over the hybrid shortlist (top 15, registry
+order); a template chosen at p >= 0.90 is taken (the result check still runs under 0.97, as
+always). Stage 2 runs only on an uncertain stage-1 choice, three ways: **all** asks again with
+every servable template in the state (the one-stage behaviour, paid only when needed);
+**widen** asks again with the top 40; **check** takes the stage-1 template from p >= 0.6 if its
+result passes the result check at p >= 0.7 (teach mode's rule). Two variants of **all** were
+added after the first three rows at 60 showed where the answers went: **+none** also falls
+back on a confident "none" (a shortlist cannot show that no template fits), and **+0.97** also
+falls back on a stage-1 match under 0.97 (so a stage-1 match is never only result-checked).
+
+Same harness, questions and decision model as the table above (`scripts/eval.py --register
+per-shape --sample 120 --order registry`, seed 7, 60 gold templates, 15 shapes held out, 12
+unanswerable; `--pad-to 150` adds schema distractors; google/gemini-decision-1). Embedder
+potion-base-8M@256 unless marked. Correct counts right answers and right refusals; silently
+wrong is an answer served wrong; "stage 1" is the share whose first template choice was at
+p >= 0.90 with no second choice; cost is decision spend per question (match, parameters,
+result check); latency is the median per question. Rows are one run each except where noted.
+
+| Templates | Match | Correct | Silently wrong | Refused (low confidence) | Settled in stage 1 | Cost per question | Median latency |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 60 | every template, one stage (run 1) | 95 | 0 | 37 (7) | - | $0.00104 | 0.65 s |
+| 60 | every template, one stage (run 2) | 95 | 0 | 37 (7) | - | $0.00104 | 0.65 s |
+| 60 | shortlist 15, one stage | 86 | 0 | 46 (10) | 89% | $0.00040 | 0.62 s |
+| 60 | two-stage, all | 91 | 0 | 41 (8) | 89% | $0.00051 | 0.66 s |
+| 60 | two-stage, widen to 40 | 89 | 0 | 43 (8) | 89% | $0.00047 | 0.64 s |
+| 60 | two-stage, check | 90 | 0 | 42 (6) | 89% | $0.00041 | 0.63 s |
+| 60 | two-stage, all +none (run 1) | **94** | 0 | 38 (8) | 63% | **$0.00078** | 0.68 s |
+| 60 | two-stage, all +none (run 2) | **94** | 0 | 38 (8) | 63% | **$0.00078** | 0.81 s |
+| 60 | two-stage, all +0.97 | 92 | 0 | 40 (7) | 77% | $0.00064 | 0.64 s |
+| 60 | two-stage, all +none +0.97 | 95 | 0 | 37 (7) | 51% | $0.00090 | 0.68 s |
+| 60 | two-stage, widen +none +0.97 | 90 | 0 | 42 (10) | 51% | $0.00072 | 0.69 s |
+| 60 | two-stage, all +none, hash embedder | 95 | 0 | 37 (7) | 62% | $0.00078 | 0.76 s |
+| 150 (padded) | every template, one stage | 83 | 0 | 49 (16) | - | $0.00203 | 0.73 s |
+| 150 (padded) | shortlist 15, one stage | 85 | 0 | 47 (9) | 87% | $0.00038 | 0.60 s |
+| 150 (padded) | two-stage, all | 89 | 0 | 43 (7) | 87% | $0.00065 | 0.67 s |
+| 150 (padded) | two-stage, widen to 40 | 87 | 0 | 45 (9) | 87% | $0.00047 | 0.64 s |
+| 150 (padded) | two-stage, check | 91 | 0 | 41 (3) | 87% | $0.00039 | 0.62 s |
+| 150 (padded) | two-stage, all +none | **92** | 0 | 40 (7) | 62% | **$0.00116** | 0.76 s |
+| 150 (padded) | two-stage, all +none +0.97 | 90 | 0 | 42 (9) | 51% | $0.00137 | 0.76 s |
+| 150 (padded) | two-stage, all +none, hash embedder | 90 | 0 | 42 (9) | 55% | $0.00129 | 0.91 s |
+| 60, seed 11 (other sample) | every template, one stage | 91 | 0 | 33 (7) | - | $0.00105 | 0.82 s |
+| 60, seed 11 (other sample) | two-stage, all +none | 92 | 0 | 32 (6) | 66% | $0.00076 | 0.84 s |
+
+Run-to-run noise: the second runs (a fresh response cache, 204 and 134 live calls) returned
+the same choice and the same probability, to four decimals, for every one of the 120
+questions, in both configurations. At this sample the decision model is deterministic for an
+identical state, so the spread between rows comes from what the state shows, not from
+sampling (this corrects the previous section's reading of its 5-question spread as run-to-run
+variation). Latency differs between runs (0.68 against 0.81 s median).
+
+What this shows:
+
+- **"none" from a shortlist is the costly mistake.** Plain **all** lost 5 questions at 60
+  and gained 1: three were a stage-1 "none" at p = 0.97 to 0.99 for a question every-template answered
+  (the right template was not among the 15), and two were stage-1 matches at p = 0.91 and 0.96
+  whose result check failed (p = 0.50, 0.53) where every-template's p > 0.97 skipped the
+  check. Falling back on every "none" recovers the three (94); the remaining
+  loss is the second kind, which **+0.97** recovers (95) at more cost at 60 and fewer correct
+  at 150 (90).
+- **At 150 templates the shortlist makes the model surer, not less sure.** Nine questions that
+  every-template refused (its p = 0.52 to 0.91 among 150 lines) were matched in stage 1 at
+  p = 0.93 to 1.00 from 15 lines, all correct: two-stage all +none got 92 against 83.
+- **widen and check lose to all.** Widening to 40 keeps the confidence problem; check is the
+  cheapest and best of the three plain fallbacks at 150 (91) but 90 at 60, and with
+  "none" it has nothing to check.
+- **The hash embedder passes too** (95 and 90): stage 2 covers its retrieval misses.
+
+**Adoption rule** (correct within one point of every-template at both sizes, silently wrong
+not higher, mean cost lower): two-stage **all +none** passes at 60 (94 against 95, 0 against
+0, $0.00078 against $0.00104: 25% less) and at 150 (92 against 83, 0 against 0, $0.00116
+against $0.00203: 43% less), with potion-base-8M and with the hash embedder; on another
+sample of the same questions (seed 11, not used to choose) it got 92 against 91 at 27% less.
+So it is now the default from 21 templates (`SHUTTLE_MATCH_FALLBACK=all`,
+`SHUTTLE_TWO_STAGE_ABOVE=20`; `RetrievalSettings.fallback`, `fallback_on_none`,
+`fallback_above`), with either embedder. The hybrid search therefore runs on the default ask
+path for any registry over 20 templates, with the `embed` extra (vectors from potion-base-8M)
+or without it (the hashed bag of words). `SHUTTLE_MATCH_FALLBACK=off` restores the one-stage
+shortlist above `SHUTTLE_SHORTLIST_ABOVE` (150). Teach mode keeps its own one-stage search and
+0.6 floor. The committed demo registry has 2 templates, so its recorded decisions are
+unchanged. Caveats: the **+none** and **+0.97** variants were designed after looking at the
+60-template rows of this question set; the 150 rows and the seed-11 rows were not used to
+choose. 20 is a proposed threshold, not a measured one: nothing between 3 and 60 was run.
+
+Spend for this section: OpenRouter $0.93 (decisions; three response caches); no Anthropic call.
+
+```sh
+# every template in the state (one stage), then two-stage all +none (now the default);
+# repeat each with --pad-to 150; SHUTTLE_EMBEDDER=hash for the hash rows; --seed 11 for the
+# other sample; a second cache file for the second runs
+SHUTTLE_EMBEDDER=model2vec uv run python scripts/eval.py --store data/company.rl \
+    --questions data/questions.jsonl --register per-shape --sample 120 --order registry \
+    --shortlist-above 0 --cache ~/.cache/shuttle-twostage/run1.jsonl --out A60.jsonl
+SHUTTLE_EMBEDDER=model2vec uv run python scripts/eval.py --store data/company.rl \
+    --questions data/questions.jsonl --register per-shape --sample 120 --order registry \
+    --fallback all --fallback-above 20 --fallback-on-none yes \
+    --cache ~/.cache/shuttle-twostage/run1.jsonl --out F60.jsonl
+# the other rows: --fallback widen | check with --fallback-on-none no (plain);
+# --fallback-below 0.97; --fallback off
+# --fallback off --shortlist-above 20 (one-stage shortlist); SHUTTLE_EMBEDDER=hash (--fallback-hash yes is
+# the default now).
+# --out writes each question's template choices ("match_calls"); the summary's "stages"
+# block counts first choices at the floor and second choices.
+```
