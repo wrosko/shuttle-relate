@@ -197,7 +197,8 @@ def _impact(args: argparse.Namespace) -> None:
         print(f"template {row['template']}  through {row['through']}  {row['question']}")
     print(f"{len(reach['templates'])} templates, {len(reach['answers'])} past answers and "
           f"{len(reach['plans'])} plans depend on {args.element}"
-          + (f" (via {', '.join(sorted(reach['via']))})" if reach["via"] else ""))  # fmt: skip
+          + (f" (via {', '.join(sorted(reach['via']))})" if reach["via"] else "")
+          + "; past answers are those served from the templates")  # fmt: skip
     if not reach["templates"]:
         print(f"(no stored template of {graph} uses {args.element}; names are case-sensitive: "
               "Label, REL_TYPE or Label.property)")  # fmt: skip

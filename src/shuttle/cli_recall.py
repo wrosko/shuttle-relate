@@ -93,8 +93,10 @@ def report_lines(report: dict[str, Any]) -> list[str]:
     ]
     lines += [f"  note: {n['note']}" for n in report["notes"]]
     agents = ", ".join(report["agents"]) or "no named agent"
+    kept = sum(1 for row in report["served"] if row.get("how") == "kept from")
+    split = f" ({report['answers'] - kept} served from it, {kept} kept from it)"
     lines.append(
-        f"  {report['answers']} answers rested on it, given to {agents}"
+        f"  {report['answers']} answers rested on it{split}, given to {agents}"
         + (f"; {len(report['plans'])} multi-step questions used them" if report["plans"] else "")
     )
     if report["unasked"]:

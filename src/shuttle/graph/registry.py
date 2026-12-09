@@ -32,6 +32,7 @@ from shuttle.contracts import (
     EVIDENCE_APPROVAL,
     EVIDENCE_CALLER,
     MEDIUM,
+    NEGATIVE_EVIDENCE,
     PROPOSED,
     Evidence,
     ParameterSpec,
@@ -81,6 +82,10 @@ _ADD_EVIDENCE = """
 MATCH (t:Template {id: $id})
 CREATE (e:Evidence {id: $evidence_id, kind: $kind, by: $by, note: $note, at: $at})-[:ABOUT]->(t)
 """
+# Negative evidence (a contradiction, a correction) ends serving at once, as a schema drift or a
+# corrected meaning does: the derived `:Servable` label goes with it, so the search and the
+# related-queries walk (which read the label) agree with the trust rule before the next refresh.
+_UNSERVE = "MATCH (t:Template {id: $id}) REMOVE t:Servable"
 _LINK_EVIDENCE_ANSWERS = """
 MATCH (e:Evidence {id: $evidence_id}), (a:Answer)
 WHERE a.id IN $answer_ids
@@ -246,6 +251,8 @@ class TemplateStore:
         )  # fmt: skip
         if answer_ids:
             self._run(_LINK_EVIDENCE_ANSWERS, evidence_id=evidence_id, answer_ids=list(answer_ids))
+        if kind in NEGATIVE_EVIDENCE:
+            self._run(_UNSERVE, id=template_id)
         return self.get(template_id)
 
     def get(self, template_id: str) -> TemplateRecord:
