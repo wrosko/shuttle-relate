@@ -31,5 +31,11 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
+[tool.ruff.lint.per-file-ignores]
+# Ported generator and dump code: long Cypher and prose lines are data, not logic.
+"src/shuttle/demo/builder.py" = ["E501"]
+"src/shuttle/graph/demo_shapes.py" = ["E501"]
+"src/shuttle/graph/dumpio.py" = ["E501"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

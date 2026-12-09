@@ -29,6 +29,37 @@ both backends to `replay` serves recorded decisions from a ledger store and need
 provider that is out of budget (usage limit, no credit) raises a one-line `QuotaError` naming
 it; it is never retried in a loop and never recorded as a refusal.
 
+## Demo data
+
+A synthetic, fictional software company ("Larkspur": customers, tickets, invoices, services,
+deployments, incidents) in one connected graph, plus about 480 plain-language questions with
+verified gold Cypher. Nothing in it comes from a real source; see [data/README.md](data/README.md)
+for provenance and licence and [data/SCHEMA.md](data/SCHEMA.md) for the schema.
+
+```sh
+uv run shuttle demo setup                      # data/company.rl from the committed dump; offline, no key
+uv run shuttle demo generate --scale small --seed 7 --out data/company.rl --force   # or regenerate
+uv run shuttle demo generate --scale medium --dry-run                               # counts only
+uv run shuttle demo questions --store data/company.rl --out data/questions.jsonl
+uv run shuttle store dump data/company.rl --out data/company-small.jsonl.gz        # portable dump
+uv run shuttle store load data/company-small.jsonl.gz --out data/copy.rl [--check|--dry-run|--force]
+```
+
+The same seed and scale always give the same graph. A load is verified by node and relationship
+counts and id-independent content hashes, and a mismatch leaves the target untouched. Measured
+with seed 7 on an Apple-silicon Mac (build is pure Python; load is Relate `UNWIND` batches):
+
+| Scale | Nodes | Relationships | Store size | Generate (build + load) |
+| --- | --- | --- | --- | --- |
+| tiny (tests) | 626 | 1,130 | 0.6 MB | 0.1 s |
+| small | 5,098 | 9,250 | 4.9 MB | 0.4 s |
+| medium | 49,912 | 88,310 | 48 MB | 3.2 s |
+| large | 292,991 | 503,800 | 102 MB | 19 s |
+
+`demo setup` (load and verify the committed small dump, 0.15 MB) takes about 0.5 s. Questions
+(small): 451 answerable over 75 shapes, 32 unanswerable. Reproduce with the commands above; the
+tests in `tests/test_demo.py` run in about 5 s.
+
 ## How a question is answered
 
 `ask` tries a list of rungs in order and stops at the first one that produces a query that

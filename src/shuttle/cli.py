@@ -116,6 +116,50 @@ def _parser() -> argparse.ArgumentParser:
                   dry_run=False)  # fmt: skip
     command.add_argument("element", help="a label, a relationship type, or Owner.property")
 
+    demo = commands.add_parser("demo", help="synthetic demo data (fictional company graph)")
+    demo_commands = demo.add_subparsers(dest="demo_command", required=True)
+    command = demo_commands.add_parser("generate", help="generate the company graph into a store")
+    command.set_defaults(run=_demo_generate)
+    command.add_argument("--scale", choices=_scales(), default="small")
+    command.add_argument("--seed", type=int, default=7)
+    command.add_argument("--out", default="data/company.rl", help="store to write (.rl)")
+    command.add_argument("--force", action="store_true", help="replace an existing store")
+    command.add_argument("--dry-run", action="store_true", help="print counts; write nothing")
+    command = demo_commands.add_parser("questions", help="build questions with gold Cypher")
+    command.set_defaults(run=_demo_questions)
+    command.add_argument("--store", required=True, help="the generated store (.rl), read-only")
+    command.add_argument("--out", default="data/questions.jsonl")
+    command.add_argument("--seed", type=int, default=7)
+    command.add_argument("--per-shape", type=int, default=8)
+    command.add_argument("--dry-run", action="store_true", help="build and report; write nothing")
+    command = demo_commands.add_parser(
+        "setup", help="build data/company.rl from the committed dump and verify it"
+    )
+    command.set_defaults(run=_demo_setup)
+    command.add_argument("--data", help="folder with company-small.jsonl.gz (default: ./data)")
+    command.add_argument("--store", help="store to write (default: <data>/company.rl)")
+    command.add_argument("--force", action="store_true", help="replace an existing store")
+    command.add_argument("--dry-run", action="store_true", help="parse and checksum only")
+
+    store = commands.add_parser("store", help="portable dump and load of Relate stores")
+    store_commands = store.add_subparsers(dest="store_command", required=True)
+    command = store_commands.add_parser("dump", help="write a store to a .jsonl.gz dump")
+    command.set_defaults(run=_store_dump)
+    command.add_argument("store", help="the store to read (.rl), opened read-only")
+    command.add_argument("--out", required=True, help="the dump file (.jsonl.gz)")
+    command.add_argument("--name", help="name recorded in the header (default: the store's name)")
+    command.add_argument("--force", action="store_true", help="replace an existing dump")
+    command.add_argument(
+        "--dry-run", action="store_true", help="read and fingerprint; write nothing"
+    )
+    command = store_commands.add_parser("load", help="load a dump into a new store, verified")
+    command.set_defaults(run=_store_load)
+    command.add_argument("dump", help="the dump file (.jsonl.gz)")
+    command.add_argument("--out", help="the store to create (.rl); required unless --check")
+    command.add_argument("--force", action="store_true", help="replace an existing store")
+    command.add_argument("--check", action="store_true", help="load in memory and verify only")
+    command.add_argument("--dry-run", action="store_true", help="parse and checksum only")
+
     add(commands, "mcp", _mcp, "serve the tools to an AI agent over MCP (stdio)", store=True,
         dry_run=False)  # fmt: skip
     return parser
@@ -306,6 +350,115 @@ def _correct(args: argparse.Namespace) -> None:
     for result in results:
         print(f"recompiled {result.old.id} ({result.old.question_text}):")
         _print_outcome(result.new)
+
+
+def _scales() -> list[str]:
+    from shuttle.demo.builder import SCALES
+
+    return list(SCALES)
+
+
+def _demo_generate(args: argparse.Namespace) -> None:
+    from shuttle.demo.generate import generate
+
+    result = generate(args.seed, args.scale, Path(args.out), force=args.force, dry_run=args.dry_run)
+    print(
+        f"seed={result.seed} scale={result.scale}: {sum(result.nodes.values())} nodes, "
+        f"{sum(result.rels.values())} relationships (built in {result.build_s:.1f}s)"
+    )
+    for label, count in result.nodes.items():
+        print(f"  node {label:14s} {count}")
+    for kind, count in result.rels.items():
+        print(f"  rel  {kind:20s} {count}")
+    if args.dry_run:
+        print("dry run: nothing written")
+    else:
+        print(
+            f"wrote {result.path} ({result.size_bytes / 1e6:.1f} MB); "
+            f"load {result.load_s:.1f}s, total {result.build_s + result.load_s:.1f}s"
+        )
+
+
+def _demo_questions(args: argparse.Namespace) -> None:
+    from shuttle.graph.demo_questions import build_questions
+
+    store = Path(args.store)
+    if store.suffix != ".rl" or not store.exists():
+        raise ConfigError(f"store not found (a .rl file): {store}")
+    records, report = build_questions(
+        store, args.out, args.seed, args.per_shape, dry_run=args.dry_run
+    )
+    answerable = [r for r in records if r["answerable"]]
+    shapes = len({r["shape_id"] for r in answerable})
+    print(
+        f"{len(answerable)} answerable + {len(records) - len(answerable)} unanswerable "
+        f"questions from {shapes} shapes"
+    )
+    for key, value in report.items():
+        if value:
+            print(f"  {key}: {value}")
+    print("dry run: nothing written" if args.dry_run else f"wrote {args.out}")
+
+
+def _demo_setup(args: argparse.Namespace) -> None:
+    from shuttle.demo.setup import data_dir, setup
+
+    data = data_dir(args.data)
+    result = setup(
+        data, Path(args.store) if args.store else None, force=args.force, dry_run=args.dry_run
+    )
+    state = "verified" if result.verified else "MISMATCH"
+    where = "" if result.store is None else f" -> {result.store}"
+    print(
+        f"{result.nodes} nodes, {result.rels} relationships, {state}, {result.seconds:.1f}s{where}"
+    )
+    if result.store is None:
+        print("dry run: nothing written")
+        return
+    print("\nNext, try (a key is needed unless you use replay mode, see README):")
+    question = result.question or "How many customers are active?"
+    print(f'  uv run shuttle ask --store {result.store} "{question}"')
+
+
+def _store_dump(args: argparse.Namespace) -> None:
+    from shuttle.graph.dumpio import dump_store
+
+    store, out = Path(args.store), Path(args.out)
+    if store.suffix != ".rl" or not store.exists():
+        raise ConfigError(f"store not found (a .rl file): {store}")
+    if out.exists() and not (args.force or args.dry_run):
+        raise ConfigError(f"{out} exists; pass --force to replace it")
+    header = dump_store(store, out, args.name, dry_run=args.dry_run)
+    print(
+        f"{header['nodes']} nodes, {header['rels']} relationships, "
+        f"hashes {header['node_hash']} {header['rel_hash']}"
+    )
+    print(
+        "dry run: nothing written"
+        if args.dry_run
+        else f"wrote {out} ({out.stat().st_size / 1e6:.2f} MB)"
+    )
+
+
+def _store_load(args: argparse.Namespace) -> None:
+    from shuttle.graph.dumpio import DumpError, load_dump
+
+    dump = Path(args.dump)
+    if not dump.is_file():
+        raise ConfigError(f"dump not found: {dump}")
+    if not (args.out or args.check or args.dry_run):
+        raise ConfigError(
+            "pass --out STORE.rl to write a store, or --check / --dry-run to verify only"
+        )
+    out = None if args.check or args.dry_run else Path(args.out)
+    result = load_dump(dump, out, force=args.force, dry_run=args.dry_run)
+    loaded = result["loaded"]
+    state = "verified" if result["ok"] else "MISMATCH"
+    print(f"{loaded['nodes']} nodes, {loaded['rels']} relationships, {state}")
+    if not result["ok"]:
+        raise DumpError("the loaded graph does not match the dump header")
+    if out is not None:
+        print(f"wrote {out}")
 
 
 def _mcp(args: argparse.Namespace) -> None:

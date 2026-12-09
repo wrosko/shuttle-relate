@@ -29,3 +29,7 @@ node_modules/
 .idea/
 .vscode/
 .claude/settings.local.json
+
+# demo data: only the committed dump, question set and docs are tracked (see data/README.md)
+data/*.jsonl
+!data/questions.jsonl
