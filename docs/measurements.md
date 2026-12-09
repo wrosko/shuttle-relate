@@ -58,6 +58,8 @@ One row per measurement; the sections below give the detail. Each row is one run
 | Two stores, SQL written by the writers, nothing seeded | 37 of 45 right, 3 wrong, 5 unanswered; asked again 38 right, all from the registry | 45 | `scripts/sql_eval.py --writer` | |
 | Two stores, cross-store questions, gold templates seeded | 20 of 20 right plans and joined rows | 20 | `scripts/sql_eval.py` | 5 question shapes |
 | Two stores, cross-store questions, **nothing seeded** (writers on) | **13 of 20 exactly right** asked cold and 13 of 20 asked again (before: 0 of 20); all 20 planned, written, joined and registered; cold mean $0.0077 per question (58 decision calls, 20 questions), asked again mean $0.0010 | 20 | `scripts/sql_eval.py --writer` | the 7 not right are the NPS shapes: the writers average without `round(..., 2)`, the gold rounds (checked in two writer queries from the cache, not row by row); one run |
+| Real public data (NTSB aviation accidents, 2022; real cryptic names), agent in the loop: plain / teach / teach with drafted meanings / asked again | first asks 29 / 30 / 29 / 29 of 30 strict (30 / 30 / 30 / 30 by hand); rewordings 10 / 8 / 9 / 9 of 10 (all 10 by hand); $0.0012 / $0.0017 / $0.0031 / $0.0016 per first ask; 21 of 40 from memory when asked again | 40 | `bench/`, sets `ntsb` and `ntsb2`; [real-data.md](real-data.md) | the plain agent is at the ceiling here; one run each, a second of plain and of meanings; hand check by a model |
+| Drafted meanings against the NTSB data dictionary | 57 right, 2 partly, 1 wrong | 60 sampled fields | `shuttle describe` on the NTSB graph | judged by a model against the official dictionary |
 | Public graph (northwind), whole loop | 12 of 30 exactly right, 25 by the writers; asked again, same accuracy at $0.00004 per question | 30 | `scripts/stream.py` | exact scorer only; graph not included |
 | Public graphs (movies, northwind, nba), registry only | 0 to 10% correct | 30 each | `scripts/eval.py` | reuse is rare without recurring questions; graphs not included |
 
@@ -580,6 +582,30 @@ than itself without them (77 against 63 cold) and than a plain agent exploring o
 pass 660 usage records sat on 131 definitions (89 templates), consolidated into the prompts
 in six steps, but (d) differs from (c) by the registry as well, and from (b) by the drafted
 meanings as well. One run per condition; the pipeline is not deterministic.
+
+## Real public data: NTSB aviation accidents
+
+One year (2022) of the NTSB aviation accident database, loaded with its own table and column
+names (`events.ev_highest_injury`, `aircraft.far_part`, `injury.inj_person_category`) and
+foreign keys as relationships: 18,579 nodes. 30 first asks (3 unanswerable) and 10
+rewordings, gold written by hand against the official data dictionary. Agent
+`claude-haiku-5-5`, `bench/` unchanged. Strict scorer; in brackets after a hand check of
+every miss (by a model).
+
+| Condition | First asks (30) | Rewordings (10) | $ / question | Median s | From memory |
+| --- | --- | --- | --- | --- | --- |
+| plain, run 1 / run 2 | 29 (30) / 30 | 10 / 10 | 0.0012 / 0.0008 | 6.3 / 6.3 | - |
+| shuttle teach, no meanings | 30 | 8 (10) | 0.0017 | 7.5 | 0 / 1 |
+| shuttle teach, drafted meanings, run 1 / run 2 | 29 (30) / 28 (30) | 9 (10) / 9 (10) | 0.0031 / 0.0030 | 7.1 / 7.2 | 0-2 |
+| asked again on run 1's memory | 29 (30) | 9 (10) | 0.0016 | 4.9 | 17 / 4 |
+
+The plain agent is already at the ceiling on this graph: the codes are cryptic but mnemonic,
+and it samples values before filtering. shuttle does not win on accuracy here and costs more
+per first ask; the repeat is the fastest condition. Drafting cost $0.45 to $0.49 once per
+memory; 57 of 60 sampled drafted field meanings match the official dictionary (2 partly, 1
+wrong; judged by a model). The run found a bug (a first `ask` without a `caller`, called in
+process, failed with a tool error), fixed with it. Full write-up, the data's own
+inconsistencies and the commands: [real-data.md](real-data.md).
 
 ## The agent benchmark
 

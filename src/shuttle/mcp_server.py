@@ -258,11 +258,12 @@ SDK_CLIENT_NAME = "mcp"  # what the MCP SDK sends when a client sets no name: na
 
 
 def _client_name(ctx: Context | None) -> str:
-    """The client's name from `initialize` (`client_info.name`); "" when not given or only
-    the SDK's default."""
+    """The client's name from `initialize` (`client_info.name`); "" when not given, only
+    the SDK's default, or when there is no session (a tool called in process through
+    `call_tool`, as `bench/` does: the SDK raises ValueError there)."""
     try:
         name = ctx.session.client_params.client_info.name or ""  # type: ignore[union-attr]
-    except AttributeError:
+    except (AttributeError, ValueError):
         return ""
     return "" if name == SDK_CLIENT_NAME else name
 

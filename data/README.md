@@ -1,8 +1,10 @@
 # Demo data
 
-**All data here is synthetic and fictional.** "Larkspur" is an invented B2B software vendor.
+**All data here is synthetic and fictional, except `ntsb/`** (real public data from the US
+National Transportation Safety Board, public domain; source, licence and checksums in
+[ntsb/README.md](ntsb/README.md)). "Larkspur" is an invented B2B software vendor.
 Every company, person, product, domain (`*.example`), incident and ticket is produced by a seeded
-program (`src/shuttle/demo/`). Nothing comes from a real source, a person, or any private
+program (`src/shuttle/demo/`). Apart from `ntsb/`, nothing comes from a real source, a person, or any private
 dataset, and any resemblance to real entities is coincidence.
 
 ## What is committed
@@ -19,6 +21,7 @@ dataset, and any resemblance to real entities is coincidence.
 | `SCHEMA.md` | labels, properties and relationship types | |
 | `demo/script.json` | the questions of the ten-step demo (`shuttle demo run`) | under 1 kB |
 | `demo/decisions.jsonl`, `demo/generations.jsonl`, `demo/manifest.json` | the recorded demo run: 28 model calls, 6 of them writer calls, and the result of every step | about 38 kB |
+| `ntsb/ntsb-2022.jsonl.gz` | real data: one year of the NTSB aviation accident database under its own column names (18,579 nodes, 19,505 relationships); built by `scripts/ntsb_dump.py`, see `ntsb/README.md` | about 0.54 MB |
 
 `.rl` stores (`data/company.rl`) are built locally and git-ignored, as are results and any other
 generated files.

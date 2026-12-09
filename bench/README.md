@@ -96,6 +96,8 @@ All sets are drawn from the company graph's questions. Gold rows were computed o
 | `consistency` | 80 | 16 definition-sensitive shapes in 5 wordings each, same values within a shape |
 | `sonnet40` | 40 | the fixed Sonnet subset: 26 single, 4 unanswerable, 10 compound (seed 11) |
 | `sonnet40p` | 30 | the `single2` counterparts of the `sonnet40` single questions, plus 4 unanswerable |
+| `ntsb` | 30 | real public data (NTSB aviation accidents, 2022; store from `data/ntsb/`, pass `--store`): 27 answerable, 3 unanswerable |
+| `ntsb2` | 10 | rewordings of `ntsb` questions, 6 with other values |
 | `dev` | 12 | the questions used to check the harness; never reported |
 
 ## Scoring and metrics

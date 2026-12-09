@@ -1,0 +1,13 @@
+condition,n,strict,lenient,turns,tool_calls,agent_usd,shuttle_usd,total_usd,wall_p50,wall_p95,failures,cache_read_share,from_memory
+"haiku, ntsb, asked again on run 1 memory",30,0.967,0.967,2.97,1.97,0.0011,0.0005,0.0016,4.9,11.7,0,0.80,17
+"haiku, ntsb, plain, run 1",30,0.967,0.967,3.77,3.70,0.0012,0.0000,0.0012,6.3,11.7,0,0.72,0
+"haiku, ntsb, plain, run 2",30,1.000,1.000,3.87,3.53,0.0008,0.0000,0.0008,6.3,9.5,0,0.93,0
+"haiku, ntsb, shuttle teach, drafted meanings, run 1",30,0.967,0.967,4.07,3.10,0.0020,0.0010,0.0031,7.1,11.3,0,0.78,0
+"haiku, ntsb, shuttle teach, drafted meanings, run 2",30,0.933,0.933,4.17,3.17,0.0020,0.0010,0.0030,7.2,11.0,0,0.79,0
+"haiku, ntsb, shuttle teach, no meanings",30,1.000,1.000,4.20,3.23,0.0013,0.0004,0.0017,7.5,12.5,0,0.83,0
+"haiku, ntsb2, asked again on run 1 memory",10,0.900,0.900,3.30,2.30,0.0010,0.0002,0.0012,5.8,7.3,0,0.83,4
+"haiku, ntsb2, plain, run 1",10,1.000,1.000,3.70,3.40,0.0010,0.0000,0.0010,5.4,8.8,0,0.72,0
+"haiku, ntsb2, plain, run 2",10,1.000,1.000,3.80,3.30,0.0007,0.0000,0.0007,5.5,9.8,0,0.95,0
+"haiku, ntsb2, shuttle teach, drafted meanings, run 1",10,0.900,0.900,4.00,3.00,0.0015,0.0008,0.0023,7.4,10.4,0,0.82,1
+"haiku, ntsb2, shuttle teach, drafted meanings, run 2",10,0.900,0.900,3.70,2.80,0.0015,0.0008,0.0022,7.1,11.3,0,0.81,2
+"haiku, ntsb2, shuttle teach, no meanings",10,0.800,0.800,4.20,3.30,0.0011,0.0004,0.0015,8.4,10.5,0,0.87,1

@@ -227,7 +227,8 @@ def test_dry_run_and_relate_skip_make_no_calls(capsys, monkeypatch):
 
 
 def test_question_sets_carry_gold():
-    for name in ("single", "single2", "compound", "repeat", "consistency", "sonnet40"):
+    sets = ("single", "single2", "compound", "repeat", "consistency", "sonnet40", "ntsb", "ntsb2")
+    for name in sets:
         items = cli.read_set(name)
         assert items and all("question" in it and "id" in it for it in items)
         for it in items:

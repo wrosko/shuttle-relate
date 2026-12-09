@@ -1,6 +1,7 @@
 """The MCP server through the SDK's in-process client. FakeProvider only; tmp_path stores."""
 
 import asyncio
+import json
 
 import pytest
 from mcp import Client
@@ -410,3 +411,14 @@ def test_client_name_is_the_default_caller(movies_path, ledger):
 
     answer = asyncio.run(run())
     assert asked_by(ledger, answer["answer_id"]) == ["sales-bot"]
+
+
+def test_ask_called_in_process_without_a_caller_answers(movies_path, ledger):
+    """`call_tool` outside an MCP session (as bench/ calls the server) has no request context;
+    an ask with no `caller` must still answer, not fail with a tool error."""
+    graph = open_graph(movies_path)
+    server = build_server(graph, ledger, agreeing(), SETTINGS)
+    result = asyncio.run(server.call_tool("ask", {"question": DIRECTOR}))
+    assert not getattr(result, "is_error", False)
+    text = "\n".join(c.text for c in result.content if getattr(c, "text", None))
+    assert json.loads(text)["status"] == "answered"
