@@ -7,7 +7,8 @@ it, and the level is derived from them by one rule:
             the latest negative evidence (a contradiction: the same template and parameters
             returned a different result; a correction of a decision it rests on) is newer than
             every positive one, or a schema element the template uses no longer exists
-    medium  two independent writers agreed (their result sets matched) and nothing newer
+    medium  two independent writers agreed (their result sets matched), or a query a calling
+            agent taught passed an independent result check ("verified"), and nothing newer
             contradicts it; also the ceiling while the graph's schema differs from the one the
             template was written against, even if every element it uses still exists
     high    a person or a named approver approved it, or the calling agent chose it when asked
@@ -33,12 +34,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from shuttle.contracts import (
-    EVIDENCE_AGREEMENT,
     EVIDENCE_CHECK_FAILED,
     EVIDENCE_CHECKED,
     HIGH,
     LOW,
     MEDIUM,
+    MEDIUM_EVIDENCE,
     NEGATIVE_EVIDENCE,
     POSITIVE_EVIDENCE,
     Evidence,
@@ -125,7 +126,7 @@ def assess(
             return Trust(LOW, (f"{newest.kind} not yet answered by new evidence: {newest.note}",))
         return Trust(LOW, ("no agreement, caller choice or approval behind it",))
     reasons = tuple(dict.fromkeys(f"{e.kind} by {e.by}" if e.by else e.kind for e in held))
-    if any(e.kind != EVIDENCE_AGREEMENT for e in held):
+    if any(e.kind not in MEDIUM_EVIDENCE for e in held):
         level = HIGH
     else:
         level = MEDIUM

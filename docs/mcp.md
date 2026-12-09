@@ -32,13 +32,77 @@ variables; the read-only tools (`schema`, `templates`, `explain`, `why`, `impact
 | `set_definition` | `name`, `meaning`, `value`, `reads`, `caller` (optional id), `note`, `keep_templates` | What was replaced; demoted templates (a field) or linked elements (a term) | A drafted meaning is wrong, or you own a term ("active customer") and want every later query to read it your way. |
 | `plan` | `plan_id` (optional) | With an id: its `steps`. Without: the recorded plans (id, at, kind, method, status, question, step count) | You want to see how `ask_compound` split a question, or list past plans. |
 
+## Teach mode: the calling agent writes the query
+
+`SHUTTLE_MISS` chooses what the server does when memory holds no stored query for a question:
+
+| `SHUTTLE_MISS` | On a miss | Tools added |
+| --- | --- | --- |
+| `teach` (default) | `ask` returns `not_in_memory` with a brief, and the calling agent writes the query. No writer model is called. | `run`, `remember`, `ask_deep` |
+| `writers` | Two LLM writers each write a query; it is approved when their results agree. | none |
+| `cheap` | The same, with the cheap writer pair (the same as `SHUTTLE_WRITERS=cheap`). | none |
+
+Teach is the default because an agent that calls shuttle can write queries itself: with a
+Haiku agent it was as accurate as the writers at a sixth of the cost on first asks
+([measurements](measurements.md#teach-mode)). `ask_deep` keeps the writers one call away
+(the configured pair, `claude-opus-5-5` and `claude-haiku-5-5` unless `SHUTTLE_WRITERS` says
+otherwise). `shuttle ask` on the command line and the explorer serve people, who cannot be
+handed a brief, so they use the writers unless `--miss teach` is given. Without keys, teach
+mode still hands out briefs and runs and stores queries; with no result check nothing taught
+is served.
+
+In teach mode the tools above are unchanged, and `ask` on the served graph gains one more
+status. With `--sql` stores attached, teach mode applies when `target` names the graph;
+routed asks, asks of another store and `ask_compound` still use the writers.
+
+| Tool | Arguments | Returns | Use it when |
+| --- | --- | --- | --- |
+| `ask` | `question` | As above, plus `not_in_memory`: `schema` (the labels the question is about, in full), `elsewhere` (every other label and relationship, names only), `join_paths` (how those labels connect, as patterns), `values` (where names and codes in the question are stored), `examples` (stored queries for nearby questions) and `next`. An answer from memory may carry `related`: stored questions that use the same fields. | Always first. |
+| `run` | `query`, `params`, `question`, `caller` | `ran` (`columns`, `rows` (at most 50), `row_count`, `answer_id`) or `error` (`reason`, `detail`) | `ask` returned `not_in_memory` and you wrote a query. With `question` the run is recorded; without it nothing is written. |
+| `remember` | `answer_id`, `caller` | `remembered` (`template_id`, `served`, `trust`, `trust_reasons`, `verified`, `detail`) or `not_stored` (`detail`) | The rows of a `run` are the answer you are giving. Call it once, for that run only. |
+| `ask_deep` | `question` | What `ask` returns under `writers` | You cannot write the query, or want an independent derivation. |
+
+What happens to a query an agent teaches:
+
+1. `run` classifies the query before running it and refuses anything that is not read-only.
+   The statement timeout and the row cap apply. Values travel as parameters. The run is
+   recorded with the question, the result profile, the schema elements the query uses and the
+   caller (`(:Answer)-[:ASKED_BY]->(:Agent)`). Its trust is `low`.
+2. `remember` turns the query into a stored template (literal values become parameters) with
+   `taught` evidence. That evidence counts for nothing: an agent keeping its own query
+   confirms nothing.
+3. `remember` then asks the decision model one result check: do these rows answer this
+   question? At 0.7 or more the template gets `verified` evidence, trust `medium`, and is
+   served. Below that, or when the result has no rows (nothing to judge), it is stored at
+   trust `low`, is not served, and is shown to later callers as an unverified example.
+4. From then on it is a template like any other. In teach mode a match the decision model
+   gives 0.6 or more is tried (the registry's own floor is 0.9) and, under 0.97, its result
+   is checked before it is returned; a failed check, a contradiction, a correction or a
+   schema change stops it being served. `verified` alone never makes `high`; a person's
+   approval or a caller's `resolve` does.
+
+`remember` is explicit, not automatic, because an agent often runs several queries before
+it has the one it answers with, and only the agent knows which that is.
+
+Every wording that reaches a stored query is kept as a `(:Question)-[:PHRASING_OF]->
+(:Template)` link, and the search that narrows the candidates reads the wordings as well as
+the query's own text, so a question asked in the words of an earlier caller finds the same
+query.
+
+What this does not protect against: the result check sees the question, the query and a
+sample of rows, not the truth. A query that returns plausible rows for the wrong reason (the
+wrong date field, a missing filter) can pass it and be served at `medium` to the next
+caller, who sees the `reading`, the query and the trust level, and nothing else that warns
+them. Measured rates are in [measurements.md](measurements.md#teach-mode).
+
 ## What trust means
 
 - `high`: a caller chose the reading with `resolve` (the trust reasons name the `caller` id;
   with none given it is recorded as `anonymous` and labelled so), or a named person or
   approver recorded an approval. Reuse alone never makes a template high.
-- `medium`: two independent query writers returned the same rows, with or without later reuse. A schema change since the
-  template was written caps trust here.
+- `medium`: two independent query writers returned the same rows, with or without later
+  reuse; or, in teach mode, a query the calling agent wrote passed an independent check of
+  its result. A schema change since the template was written caps trust here.
 - `low`: nothing confirms it, or a contradiction, correction or schema change is newer than the
   confirmation, or a schema element it uses is gone. Treat it as unconfirmed and say so.
 

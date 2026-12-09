@@ -9,7 +9,15 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from shuttle import cli_demo, cli_meanings, cli_plans, cli_targets, cli_templates, cli_ui
+from shuttle import (
+    cli_demo,
+    cli_meanings,
+    cli_plans,
+    cli_targets,
+    cli_teach,
+    cli_templates,
+    cli_ui,
+)
 from shuttle.config import Settings, load_settings
 from shuttle.contracts import Ambiguous, Answer, QuerySource, Refusal, TemplateRecord
 from shuttle.errors import ConfigError, ShuttleError
@@ -91,6 +99,8 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("question", help="the question, in plain language (quote it)")
     command.add_argument("--order", help="rungs to try, e.g. registry,grammar,generator")
     command.add_argument("--json", action="store_true", help="print the outcome as JSON")
+    command.add_argument("--miss", choices=("teach", "writers"),
+                         help="what a miss does (default: writers)")  # fmt: skip
     cli_targets.add_sql(command, target=True)
 
     command = add(commands, "resolve", _resolve, "choose a reading of an ambiguous question",
@@ -222,6 +232,7 @@ def _parser() -> argparse.ArgumentParser:
     cli_targets.add_sql(command)
     cli_plans.register(commands, add)
     cli_meanings.register(commands, add)
+    cli_teach.register(commands, add)
     cli_ui.register(commands)
     return parser
 
@@ -322,6 +333,8 @@ def _ask(args: argparse.Namespace) -> None:
     if args.sql or args.target:  # more than one store: route, or ask the named one
         return cli_targets.ask(args)
     settings = load_settings()
+    if args.miss == "teach" and not args.dry_run:  # people get the writers unless they ask
+        return cli_teach.ask(args)
     ask_settings = _ask_settings(args, settings)
     graph = _graph(args)
     ledger = _ledger(args, settings, write=True)
@@ -585,6 +598,7 @@ def _mcp(args: argparse.Namespace) -> None:
     server = build_server(
         _graph(args), ledger, provider, _ask_settings(args, settings),
         others=cli_targets.sql_graphs(args),
+        teach=cli_teach.TeachSettings() if settings.miss == "teach" else None,
     )  # fmt: skip
     server.run("stdio")
 

@@ -538,6 +538,114 @@ pass 660 usage records sat on 131 definitions (89 templates), consolidated into 
 in six steps, but (d) differs from (c) by the registry as well, and from (b) by the drafted
 meanings as well. One run per condition; the pipeline is not deterministic.
 
+## Teach mode
+
+An agent in the loop, measured with a head-to-head harness kept outside this repository: a
+`claude-haiku-5-5` agent (Messages API, manual tool loop, prompt caching, a final structured
+answer scored with the required-columns scorer) on the small company graph, schema notes
+off, decisions `google/gemini-decision-1`, the hashed bag-of-words embedder (no embedding
+model installed). Each condition was run once; the pipeline and the agent are not
+deterministic, and differences of one or two questions are within what a second run would
+move. The plain-agent and writers rows are that harness's own recorded runs on a byte-identical
+store, not re-run here.
+
+Sets: S is 70 questions (60 answerable, 10 not). P is 68 other questions, 58 of them of the
+same kind as an S question with other values or wording (10 unanswerable). Memory is empty
+before S. "From memory" counts questions the agent answered from `ask` alone, without
+running a query of its own; cost and latency are per question; shuttle's cost is its decision
+calls (teach) or decisions plus writers (writers mode).
+
+| Condition | n | Right | Agent cost | shuttle cost | Total | Median latency | From memory | Wrong from memory |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| First asks (S), plain agent with `run_cypher` | 70 | 62 (88.6%) | $0.00170 | - | $0.00170 | 7.8 s | - | - |
+| First asks (S), shuttle `writers` | 70 | 61 (87.1%) | $0.00091 | $0.00929 | $0.01019 | 10.2 s | 10 (14%) | 0 |
+| First asks (S), shuttle `teach` | 70 | 63 (90.0%) | $0.00139 | $0.00036 | $0.00175 | 7.9 s | 7 (10%) | 1 |
+| Later asks (P), plain agent | 68 | 58 (85.3%) | $0.00169 | - | $0.00169 | 7.8 s | - | - |
+| Later asks (P), `writers`, memory from S | 68 | 59 (86.8%) | $0.00086 | $0.00663 | $0.00748 | 8.2 s | 28 (41%) | 3 |
+| Later asks (P), `teach`, memory from S: shortlist 8, match floor 0.9 | 68 | 61 (89.7%) | $0.00122 | $0.00032 | $0.00154 | 7.1 s | 18 (26%) | 2 |
+| ... shortlist 15, match floor 0.9 | 68 | 61 (89.7%) | $0.00127 | $0.00044 | $0.00170 | 7.5 s | 16 (24%) | 1 |
+| ... shortlist 15, match floor 0.6 with the result check (the default now) | 68 | 61 (89.7%) | $0.00110 | $0.00044 | $0.00154 | 6.6 s | 24 (35%) | 2 |
+| S asked again by a second agent in its own words, memory from S | 70 | 60 (85.7%) | $0.00105 | $0.00027 | $0.00132 | 6.0 s | 25 (36%) | 1 |
+| S asked again by the same agent, memory from S (default settings, after the rebase onto the field-meanings change) | 70 | 62 (88.6%) | $0.00093 | $0.00017 | $0.00110 | 4.7 s | 40 (57%) | 4 |
+
+What this shows, and what it does not:
+
+- **First asks: teach matches the plain agent** (63 against 62 right, $0.00175 against
+  $0.00170, 7.9 s against 7.8 s). The brief is 5,600 characters on average against 11,200 for
+  the whole schema; the agent still fetched the whole schema 11 times in 70 questions.
+- **Later asks: teach is ahead of the plain agent by a small margin**, 61 against 58 right,
+  $0.00154 against $0.00169, 6.6 to 7.1 s against 7.8 s. Questions answered from memory cost
+  $0.0010 to $0.0011 and took a median of 5 s; the rest cost what a first ask costs. The
+  saving is modest because only a quarter to a third of later asks came from memory.
+- **The same questions again**: 40 of 70 came from memory at $0.0006 and 3.9 s each, and the
+  run cost $0.00110 per question against $0.00170 for the plain agent, at the plain agent's
+  accuracy (62 right). The 60 answerable questions cannot all come from memory: 40 had a
+  served template after the first pass.
+- **Break-even**: a first ask in teach mode cost $0.00005 more than the plain agent; a later
+  ask of the same kind cost $0.00015 less and the same question again $0.00060 less, so the
+  first later ask pays for the teaching. Both
+  differences are small against run-to-run noise. Against `writers` mode teach is 5.8 times
+  cheaper on first asks and 4.9 times on later asks at the same or better accuracy.
+- **Why more is not served from memory.** Of the 58 paired P questions, the S question of the
+  same kind had left a served template for 39 (the agent called `remember` for 53 of 70 S
+  questions; 40 passed the result check, 13 did not: 10 of those returned no rows). At match
+  floor 0.9, 14 of the 39 were answered from memory, 9 were answered by `ask` and the agent
+  ran its own query anyway, and 16 were handed back: the match decision named no template or
+  was under 0.9, or the reuse failed its result check (3).
+- **Match floor 0.6 with the result check** (the two-threshold rule): `ask` answered 39 first
+  calls instead of 30 and 24 questions were answered from memory instead of 16 to 18; the
+  same two memory-served answers were scored wrong, and no new one. It is the default for
+  teach mode on this evidence (one run, 68 questions).
+- **A larger shortlist did not help** here (15 against 8 candidates: 16 against 18 from
+  memory, within noise). Offline, with 45 templates taught from the gold queries, the right
+  template for a paired P question was in the top 8 of the search for 91% and in the top 15
+  for 98%; searching the stored wordings as well moved the top 8 from 90% to 91% and, for an
+  S question asked again, the top 1 from 85% to 90%. With the hashed embedder the wordings
+  add little; the full-text arm does most of the work.
+- **A second agent, other words.** A differently instructed agent (an "analyst on duty" that
+  restates each request as its own question; it reworded 48 of 70) got 25 answers from the
+  memory the first agent taught, 24 of them right, at $0.0009 and 4.9 s each. Its overall
+  accuracy was lower than the plain agent's (60 against 62) because its restatements
+  sometimes changed the question (a product became "the customer"): 36 of its 45 own
+  queries were right.
+
+Answers served from memory and scored wrong, checked by hand (the judge was a model, Claude,
+reading the question, gold query, stored query and rows; no person checked). In the runs on
+S and P: 3 distinct questions (7 servings across the runs), from two taught templates. One template counts a
+team's tickets through incidents as well as features where the gold counts features only;
+the taught query passed its result check (p = 0.92) and was then served to two later
+questions (same ranking of services, counts higher by 2 to 3). It is a different reading, stated in the answer, and
+wrong against the gold. The other returns the incidents a customer raised tickets about
+without the affected services the gold lists: incomplete rather than false. Neither answer
+carried a warning beyond trust `medium` and the reading. When S was asked again, 4 of the 40
+answers from memory were scored wrong: three were the stored queries of questions the agent
+had already answered wrongly the first time (its mistake, verified and then repeated), and
+one was a query whose first answer had been scored right only because the agent also gave a
+second reading in prose (invoices by due date, where the gold reads issue date).
+
+What protects against a wrong taught query: it is never served on the agent's word (13 of 53
+taught queries were kept unserved); a result with no rows is never verified; a reuse the
+match decision is unsure of is checked again and a failed check stops the template being
+served; a schema change, correction or contradiction demotes it. What does not: the check
+judges plausibility from the question, the query and a sample of rows, so a query that
+answers a nearby question with plausible rows passes, as above. Not measured: an agent
+deliberately teaching wrong queries; exact shares under a learned embedding model; more than
+one run per condition.
+
+Commands (the harness and its question files are not in this repository; the store is
+`shuttle demo setup --scale small`):
+
+```sh
+# what the harness's teach arm calls, per question, through the MCP tools
+SHUTTLE_MISS=teach uv run shuttle mcp --store company.rl --ledger memory.rl
+# the same steps from the command line
+uv run shuttle ask QUESTION --store company.rl --ledger memory.rl --miss teach --json
+uv run shuttle run QUERY --params JSON --question QUESTION --store company.rl --ledger memory.rl --json
+uv run shuttle remember ANSWER_ID --store company.rl --ledger memory.rl --json
+```
+
+Spend for these runs: Anthropic $0.49 (the haiku agent; no writer model was called), OpenRouter $0.14 (decisions).
+
 ## Hybrid template shortlist against every template in the decision state
 
 Registry only, gold templates seeded per shape (`scripts/eval.py --register per-shape --sample

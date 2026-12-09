@@ -15,6 +15,7 @@ from typing import Any
 from shuttle.contracts import NEGATIVE_EVIDENCE, POSITIVE_EVIDENCE, TemplateRecord
 from shuttle.errors import ProviderError, RegistryError
 from shuttle.graph import TemplateStore, retrieval
+from shuttle.graph import teach as memory
 from shuttle.graph.store import Connection
 from shuttle.providers.base import Provider
 
@@ -29,6 +30,9 @@ class RetrievalSettings:
     w_bm25: float = 1.0
     w_vec: float = 1.0
     w_graph: float = 0.5
+    # also search every wording that led to a template (`shuttle.graph.teach`); teach mode
+    phrasings: bool = False
+    w_phrasing: float = 1.0
 
 
 def shortlist_templates(
@@ -57,11 +61,14 @@ def shortlist_templates(
         if state["vector"] and state["embedding_model"] == model:
             qvec = provider.embed([question])[0]
         graph = templates[0].template.graph
-        ranked = retrieval.hybrid_shortlist(
-            conn, graph, question, qvec,
-            k=settings.k, ke=settings.ke, c=settings.c, top=settings.top,
-            w_bm25=settings.w_bm25, w_vec=settings.w_vec, w_graph=settings.w_graph,
-        )  # fmt: skip
+        if settings.phrasings:
+            ranked = _with_phrasings(question, graph, conn, provider, settings, qvec, writable)
+        else:
+            ranked = retrieval.hybrid_shortlist(
+                conn, graph, question, qvec,
+                k=settings.k, ke=settings.ke, c=settings.c, top=settings.top,
+                w_bm25=settings.w_bm25, w_vec=settings.w_vec, w_graph=settings.w_graph,
+            )  # fmt: skip
     except (RegistryError, ProviderError, AttributeError):  # a wrapper without `embed`
         return templates
     by_id = {t.id: t for t in templates}
@@ -141,3 +148,35 @@ def search_templates(
     hits = tuple(SearchHit(by_id[i], score, arms) for i, score, arms in ranked if i in by_id)
     ran = ("fulltext", *(("vector",) if qvec is not None else ()), "graph")
     return SearchReport(hits, ran, tuple(notes))
+
+
+def _with_phrasings(
+    question: str,
+    graph: str,
+    conn: Connection,
+    provider: Provider,
+    settings: RetrievalSettings,
+    qvec: Sequence[float] | None,
+    writable: bool,
+) -> tuple[tuple[str, float], ...]:
+    """The shortlist with the wordings that led to each template searched too (one statement;
+    `shuttle.graph.teach.search_templates`). The wording indexes are built when writable."""
+    model = provider.embedding_model
+    if writable:
+        memory.ensure_indexes(conn)
+        memory.index_phrasings(conn, provider.embed, model)
+    state = memory.phrasing_state(conn)
+    if not state["fulltext"]:
+        return retrieval.hybrid_shortlist(
+            conn, graph, question, qvec,
+            k=settings.k, ke=settings.ke, c=settings.c, top=settings.top,
+            w_bm25=settings.w_bm25, w_vec=settings.w_vec, w_graph=settings.w_graph,
+        )  # fmt: skip
+    if not state["vector"] or state["embedding_model"] not in (None, model):
+        qvec = None  # vectors from another embedder: text arms only
+    return memory.search_templates(
+        conn, graph, question, qvec,
+        k=settings.k, ke=settings.ke, c=settings.c, top=settings.top,
+        w_bm25=settings.w_bm25, w_vec=settings.w_vec, w_graph=settings.w_graph,
+        w_phrasing=settings.w_phrasing,
+    )  # fmt: skip

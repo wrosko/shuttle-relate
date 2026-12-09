@@ -14,6 +14,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from shuttle import teach as teaching
 from shuttle.contracts import DecisionRecord
 from shuttle.errors import ShuttleError
 from shuttle.graph import Ledger, TemplateStore, drift, provenance
@@ -176,6 +177,47 @@ PLAN = (
 )
 
 
+ASK_TEACH = (
+    " This server runs in teach mode: when memory holds no stored query for the question, "
+    "`ask` does not write one. It returns status `not_in_memory` with what you need to write "
+    "it yourself: `schema` (the part of the graph the question is about, in full), `elsewhere` "
+    "(every other label and relationship, names only), `join_paths` (how the labels connect, "
+    "as patterns), `values` (where names and codes used in the question are stored), "
+    "`examples` (stored queries for nearby questions; one marked unverified is a lead, not an "
+    "answer) and `next`. Then call `run` with your query and the same question, and "
+    "`remember` once the rows answer it. An answer from memory may carry `related`: stored "
+    "questions that use the same fields."
+)
+RUN = (
+    "Run one read-only query you wrote and get its rows. Use it after `ask` returned "
+    "`not_in_memory`. `query`: one read-only query (Cypher on a graph store). `params`: the "
+    "values the query refers to as $name; pass literal values (names, dates, numbers, codes) "
+    "as parameters rather than writing them into the query. `question`: the question this "
+    "query answers, exactly as you passed it to `ask`; with it the run is recorded (question, "
+    "query, result, fields used, you as its author) and returns an `answer_id`. Leave "
+    "`question` empty for an exploratory query: it runs and nothing is recorded. Optional "
+    "`caller`: your id. Returns status `ran` (`columns`, `rows` (at most 50), `row_count`, "
+    "`answer_id`) or `error` (`reason`, `detail`: fix the query and run it again). A query "
+    "that writes is rejected; a statement timeout and a row cap apply."
+)
+REMEMBER = (
+    "Teach memory the query that answered a question, so the next agent that asks this kind "
+    "of question gets the answer from memory in one call. Call it once, with the `answer_id` "
+    "of the `run` whose rows you are using as your answer. Do not call it for exploratory "
+    "runs, or for a result you would not rely on. The query becomes a stored template (its "
+    "literal values become parameters). Your keeping it confirms nothing: an independent "
+    "check of the result decides whether it is served. Returns `served` true (trust medium) "
+    "when the check passed, or `served` false with `detail` when it did not: it is then kept "
+    "only as an unverified example for later callers. Optional `caller`: your id."
+)
+ASK_DEEP = (
+    "Like `ask`, but when memory has no stored query two independent LLM writers write one, "
+    "and it is approved when their results agree (several seconds, and the dearest path). Use "
+    "it when you cannot write the query yourself or want an independent derivation. Returns "
+    "what `ask` returns outside teach mode: `answered`, `ambiguous` or `refused`."
+)
+
+
 def _plain(value: Any) -> Any:
     """`value` as plain JSON types: tuples to lists, dataclasses to dicts, keys to strings,
     anything else that is not a JSON scalar to its string."""
@@ -214,13 +256,17 @@ def build_server(
     provider: Any,
     settings: AskSettings | None = None,
     others: Sequence[Graph] = (),
+    teach: teaching.TeachSettings | None = None,
 ) -> MCPServer:
     """The server for one open graph and ledger. `provider` serves every model call.
 
     `others` are further stores (SQL targets) served beside the graph. With none, every tool
     behaves as it always has and `target` must be left empty. With some, `ask`, `ask_compound`
     and `schema` take a store name in `target`; left empty, `ask` lets one decision choose the
-    store and `ask_compound` plans across all of them."""
+    store and `ask_compound` plans across all of them.
+
+    `teach` turns teach mode on for the graph: `ask` hands a miss back to the caller with a
+    brief instead of calling the writers, and `run`, `remember` and `ask_deep` are served."""
     settings = settings or AskSettings()
     stores = (graph, *others)
     describer = settings.writer.primary_model if settings.writer else ""
@@ -240,8 +286,19 @@ def build_server(
         except ShuttleError as error:
             raise ToolError(_one_line(error)) from None
 
-    @server.tool(name="ask", description=ASK + (TARGET if others else ""))
+    teaches = teach is not None
+    ask_text = ASK + (ASK_TEACH if teaches else "") + (TARGET if others else "")
+
+    @server.tool(name="ask", description=ask_text)
     async def ask(question: str, target: str = "") -> dict[str, Any]:
+        if teaches and (target == graph.name or not (target or others)):
+
+            def taught() -> dict[str, Any]:
+                outcome = teaching.ask(question, graph, ledger, provider, settings, teach)
+                related = teaching.related(ledger, getattr(outcome, "template_id", ""), teach)
+                return teaching.ask_dict(outcome, related)
+
+            return guarded(taught)
         if not others and not target:
             return guarded(
                 lambda: outcome_dict(pipeline_ask(question, graph, ledger, provider, settings))
@@ -465,5 +522,33 @@ def build_server(
             }
 
         return guarded(run)
+
+    if teaches:
+
+        @server.tool(name="run", description=RUN)
+        async def run(
+            query: str, params: dict[str, Any] | None = None, question: str = "", caller: str = ""
+        ) -> dict[str, Any]:
+            return guarded(
+                lambda: teaching.run_dict(
+                    teaching.run(query, params, question, graph, ledger, settings, caller=caller)
+                )
+            )
+
+        @server.tool(name="remember", description=REMEMBER)
+        async def remember(answer_id: str, caller: str = "") -> dict[str, Any]:
+            return guarded(
+                lambda: teaching.remembered_dict(
+                    teaching.remember(
+                        answer_id, graph, ledger, provider, settings, teach, caller=caller
+                    )
+                )
+            )
+
+        @server.tool(name="ask_deep", description=ASK_DEEP)
+        async def ask_deep(question: str) -> dict[str, Any]:
+            return guarded(
+                lambda: outcome_dict(pipeline_ask(question, graph, ledger, provider, settings))
+            )
 
     return server

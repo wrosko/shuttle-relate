@@ -482,6 +482,7 @@ class QuerySource(StrEnum):
     GRAMMAR = "grammar"
     GENERATED = "generated"
     HUMAN = "human"
+    AGENT = "agent"  # written by the calling agent and run through `run` (teach mode)
 
 
 @dataclass(frozen=True)
@@ -541,6 +542,7 @@ class QueryRows:
 
 LOW, MEDIUM, HIGH = "low", "medium", "high"  # trust levels, see `shuttle.trust`
 PATH_REGISTRY, PATH_WRITER, PATH_GRAMMAR = "registry", "writer", "grammar"
+PATH_AGENT = "agent"  # the calling agent wrote the query itself (`shuttle.teach`)
 
 
 @dataclass(frozen=True)
@@ -718,7 +720,14 @@ EVIDENCE_CORRECTION = "correction"  # a decision the template rests on was corre
 # or failed (demotes it); neither approves nor contradicts the template by itself
 EVIDENCE_CHECKED = "checked"
 EVIDENCE_CHECK_FAILED = "check_failed"
-POSITIVE_EVIDENCE = (EVIDENCE_APPROVAL, EVIDENCE_AGREEMENT, EVIDENCE_CALLER)
+# teach mode: a calling agent wrote the query, ran it and kept it (`remember`). Its author
+# vouching for it confirms nothing, so "taught" is not positive evidence; "verified" is an
+# independent result check passing on a taught query, and counts like writer agreement.
+EVIDENCE_TAUGHT = "taught"
+EVIDENCE_VERIFIED = "verified"
+POSITIVE_EVIDENCE = (EVIDENCE_APPROVAL, EVIDENCE_AGREEMENT, EVIDENCE_CALLER, EVIDENCE_VERIFIED)
+# positive evidence that makes a template medium, never high, by itself
+MEDIUM_EVIDENCE = (EVIDENCE_AGREEMENT, EVIDENCE_VERIFIED)
 NEGATIVE_EVIDENCE = (EVIDENCE_CONTRADICTION, EVIDENCE_CORRECTION)
 
 

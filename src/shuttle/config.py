@@ -42,7 +42,12 @@ DEFAULTS = {
     "SHUTTLE_ON_DISAGREE": "ambiguous",
     "SHUTTLE_MIN_TRUST": "medium",
     "SHUTTLE_SHORTLIST_ABOVE": "150",  # hybrid template shortlist above this many templates; 0 off
+    # what a miss does on the MCP server: teach (the calling agent writes the query and memory
+    # keeps it; no writer model), writers (two LLM writers, approved by agreement) or cheap
+    # (writers, the cheap pair). `shuttle ask` is for people: writers unless --miss teach.
+    "SHUTTLE_MISS": "teach",
 }
+MISS_MODES = ("teach", "writers", "cheap")
 WRITER_MODES = ("agreement", "single", "off")
 ON_DISAGREE = ("ambiguous", "serve_primary")
 TRUST_LEVELS = ("low", "medium", "high")
@@ -67,6 +72,7 @@ class Settings:
     on_disagree: str = "ambiguous"  # ambiguous | serve_primary
     min_trust: str = "medium"  # the registry serves templates at or above this level
     shortlist_above: int = 150  # the hybrid (full-text + vector + graph) shortlist runs above
+    miss: str = "teach"  # teach | writers ("cheap" resolves to writers with the cheap pair)
     _secrets: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
 
     def has_key(self, env_var: str) -> bool:
@@ -112,6 +118,9 @@ class Settings:
             f"shortlist hybrid template shortlist (full-text + vector + graph) "
             f"{'off' if self.shortlist_above <= 0 else f'above {self.shortlist_above} templates'}"
             f"  (SHUTTLE_SHORTLIST_ABOVE); `shuttle templates search` runs it at any size",
+            f"miss      {self.miss}  (SHUTTLE_MISS, for `shuttle mcp`: teach = the calling agent "
+            "writes the query and memory keeps it; writers = two LLM writers; cheap = the cheap "
+            "pair. `shuttle ask` uses the writers unless --miss teach)",
             f"env file  {self.env_file or '(none found)'}",
         ]
         return "\n".join(lines)
@@ -205,7 +214,12 @@ def load_settings(environ: Mapping[str, str] | None = None, cwd: Path | None = N
     ):
         if values[name] not in allowed:
             raise ConfigError(f"{name} must be one of {', '.join(allowed)}; got {values[name]!r}")
+    miss = values["SHUTTLE_MISS"]
+    if miss not in MISS_MODES:
+        raise ConfigError(f"SHUTTLE_MISS must be one of {', '.join(MISS_MODES)}; got {miss!r}")
     preset = values["SHUTTLE_WRITERS"]
+    if miss == "cheap":
+        miss, preset = "writers", "cheap"
     if preset not in WRITER_PRESETS:
         raise ConfigError(
             f"SHUTTLE_WRITERS must be one of {', '.join(WRITER_PRESETS)}; got {preset!r}"
@@ -245,5 +259,6 @@ def load_settings(environ: Mapping[str, str] | None = None, cwd: Path | None = N
         on_disagree=values["SHUTTLE_ON_DISAGREE"],
         min_trust=values["SHUTTLE_MIN_TRUST"],
         shortlist_above=_non_negative_int(values, "SHUTTLE_SHORTLIST_ABOVE"),
+        miss=miss,
         _secrets={v: values[v] for v in KEY_VARS.values() if values.get(v)},
     )

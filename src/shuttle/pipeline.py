@@ -37,6 +37,7 @@ from shuttle.contracts import (
     EVIDENCE_CORRECTION,
     HIGH,
     LOW,
+    PATH_AGENT,
     PATH_GRAMMAR,
     PATH_REGISTRY,
     PATH_WRITER,
@@ -111,6 +112,10 @@ from shuttle.trust import at_least, standing
 
 REGISTRY, GRAMMAR, GENERATOR = "registry", "grammar", "generator"
 RUNGS = (REGISTRY, GRAMMAR, GENERATOR)
+# What the "generator" rung does on a registry miss: call the writers (the default), or hand
+# the question back to the calling agent, who writes the query itself (`shuttle.teach`).
+MISS_WRITERS, MISS_TEACH = "writers", "teach"
+NOT_IN_MEMORY = "not in memory: the caller writes the query (`run`) and may teach it (`remember`)"
 
 
 @dataclass(frozen=True)
@@ -126,6 +131,7 @@ class AskSettings:
     row_cap: int = 200
     writer: WriterSettings | None = None
     retrieval: RetrievalSettings | None = field(default_factory=RetrievalSettings)
+    miss: str = MISS_WRITERS  # "teach": no writer is called on a miss (see `shuttle.teach`)
 
 
 def settings_json(settings: AskSettings) -> str:
@@ -150,6 +156,7 @@ def settings_from_json(text: str) -> AskSettings:
         row_cap=raw.get("row_cap", 200),
         writer=build(WriterSettings, raw["writer"]) if raw.get("writer") else None,
         retrieval=build(RetrievalSettings, raw["retrieval"]) if raw.get("retrieval") else None,
+        miss=raw.get("miss", MISS_WRITERS),
     )
 
 
@@ -316,9 +323,14 @@ def ask(
     unknown = [rung for rung in settings.order if rung not in RUNGS]
     if unknown:
         raise ConfigError(f"unknown rung in order: {', '.join(unknown)}")
-    built_in = generator is None and settings.writer is not None
+    if settings.miss not in (MISS_WRITERS, MISS_TEACH):
+        raise ConfigError(f"unknown miss mode: {settings.miss}")
+    teach = settings.miss == MISS_TEACH and generator is None
+    built_in = generator is None and settings.writer is not None and not teach
     if built_in:
         generator = writer(settings.writer)
+    elif teach:
+        generator = _not_in_memory
     graph = with_ledger_notes(graph, ledger)  # notes people recorded in the memory store
     asked = Question(question, graph.name)
     asked_at = timestamp()
@@ -338,8 +350,8 @@ def ask(
         writable=record and not ledger.read_only,
     )  # fmt: skip
     order = settings.order
-    gate = (  # one more decision after a registry miss, before a paid writer is called
-        built_in
+    gate = (  # one more decision after a registry miss, before a writer (or the caller) writes
+        (built_in or teach)
         and settings.registry.answerable_gate
         and settings.registry.representation == STATE
         and REGISTRY in order
@@ -484,6 +496,13 @@ def ask(
         refusal, recompiled_from=recompiled_from, settings_id=settings_id, asked_at=asked_at
     )
     return dataclasses.replace(refusal, answer_id=stored.id)
+
+
+def _not_in_memory(context: RungContext) -> Declined:
+    """The "generator" rung in teach mode: no writer is called. The refusal keeps the reason
+    the registry gave and says the caller may write the query."""
+    reason = context.declined[-1].reason if context.declined else RefusalReason.NOT_APPROVED
+    return Declined(reason, NOT_IN_MEMORY)
 
 
 def serve_template(
@@ -1118,6 +1137,8 @@ def replay(
     items = []
     for old in ledger.iter_answers():
         if not old.stale or Question(old.question_text, graph.name).id != old.question_id:
+            continue
+        if old.path == PATH_AGENT:  # the calling agent's own query: nothing to re-derive
             continue
         origin = old
         resolved_from = ledger.get_answer(old.recompiled_from) if old.recompiled_from else None

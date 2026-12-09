@@ -103,7 +103,8 @@ opening a browser; `--dry-run` prints what would be served.
 `shuttle mcp` serves fourteen tools over stdio: `ask`, `ask_compound`, `resolve`, `explain`,
 `why`, `correct`, `schema`, `templates`, `impact`, `drift` (a dry run unless told to apply),
 `plan`, and for field meanings `describe` (a dry run unless told to apply), `definitions` and
-`set_definition`. The server starts without keys. Without keys, the read-only tools work and the
+`set_definition`; and, in teach mode (the default), `run`, `remember` and `ask_deep`. The
+server starts without keys. Without keys, the read-only tools work and the
 tools that need a model return a refusal that names the missing variable.
 
 To try it without keys, keep the demo's memory store and point the server at it. For Claude
@@ -136,6 +137,49 @@ the SQL store as well (see [More than one store](#more-than-one-store)).
 
 The tool table, what each returns and a generic stdio configuration are in
 [docs/mcp.md](docs/mcp.md).
+
+## Agents teach the memory
+
+An agent that calls shuttle can already write queries. So by default the MCP server does not
+pay a second pair of models to write one on a miss (`SHUTTLE_MISS=teach`):
+
+1. `ask` looks the question up in memory. A hit returns rows in one call. A miss returns
+   `not_in_memory` with a brief instead of the whole schema: the labels the question is about
+   in full (with stored field meanings), every other label by name, how those labels join
+   (found with one `SHORTEST` path statement over the schema held as a graph in memory), where
+   the names and codes in the question are stored, and the nearest stored queries as examples.
+2. The agent writes one query and calls `run`. The query is untrusted input: it is classified
+   and refused unless read-only, and runs under the statement timeout and row cap. The run is
+   recorded with the question, the schema elements it uses and the agent that wrote it.
+3. The agent calls `remember` for the run it answers with. The query becomes a stored
+   template. An agent keeping its own query confirms nothing, so one independent check of
+   the result (the decision model) decides: passed, it is served at trust `medium`; failed,
+   or no rows to judge, it is kept as an unverified example and not served.
+4. The next agent that asks this kind of question, in its own words, gets the answer from
+   memory. Every wording that reached a stored query is kept as a node linked to it and is
+   searched with the query text. An answer from memory also names related stored questions
+   (those that use the same fields).
+
+```sh
+# the same flow by hand (a person can play the agent)
+uv run shuttle ask "Which services still list a departed engineer in the rotation?" \
+  --store data/company.rl --ledger data/teach.rl --miss teach
+uv run shuttle run "MATCH (e:Employee)-[:ON_CALL_FOR]->(s:Service) WHERE e.active = false \
+  RETURN s.name AS service, e.name AS engineer" \
+  --question "Which services still list a departed engineer in the rotation?" \
+  --store data/company.rl --ledger data/teach.rl --caller me
+uv run shuttle remember ANSWER_ID --store data/company.rl --ledger data/teach.rl
+```
+
+Measured with a Haiku agent on 70 questions and an empty memory (one run each; table in
+[Measured results](#measured-results)): the agent with shuttle in teach mode was as accurate
+as the same agent writing Cypher alone (63 against 62 right) at the same cost and latency on
+first asks, and cheaper and faster on later asks in proportion to how many came from memory
+($0.0011 against $0.0017 per question when the same questions were asked again).
+The two-writer path remains as `SHUTTLE_MISS=writers` (or `cheap`), as the `ask_deep` tool
+in teach mode, and as the path `shuttle ask` and the explorer use, where no agent is there to
+write the query. What an agent can and cannot get past the check is in
+[Limitations](#limitations).
 
 ## Run it live with your own keys
 
@@ -194,6 +238,9 @@ Relate is used directly, with no generic graph interface. All Cypher is in
 | Single-file stores | `graph/store.py`, `graph/ledger.py` | the data graph is one `.rl` file opened read-only; the memory store is another |
 | Portable dumps | `graph/dumpio.py` (`shuttle store dump` / `load`) | a gzip of JSON lines with index and constraint statements and id-independent content hashes; `demo setup` loads and verifies one |
 | One memory graph over several stores | `graph/targets.py`, `graph/plans.py`, `graph/provenance.py` | `(:SchemaElement)-[:IN_TARGET]->(:Target)`, `REFERENCES` for SQL foreign keys, proposed `JOINS_TO` edges between a SQL column and a graph property, `(:Plan)-[:HAS_JOIN]->(:Join)-[:ON_KEY]->(:SchemaElement)`; `impact` and `why` are the same path queries for either store |
+| The schema as a graph, and shortest paths over it | `graph/teach.py` (`map_schema`, `join_paths`) | labels are `(:SchemaElement)` nodes joined by `JOINS` edges that carry the relationship type and its direction; `MATCH p = SHORTEST 1 (a)-[:JOINS]-{1,4}(b)` finds how two labels connect, and the miss brief returns it as a Cypher pattern for the agent to use |
+| Search over every wording of a stored query, in one statement | `graph/teach.py` (`search_templates`, `related`) | five arms fused by reciprocal rank: full-text and vector search over templates, the same two over `(:Question)-[:PHRASING_OF]->(:Template)` wordings, and the schema-element route; related stored questions are the templates that share `USES` elements, ranked by overlap |
+| Who taught what | `graph/teach.py` (`link_run`, `taught`) | `(:Answer)-[:ASKED_BY]->(:Agent)`, `(:Query)-[:TOUCHES]->(:SchemaElement)` for every query an agent ran with a question |
 | Indexes | `graph/retrieval.py`, `graph/ledger.py` | `CREATE FULLTEXT INDEX ... IF NOT EXISTS`, `CREATE VECTOR INDEX ... OPTIONS {indexConfig: ...}` |
 
 ## How it works
@@ -450,6 +497,10 @@ graphs are not in this repository.
 | Schema notes on against off | no measurable effect on a graph with clear names: 80 against 83 right (86 against 85 with the first reading picked); 11 against 7 ambiguous | 100 | `scripts/stream.py --sample 100`, with `SHUTTLE_SCHEMA_NOTES=off` | clear names; one run each |
 | Badly named schema (cryptic twin): drafted field meanings | 77 of 100 right with drafted meanings against 63 without and 60 for a tool-loop agent writing its own Cypher; asked again 80 against 68; held-out paraphrases 36 of 43 against 26 of 43; drafting cost $0.37 once | 100 (43 paraphrases) | `shuttle demo cryptic`, `shuttle describe`, `scripts/stream.py --sample 100` | synthetic twin; one run each; baseline agent built for this test |
 | Drafted meanings against the hidden mapping | 200 of 225 right, 19 partly, 6 wrong; 137 of 141 high-confidence ones right, 0 wrong | 225 | `shuttle describe` on the twin | graded by a model with a written rubric, no person |
+| Agent in the loop, first asks, empty memory: plain agent / shuttle `writers` / shuttle `teach` | 62 / 61 / 63 of 70 right; $0.0017 / $0.0102 / $0.0018 per question; median 7.8 / 10.2 / 7.9 s | 70 | head-to-head harness (not in this repository); `SHUTTLE_MISS=teach uv run shuttle mcp` | haiku agent; one run each; plain and writers rows are the harness's recorded runs |
+| Agent in the loop, later asks of the same kinds: plain / `writers` / `teach` | 58 / 59 / 61 of 68 right; $0.0017 / $0.0075 / $0.0015; 7.8 / 8.2 / 6.6 s; from memory 41% (`writers`), 35% (`teach`) | 68 | same | answers from memory cost $0.0011 and 5 s; the rest cost a first ask; 2 memory-served answers scored wrong in teach, 3 in writers |
+| Agent in the loop, the same 70 questions again, `teach` | 62 of 70 right; $0.0011 per question, median 4.7 s; 40 (57%) from memory at $0.0006 and 3.9 s each | 70 | same | 4 of the 40 memory-served answers scored wrong: taught queries that were wrong the first time, served again |
+| A second, differently prompted agent on the memory the first one taught | 25 of 70 answered from memory, 24 right, $0.0009 each; 60 of 70 right overall | 70 | same | its rewording of questions cost accuracy on the ones it wrote itself (36 of 45) |
 | Registry only, company graph, test split | 203 of 292 correct (69.5%), 0 silently wrong, 20 of 20 unanswerable refused, $0.00061 per question | 292 | `scripts/eval.py` | templates are the gold queries of other paraphrases |
 | The same, on questions of registered shapes | 92.7% correct | 219 | same | same |
 | Answerability decision | 31 of 32 unanswerable questions refused before a writer is called; about 8 of 451 answerable ones refused wrongly | 483 | same | threshold chosen on the dev split |
@@ -465,13 +516,14 @@ graphs are not in this repository.
 
 Not measured: the prose synthesis of a compound answer, and questions from real users.
 
-**Interim, partial: a head-to-head with an agent in the loop.** A separate head-to-head
-harness (an agent driven by `claude-haiku-5-5`, the small company graph, one run, still in
-progress) currently shows the baseline agent writing its own Cypher at **88.6% strict
-(n = 70) and $0.0017 per question**, against an agent using shuttle from an empty memory at
-**81.4% (n = 70) and $0.0154 per question**. On this comparison shuttle is so far less
-accurate and about nine times as expensive per question. These figures are not final and will
-be replaced when that run completes; the harness is not in this repository.
+**With an agent in the loop.** In a head-to-head harness (an agent driven by
+`claude-haiku-5-5`, the small company graph, one run per condition) the plain agent writing
+its own Cypher got 88.6% of 70 first asks right at $0.0017 per question. shuttle with its two
+writers was no more accurate (87.1%) and six times as expensive ($0.0102; $0.0025 with the
+cheap pair). That is why the MCP server now defaults to teach mode, where the agent writes
+the query and shuttle keeps it: 90.0% at $0.0018 on first asks, and 89.7% at $0.0015 against
+85.3% at $0.0017 for the plain agent on later asks. The margins on later asks are small and
+from single runs; see [docs/measurements.md](docs/measurements.md#teach-mode).
 
 ## AI tools used
 
@@ -493,6 +545,14 @@ be replaced when that run completes; the harness is not in this repository.
   medium trust (a model's hand-check found 1 of them truly wrong and most of the rest right
   but shown differently); all were served again at medium. Trust `medium` means two writers
   agreed, nothing more.
+- An agent can teach a wrong query. It is never served on the agent's word: one independent
+  check of the result decides, and 13 of 53 taught queries were kept unserved. But the check
+  judges plausibility, not truth: one taught query that counted tickets by a wider rule than
+  the question meant passed it and was served to two later questions at trust `medium`.
+  Nothing but the reading, a later failed check, a correction or a person catches that.
+- Teach mode saves little when questions do not recur: a first ask costs what the plain
+  agent costs, and only a quarter to a third of later asks of the same kinds came from
+  memory in the measurement.
 - Cross-store questions with nothing seeded were 0 of 20 right while the plan runner used
   stored templates only; it now asks each store's writers for a step no template covers (13 of
   20 right, one run). The plan comes from one writer call, so a wrong split or key shows up as

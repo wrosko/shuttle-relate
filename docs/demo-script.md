@@ -39,3 +39,20 @@ Notes for the take:
   payoff shows; do not claim more than the numbers on screen.
 - `?theme=dark`, `?names=1` and `?query=1` can be added to any address to preset the theme,
   the Relate labels and an open Cypher panel.
+
+## Optional extra beat: an agent teaches the memory (terminal, about 20 seconds)
+
+The MCP server's default (`SHUTTLE_MISS=teach`) hands a miss back to the calling agent. The
+recording above does not show it; the same three steps run in a terminal, with keys:
+
+```sh
+Q="Which services still list a departed engineer in the rotation?"
+uv run shuttle ask "$Q" --store data/company.rl --ledger data/teach.rl --miss teach
+uv run shuttle run "MATCH (e:Employee)-[:ON_CALL_FOR]->(s:Service) WHERE e.active = false RETURN s.name AS service, e.name AS engineer" \
+  --question "$Q" --caller agent-a --store data/company.rl --ledger data/teach.rl
+uv run shuttle remember ANSWER_ID --store data/company.rl --ledger data/teach.rl
+uv run shuttle ask "$Q" --store data/company.rl --ledger data/teach.rl --miss teach
+```
+
+Say: "No stored query, so shuttle hands the agent the part of the schema it needs. The agent
+writes the query, shuttle checks the result and keeps it. The next agent gets it from memory."
