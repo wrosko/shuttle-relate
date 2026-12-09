@@ -28,21 +28,37 @@ def _q(name: str) -> str:
     return "`" + name.replace("`", "``") + "`"
 
 
-def load_graph(g, path: Path) -> None:
-    """Create constraints, indexes, nodes and relationships of `g` in a new store at `path`."""
+def load_graph(
+    g,
+    path: Path,
+    *,
+    ids: dict[str, str] | None = None,
+    unique: list[tuple[str, str]] | None = None,
+    indexes: list[tuple[str, str]] | None = None,
+) -> None:
+    """Create constraints, indexes, nodes and relationships of `g` in a new store at `path`.
+
+    `ids` (label -> id property), `unique` and `indexes` ((label, property) pairs) replace the
+    demo's own names for a graph whose names differ (the cryptic twin); they come from fixed
+    vocabularies in code and are quoted."""
     from shuttle.demo import builder
 
+    ids = ids or {}
+    unique = [(label, "name") for label in UNIQUE_NAMES] if unique is None else unique
+    indexes = INDEXES if indexes is None else indexes
     c = relate.connect(database=str(path))
     try:
         for label in g.nodes:
             c.execute(
-                f"CREATE CONSTRAINT IF NOT EXISTS FOR (n:{_q(label)}) REQUIRE (n.`id`) IS UNIQUE"
+                f"CREATE CONSTRAINT IF NOT EXISTS FOR (n:{_q(label)}) "
+                f"REQUIRE (n.{_q(ids.get(label, 'id'))}) IS UNIQUE"
             )
-        for label in UNIQUE_NAMES:
+        for label, prop in unique:
             c.execute(
-                f"CREATE CONSTRAINT IF NOT EXISTS FOR (n:{_q(label)}) REQUIRE (n.`name`) IS UNIQUE"
+                f"CREATE CONSTRAINT IF NOT EXISTS FOR (n:{_q(label)}) "
+                f"REQUIRE (n.{_q(prop)}) IS UNIQUE"
             )
-        for label, prop in INDEXES:
+        for label, prop in indexes:
             c.execute(f"CREATE INDEX IF NOT EXISTS FOR (n:{_q(label)}) ON (n.{_q(prop)})")
         for label, rows in builder.rows_for_load(g):
             for i in range(0, len(rows), BATCH):
@@ -50,9 +66,10 @@ def load_graph(g, path: Path) -> None:
                     f"UNWIND $rows AS r CREATE (n:{_q(label)}) SET n = r",
                     {"rows": rows[i : i + BATCH]},
                 )
-        for typ, sl, dl, rows in builder.rel_rows(g):
+        for typ, sl, dl, rows in builder.rel_rows(g, ids):
+            ka, kb = _q(ids.get(sl, "id")), _q(ids.get(dl, "id"))
             q = (
-                f"UNWIND $rows AS r MATCH (a:{_q(sl)} {{id: r.a}}), (b:{_q(dl)} {{id: r.b}}) "
+                f"UNWIND $rows AS r MATCH (a:{_q(sl)} {{{ka}: r.a}}), (b:{_q(dl)} {{{kb}: r.b}}) "
                 f"CREATE (a)-[x:{_q(typ)}]->(b) SET x = r.p"
             )
             for i in range(0, len(rows), BATCH):

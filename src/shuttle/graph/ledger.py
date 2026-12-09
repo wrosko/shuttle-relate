@@ -586,14 +586,21 @@ class Ledger:
         return tuple((row["id"], row["digest"]) for row in rows)
 
     def schema_notes(self, graph: str) -> SchemaNotes:
-        """The meanings people recorded on this graph's SchemaElement nodes (their `note`
-        property, which schema snapshots never overwrite)."""
+        """What this graph's schema elements mean: the notes people recorded on its
+        SchemaElement nodes (their `note` property, which schema snapshots never overwrite),
+        over the current `Meaning` nodes attached to them."""
         rows = self._run(_SCHEMA_NOTES, graph=graph)
         tables: dict[str, dict[str, str]] = {"label": {}, "relationship": {}, "property": {}}
         for row in rows:
             if row["kind"] in tables and row["note"]:
                 tables[row["kind"]][row["name"]] = str(row["note"])
-        return SchemaNotes(tables["label"], tables["relationship"], tables["property"])
+        notes = SchemaNotes(tables["label"], tables["relationship"], tables["property"])
+        # recorded meanings (drafted, learned from use, corrected) come under what a person
+        # wrote as a note: `shuttle.graph.meanings`
+        from shuttle.graph.meanings import MeaningStore
+
+        meanings = MeaningStore(self.conn, read_only=True).notes(graph)
+        return meanings.merged(notes) if meanings else notes
 
     def set_schema_note(self, graph: str, kind: str, name: str, note: str) -> None:
         """Record what a label, relationship type or property ("Owner.property") means."""

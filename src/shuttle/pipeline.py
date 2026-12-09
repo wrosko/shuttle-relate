@@ -24,7 +24,7 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -76,10 +76,20 @@ from shuttle.errors import (
     StoreError,
 )
 from shuttle.grammar import GrammarSettings, compile_question
+from shuttle.graph import provenance
 from shuttle.graph.ledger import Ledger, timestamp
-from shuttle.graph.registry import TemplateStore
+from shuttle.graph.meanings import CHOSEN_STEP, NOT_CHOSEN_STEP, MeaningStore
+from shuttle.graph.registry import TemplateStore, caller_approver
 from shuttle.graph.schema import load_schema_notes, notes_beside, read_schema
 from shuttle.graph.store import Connection, connect
+from shuttle.meanings.model import (
+    EVIDENCE_CHOSEN,
+    EVIDENCE_NOT_CHOSEN,
+    EVIDENCE_USAGE,
+    READING,
+    Use,
+)
+from shuttle.meanings.usage import uses_of
 from shuttle.misspath import WriterSettings, writer
 from shuttle.providers.base import Provider
 from shuttle.providers.layered import RecordedFirstProvider
@@ -93,6 +103,7 @@ from shuttle.registry import (
     verify_result,
 )
 from shuttle.registry.match import STATE
+from shuttle.registry.parse import parse
 from shuttle.retrieve import RetrievalSettings, shortlist_templates
 from shuttle.targets import SqliteTarget, run_query, stored_values
 from shuttle.text import content_tokens
@@ -669,7 +680,41 @@ def _record_answer(
             store, ledger, graph, stored.id, written.drafts[0], written.approver, settings
         )
         answer = dataclasses.replace(answer, template_id=template_id)
+        if template_id and written.approver:  # agreement is evidence about the fields used
+            learn_from_use(ledger, graph, store, template_id, answer.question.text,
+                           by=written.approver, kind=EVIDENCE_USAGE)  # fmt: skip
     return answer
+
+
+UNNAMED = ("", "caller", "anonymous")  # ids that name nobody
+CONSOLIDATE_EVERY = 100  # recorded uses after which prompts show the usage (see below)
+
+
+def learn_from_use(
+    ledger: Ledger, graph: Graph, store: TemplateStore, template_id: str, question: str, *,
+    by: str, kind: str, step: float | None = None,
+) -> int:  # fmt: skip
+    """Record on the meanings of the schema elements a template uses that an approved query
+    used them (and in which role). Nothing happens on a graph without recorded meanings."""
+    if not (graph.schema.notes_drafted or _has_value_notes(graph.schema)):
+        return 0
+    record = store.get(template_id)
+    uses = uses_of(record.template.uses, record.parameters, graph.schema)
+    extra = {} if step is None else {"step": step}
+    meanings = MeaningStore(ledger.conn)
+    recorded = meanings.record_uses(
+        graph.name, uses, template_id=template_id, question=question, by=by, kind=kind, **extra
+    )
+    # Usage reaches the prompts in steps, not one use at a time: the schema text is the cached
+    # part of every writer prompt, and each change to it is paid for once.
+    if recorded and meanings.pending(graph.name) >= CONSOLIDATE_EVERY:
+        meanings.consolidate(graph.name)
+    return recorded
+
+
+def _has_value_notes(schema: Any) -> bool:
+    owners = (*schema.nodes, *schema.relationships)
+    return schema.described and any(p.value_notes for o in owners for p in o.properties)
 
 
 def _register(
@@ -776,9 +821,10 @@ def resolve(
     """Record the caller's choice between the readings of an ambiguous question and serve it.
 
     `choice` is a candidate's number ("1", "2", ...) or "none". The choice is a Decision in
-    the ledger (method "caller"). The chosen query runs again, its answer replaces the
-    ambiguous outcome, and its template is registered with the approver "caller" (high
-    trust). "none" records a refusal. Limits come from the settings the question was asked
+    the ledger (method "caller", `by` = the caller's id). The chosen query runs again, its
+    answer replaces the ambiguous outcome, and its template is registered with the approver
+    "caller:<by>" (high trust; "caller:anonymous" when `by` is empty, and labelled as such).
+    "none" records a refusal. Limits come from the settings the question was asked
     with unless `settings` is given.
 
     `stand_in=True` marks a choice made by an evaluation's stand-in for the caller (for
@@ -788,6 +834,7 @@ def resolve(
     """
     if stand_in and by == "caller":
         by = "stand-in"
+    by = by or "anonymous"
     old = ledger.get_answer(answer_id)
     if old.status is not AnswerStatus.AMBIGUOUS:
         raise ShuttleError(f"answer {answer_id} is not ambiguous: there is nothing to resolve")
@@ -845,7 +892,7 @@ def resolve(
         trust_reasons=(
             f"an evaluation stand-in for the caller picked this reading ({by}); no caller did"
             if stand_in
-            else f"the caller chose this reading ({by})",
+            else f"the caller chose this reading ({_who(by)})",
         ),
     )
     stored = ledger.record_answer(
@@ -856,11 +903,55 @@ def resolve(
         rows_digest="" if rows.truncated else rows_digest(rows),
     )
     draft = Draft(chosen["model"], chosen["reading"], query, rows)
-    approver = "" if stand_in else "caller"
-    template_id = _register(
-        TemplateStore(ledger.conn), ledger, graph, stored.id, draft, approver, settings
-    )
+    approver = "" if stand_in else caller_approver(by)
+    templates = TemplateStore(ledger.conn)
+    template_id = _register(templates, ledger, graph, stored.id, draft, approver, settings)
+    if template_id and approver:  # the caller's choice is evidence about the fields it used
+        # ... and, from a named caller, a definition: the reading they chose for the
+        # question, over the elements the query uses, so "who decided this means that" is a
+        # path in the graph. A definition needs an owner: an unnamed choice approves the
+        # template and no more.
+        if by not in UNNAMED:
+            MeaningStore(ledger.conn).define(
+                graph.name, asked.text, chosen["reading"] or draft.query.text, by=by,
+                kind=READING, reads=templates.get(template_id).template.uses, note=note,
+                template_id=template_id,
+            )  # fmt: skip
+        graph = with_ledger_notes(graph, ledger)
+        learn_from_use(ledger, graph, templates, template_id, asked.text, by=by,
+                       kind=EVIDENCE_CHOSEN, step=CHOSEN_STEP)  # fmt: skip
+        _learn_not_chosen(ledger, graph, templates, template_id, offered, decision.choice,
+                          asked.text, by)  # fmt: skip
     return dataclasses.replace(answer, answer_id=stored.id, template_id=template_id)
+
+
+def _who(by: str) -> str:
+    return by if by and by != "anonymous" else "anonymous: the caller gave no id"
+
+
+def _learn_not_chosen(
+    ledger: Ledger, graph: Graph, templates: TemplateStore, chosen_template: str,
+    offered: Sequence[Mapping[str, Any]], choice: str, question: str, by: str,
+) -> None:  # fmt: skip
+    """Properties only the passed-over readings used get a note (and a small step down) on
+    their meanings: the caller did not read the question as being about them."""
+    if not (graph.schema.notes_drafted or _has_value_notes(graph.schema)):
+        return
+    kept = set(templates.get(chosen_template).template.uses)
+    passed: set[str] = set()
+    for candidate in offered:
+        if candidate["choice"] == choice:
+            continue
+        recorded = ledger.get_query(candidate["query_id"])
+        parsed = parse(recorded.text, dict(recorded.params), graph.schema)
+        passed.update(name for name in parsed.properties if name not in kept)
+    if passed:
+        MeaningStore(ledger.conn).record_uses(
+            graph.name,
+            [Use(name, "in a reading the caller passed over") for name in sorted(passed)],
+            template_id="", question=question, by=by, kind=EVIDENCE_NOT_CHOSEN,
+            step=NOT_CHOSEN_STEP,
+        )  # fmt: skip
 
 
 # --------------------------------------------------------------------------- explain
@@ -903,6 +994,9 @@ def explain(ledger: Ledger, answer_id: str) -> Explanation:
 class Correction:
     decision: DecisionRecord  # the new human decision
     affected: tuple[AnswerRecord, ...]  # answers that rest on the corrected decision
+    # templates demoted by it, the answers served from them and the plans that used those
+    # answers (`provenance.dependants`): the dependants of the corrected decision
+    dependants: Mapping[str, Any] = field(default_factory=dict)
 
 
 def affected_by(ledger: Ledger, decision_id: str) -> tuple[AnswerRecord, ...]:
@@ -921,6 +1015,9 @@ def correct(
     decision = ledger.record_correction(decision_id, new_choice, by=by, note=note)
     store = TemplateStore(ledger.conn)
     corrected = tuple(i for i in (decision_id, decision.supersedes) if i)
+    # only templates registered from the decision are demoted: a corrected value or match on
+    # one served answer says nothing against the template itself (the demo recording corrects
+    # exactly such a decision and keeps serving the template)
     for template_id in store.resting_on(corrected):
         store.add_evidence(
             template_id,
@@ -928,7 +1025,9 @@ def correct(
             by=by,
             note=f"decision {decision.supersedes} was corrected ({decision.id})",
         )
-    return Correction(decision, affected_by(ledger, decision.id))
+    return Correction(
+        decision, affected_by(ledger, decision.id), provenance.dependants(ledger.conn, decision.id)
+    )
 
 
 @dataclass(frozen=True)

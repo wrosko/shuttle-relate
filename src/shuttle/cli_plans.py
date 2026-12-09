@@ -39,6 +39,9 @@ def register(commands: Any, add: Any) -> None:
     command = add(commands, "impact", _impact, "what a schema element's rename reaches",
                   store=False, dry_run=False)  # fmt: skip
     command.add_argument("element", help="a label, a relationship type, or Owner.property")
+    command.add_argument("--definition", action="store_true",
+                         help="ELEMENT names a definition (a term, or a field's meaning): show "
+                              "what rests on it and who set it")  # fmt: skip
     command.add_argument("--graph", help="the store's name in the memory store")
     command.add_argument("--store", help="the graph's store (its file name is the graph name)")
     command.add_argument("--json", action="store_true", help=JSON_HELP)
@@ -154,6 +157,13 @@ def _why(args: argparse.Namespace) -> None:
         for e in trail["schema_elements"]:
             gone = "" if e["present"] else "  [no longer in the graph]"
             print(f"  {e['kind']} {e['name']}{gone}")
+    for m in trail.get("meanings") or ():
+        what = m["name"] + (f" = {m['value']}" if m["value"] else "")
+        doubt = "; may be out of date" if m["stale"] else ""
+        print(f"read as: {what}: {m['text']} ({m['source']}, confidence "
+              f"{m['confidence']:.2f}{doubt})")  # fmt: skip
+        for reason in m["because"]:
+            print(f"    because {reason}")
     for p in trail["plans"]:
         print(f"used by plan {p['plan']} step {p['step']}: {p['question']}")
     if trail["replaces"]:
@@ -171,6 +181,14 @@ def _impact(args: argparse.Namespace) -> None:
             "give --graph NAME or --store PATH to say which graph (or --sql PATH for a SQL store)"
         )
     ledger = cli._ledger(args, load_settings(), write=False)
+    if args.definition:
+        from shuttle import cli_meanings
+        from shuttle.graph.meanings import MeaningStore
+
+        found = cli_meanings.rests_on(
+            MeaningStore(ledger.conn, read_only=True), graph, args.element
+        )
+        return _dump(found) if args.json else cli_meanings.print_rests_on(found)
     reach = provenance.impact(ledger.conn, graph, args.element)
     if args.json:
         _dump(reach)
@@ -211,6 +229,9 @@ def _print_drift(report: drift.DriftReport) -> None:
               + ("one would be taken" if report.dry_run else f"took {report.snapshot_id}")
               + f" ({report.elements} schema elements)")  # fmt: skip
         return
+    verb = "would be marked" if report.dry_run else "marked"
+    for name in report.stale_meanings:
+        print(f"meaning {verb} stale (the stored values changed): {name}")
     if not report.changed:
         print(f"{prefix}no schema change since snapshot {report.compared_with}")
         return

@@ -185,6 +185,9 @@ class DriftReport:
     snapshot_id: str = ""
     compared_with: str = ""
     elements: int = 0
+    # recorded meanings whose property now holds other values than those they were read from
+    # (marked stale unless `dry_run`); not a schema change, so `changed` ignores it
+    stale_meanings: tuple[str, ...] = ()
 
     @property
     def changed(self) -> bool:
@@ -315,6 +318,11 @@ def check_drift(
         compared_with=latest["id"],
         elements=len(elements),
     )
+    from shuttle.graph.meanings import MeaningStore  # meanings sit on the same elements
+
+    stale = MeaningStore(ledger, read_only=True).mark_stale(graph, elements, dry_run=dry_run)
+    if stale:
+        report = DriftReport(**{**report.__dict__, "stale_meanings": tuple(stale)})
     if dry_run or not report.changed:
         return report
     at = _now()

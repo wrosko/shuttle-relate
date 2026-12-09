@@ -234,7 +234,7 @@ store; notes on is the first 100 of the run above, notes off is one run with
 
 No measurable effect on a graph with clear names: the arms differ by 3 questions or fewer on
 every accuracy figure, one run each. With notes on, 4 more questions came back ambiguous.
-Untested on a graph with cryptic names, where notes would be expected to matter most. The notes
+On a graph with cryptic names the picture is different: see "Badly named schemas" below. The notes
 are kept on (they cost nothing measurable and the demo uses them), but this run does not show
 that they help.
 
@@ -441,10 +441,120 @@ against 20 of 20 with gold templates seeded.** The cause is the same in all 20: 
 runner routes each part of the question to a stored template and does not ask the writers for
 a part no template covers; the SQL-only pass registers finance templates only, so the graph
 side of every plan was missing, and the runner fell back to answering the whole question from
-one store. Letting the plan runner write a missing step is a design change, not made here.
+one store. (This is the "before"; the plan runner now writes a missing step, see the next section.)
 
 ```sh
 uv run python scripts/sql_eval.py --store data/company.rl --sql data/finance.sqlite --writer \
     --cache ~/.cache/shuttle-sql-eval/decisions.jsonl \
     --generate-cache ~/.cache/shuttle-sql-eval/generations.jsonl --out results/sql-writers.jsonl
 ```
+
+
+### Cross-store steps written by the writers, nothing seeded
+
+The plan runner now writes a step no stored template covers (`plan/cross.py`,
+`plan/crosswrite.py`): one recorded `generate` call proposes at most 3 sequential steps (each a
+store and a self-contained sub-question; for a fed step the column of the earlier result that
+carries the key and the column of its own store that holds it), each step goes through the
+ordinary `ask` of its store (writers, agreement, template registered), and the fed step is asked
+with 3 sample key values named so the SQL writers write `column IN (:ids)`; the registered
+template is then served again with the list parameter bound to the full earlier column. The
+proposed key is checked by value overlap against the store (at least 50%) before anything is
+fed. Same command as the SQL writers run above (the cross-store measure runs after the SQL-only
+questions, which registered finance templates first), one run, 2026-12-09:
+
+| Measure (n = 20) | Before (0 right) | After, first ask | After, asked again |
+| --- | --- | --- | --- |
+| Cross-store questions, plan runner, exact rows on the required columns | 0 | **13 right**, 20 planned and joined | 13 right |
+| Cost and calls | | mean $0.0077 per question (writers, proposal and decisions; 58 decision calls), median 0.83 s | mean $0.0010 (29 decision calls), median 0.46 s |
+| Cross-store questions through `ask` | 15 handed to the plan runner, 0 right | 20 handed to the plan runner, 13 right | |
+
+The 7 not right are all the NPS shapes (X0005 to X0008, X0014 to X0016): the joined rows have
+the right count, but the writers return `avg(score)` unrounded where the gold has
+`round(avg(score), 2)`. Two such writer queries were read in the generation cache; the other
+five were not read and the rows were not compared by hand. Spend for this measurement (with the
+smoke run before it): Anthropic $0.258 writers, OpenRouter $0.069 decisions.
+
+## Badly named schemas: field meanings on the cryptic twin
+
+The twin is the small demo company under terse names (`shuttle demo cryptic`): 15 labels, 30
+relationship types, 113 properties renamed per owner, coded enum values, a few misleading
+names; the SQLite finance store is transformed too. The mapping is written to `key/` beside
+the stores and is never read by anything that builds a prompt. 483 graph, 45 SQL and 20
+cross-store gold queries are rewritten through the mapping and each result compared with the
+original's (0 differ). Questions are unchanged plain language.
+
+Conditions, each run once on the same 100 questions (`scripts/stream.py --split test --sample
+100 --seed 7`; 8 of the 100 are unanswerable), writers claude-opus-5-5 + claude-haiku-5-5 in
+agreement mode, decisions google/gemini-decision-1, an ambiguous outcome counted as not right
+(in brackets: right if a caller picks the first reading):
+
+| Condition | n | Right | Served wrong | Ambiguous | Refused (answerable) | From registry | Cost per question | Median latency |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| (a) baseline tool-loop agent, haiku | 100 | 60 | 28 | - | 12 | - | $0.0017 | 8.1 s |
+| (b) shuttle, no meanings, cold | 100 | 63 (67) | 15 | 9 | 13 | 26 | $0.0058 | 5.6 s |
+| (b) asked again | 100 | 68 (71) | 15 | 5 | 12 | 60 | $0.0004 | 0.0 s |
+| (b) held-out paraphrases | 43 | 26 (28) | 8 | 3 | 6 | 15 | $0.0058 | 5.6 s |
+| (c) shuttle, drafted meanings, cold | 100 | 77 (78) | 17 | 2 | 4 | 29 | $0.0094 | 5.3 s |
+| (d) asked again | 100 | 80 (81) | 19 | 1 | 0 | 81 | $0.0016 | 0.0 s |
+| (d) held-out paraphrases | 43 | 36 (37) | 5 | 2 | 0 | 21 | $0.0105 | 4.5 s |
+
+The baseline agent is the smallest equivalent of the head-to-head harness's baseline arm,
+built for this test and kept outside the repository: Messages API, a manual loop of at most 25
+turns, two tools (`get_schema`, `read_cypher`: read-only, 15 s, 50 rows), told to explore the
+data to work out what names and codes mean, a final structured answer whose table is scored
+with the same required-columns scorer. It used 3.8 turns on average (at most 7), refused 19
+questions (7 of the 8 unanswerable ones among them) and its prompt cache was read on every
+question. Total spend: baseline $0.17; (b) $0.75 writers + $0.11 decisions; (c)+(d) $1.31
+writers + $0.23 decisions.
+
+Drafting (`shuttle describe`, once): 158 schema elements in 4 batches, 6 calls to
+claude-opus-5-5 (two batches came back with one element and were asked again for the rest),
+$0.37, 100 s of model time, 5,808 cached prompt tokens read on calls 2 to 6; 234 meanings
+stored (158 elements, 76 values).
+
+Drafted meanings against the hidden mapping. Judge: claude-sonnet-5-5, no person. Rubric:
+*right* = the same business concept and role as the original name and note, wording aside;
+*partly* = the right family but missing or blurring what distinguishes the element, or hedging
+between the truth and something else; *wrong* = another concept or role, or only a
+restatement of the cryptic name. 9 stored value meanings are for plain-word values the mapping
+does not code and were not graded.
+
+| | n | Right | Partly | Wrong |
+| --- | --- | --- | --- | --- |
+| Labels | 15 | 14 | 1 | 0 |
+| Relationship types | 30 | 30 | 0 | 0 |
+| Properties | 113 | 103 | 8 | 2 |
+| Coded values | 67 | 53 | 10 | 4 |
+| All | 225 | 200 | 19 | 6 |
+| Drafted with high confidence | 141 | 137 | 4 | 0 |
+| ... medium | 72 | 59 | 9 | 4 |
+| ... low | 12 | 4 | 6 | 2 |
+
+The hypothesis holds on this twin: meanings drafted from the data make shuttle clearly better
+than itself without them (77 against 63 cold) and than a plain agent exploring on its own
+(60). What the run does not show is how much of (d) comes from use: by the end of the cold
+pass 660 usage records sat on 131 definitions (89 templates), consolidated into the prompts
+in six steps, but (d) differs from (c) by the registry as well, and from (b) by the drafted
+meanings as well. One run per condition; the pipeline is not deterministic.
+
+## Hybrid template shortlist against every template in the decision state
+
+Registry only, gold templates seeded per shape (`scripts/eval.py --register per-shape --sample
+120`, with `--shortlist-above 0` against `--shortlist-above 25 --shortlist-top 15`), decisions
+google/gemini-decision-1, one run each. No local embedding model was installed, so the vector
+arm used the hashed bag-of-words embedder beside the full-text and graph arms. The question
+set has about 60 distinct shapes, so 40 and 60 templates are the sizes it can seed.
+
+| Templates | Decision state | n | Correct | Served wrong | Cost per question |
+| --- | --- | --- | --- | --- | --- |
+| 40 | all templates | 120 | 91 | 0 | $0.00071 |
+| 40 | hybrid shortlist, top 15 | 120 | 78 | 0 | $0.00035 |
+| 60 | all templates | 120 | 94 | 0 | $0.00099 |
+| 60 | hybrid shortlist, top 15 | 120 | 82 | 0 | $0.00035 |
+
+The shortlist halves the decision cost and keeps it flat as the registry grows, and nothing
+became silently wrong, but it drops the right template often enough to lose 12 to 13 questions
+in 120 (they are refused instead). That is far outside "within a point", so the default stays
+at 150 (`SHUTTLE_SHORTLIST_ABOVE`). Before this change the evaluation harness's meter hid the
+embedder from the shortlist, so no earlier measurement in this file exercised it either.

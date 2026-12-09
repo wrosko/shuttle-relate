@@ -133,7 +133,9 @@ class RegistrySettings:
     token_candidates: int = 6  # question words offered for a text-search parameter
     serve_proposed: bool = False  # serve templates at any trust level (overrides min_trust)
     min_trust: str = MEDIUM  # templates below this trust level are not served
-    reuse_for_high: int = 3  # reuses that lift an agreement-approved template to high trust
+    reuse_for_high: int = (
+        3  # checked reuses from which the count is shown in the reasons (never promotes)
+    )
     exact_repeats: bool = True  # serve a question asked before (or a canonical one) directly
     # each template line in the match state also lists what its columns hold, so a question
     # about releases does not match a template that returns incidents (unmeasured on dev)
@@ -598,6 +600,10 @@ def _options(
     text_search = spec.operator in ("CONTAINS", "STARTS WITH", "ENDS WITH")
     if info is not None and not text_search:
         stored = _stored(question, spec, info, schema, ground, settings)
-        return [(str(v), "a stored value", v) for v in stored]
+        return [
+            (str(v), f"a stored value, meaning: {note}" if note else "a stored value", v)
+            for v in stored
+            for note in (info.value_note(v),)
+        ]
     tokens = content_tokens(question)[: settings.token_candidates]
     return [(t, "text from the question", t) for t in tokens]

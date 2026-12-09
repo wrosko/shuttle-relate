@@ -1770,7 +1770,11 @@ def rows_for_load(g: Graph):
         )
 
 
-def rel_rows(g: Graph):
+def rel_rows(g: Graph, ids: dict | None = None):
+    """Yield (type, start label, end label, rows). `ids` names the id property per label when
+    it is not `id` (the cryptic twin)."""
+    ids = ids or {}
     for typ in sorted(g.rels):
         sl, dl, lst = g.rels[typ]
-        yield typ, sl, dl, [{"a": a["id"], "b": b["id"], "p": p} for a, b, p in lst]
+        ka, kb = ids.get(sl, "id"), ids.get(dl, "id")
+        yield typ, sl, dl, [{"a": a[ka], "b": b[kb], "p": p} for a, b, p in lst]

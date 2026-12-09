@@ -382,6 +382,14 @@ class Meter:
         self.model_latency_s += result.latency_s
         return result
 
+    # The hybrid template shortlist embeds the question with the provider's local embedder.
+    @property
+    def embedding_model(self) -> str:
+        return self.inner.embedding_model  # type: ignore[attr-defined]
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        return self.inner.embed(texts)  # type: ignore[attr-defined]
+
 
 def recorded_generator(path: str | Path) -> Generator:
     """A stand-in miss path: serves queries recorded in a JSON-lines file with `question`,

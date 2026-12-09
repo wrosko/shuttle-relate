@@ -8,6 +8,7 @@ import relate
 
 from shuttle.contracts import (
     EVIDENCE_AGREEMENT,
+    EVIDENCE_CALLER,
     EVIDENCE_CONTRADICTION,
     EVIDENCE_CORRECTION,
     HIGH,
@@ -144,15 +145,17 @@ def test_agreement_serves_registers_and_is_reused(movies, ledger):
     assert again.reading == first.reading and again.template_id == record.id
     assert ask("Who directed Speed?", movies, ledger, reuse).rows.rows == ()
     assert reuse.generate_calls == []
-    # agreement plus three reuses whose results passed the result check is high trust; the
-    # two confident matches above were not checked and count for nothing
+    # agreement plus three reuses whose results passed the result check stays medium (reuse
+    # alone never promotes; the count is shown); the two confident matches above were not
+    # checked and count for nothing
     checked = decisions(template=(record.id, 0.93), param_title="The Matrix", verify=0.9)
     for paraphrase in ("Which person directed The Matrix?", "The Matrix was directed by whom?"):
         assert ask(paraphrase, movies, ledger, FakeProvider(checked)).trust == MEDIUM
     third = ask("Name the director of The Matrix.", movies, ledger, FakeProvider(checked))
     assert third.trust == MEDIUM  # two checked reuses stood behind it when it was served
     fourth = ask("Who was the director of The Matrix?", movies, ledger, FakeProvider(script))
-    assert fourth.trust == HIGH and "reused 3 times" in fourth.trust_reasons[-1]
+    assert fourth.trust == MEDIUM and "reused 3 times" in fourth.trust_reasons[-1]
+    assert "no caller or approver" in fourth.trust_reasons[-1]
     # an exact repeat (no model call, no check) adds nothing
     assert TemplateStore(ledger.conn).get(record.id).reuse_count == 3
 
@@ -195,6 +198,51 @@ def test_disagreement_is_ambiguous_and_the_caller_resolves_it(movies, ledger):
         resolve(outcome.answer_id, "1", movies, ledger)
     with pytest.raises(ShuttleError, match="not ambiguous"):
         resolve(chosen.answer_id, "1", movies, ledger)
+
+
+@pytest.mark.parametrize(
+    ("caller", "approver", "label"),
+    [("alice", "caller:alice", "alice"), ("", "caller:anonymous", "anonymous")],
+)
+def test_the_callers_id_is_recorded_and_still_counts_as_a_callers_choice(
+    movies, ledger, caller, approver, label
+):
+    provider = FakeProvider(
+        decisions(), writers(out(FILMS_1, name="Keanu Reeves"), out(FILMS_2, name="Keanu Reeves"))
+    )
+    outcome = ask(FILMS, movies, ledger, provider)
+    chosen = resolve(outcome.answer_id, "1", movies, ledger, by=caller)
+    assert chosen.trust == HIGH and label in chosen.trust_reasons[0]
+    assert ("no id" in chosen.trust_reasons[0]) == (caller == "")
+    record = TemplateStore(ledger.conn).get(chosen.template_id)
+    assert record.approved_by == approver and record.trust == HIGH
+    assert EVIDENCE_CALLER in {e.kind for e in record.evidence}
+    decision = explain(ledger, chosen.answer_id).decisions[-1]
+    assert decision.by == label
+
+
+def test_correcting_lists_the_dependants_and_demotes_only_the_template_it_rests_on(movies, ledger):
+    first = ask(DIRECTOR, movies, ledger, agreeing())
+    script = decisions(template=first.template_id, param_title="The Matrix")
+    served = ask("Who was the director of The Matrix?", movies, ledger, FakeProvider(script))
+    assert served.path == "registry" and served.template_id == first.template_id
+    store = TemplateStore(ledger.conn)
+    # a decision only the served answer used: the template is listed but not demoted
+    own = next(
+        d for d in explain(ledger, served.answer_id).decisions if d.id not in first.decision_ids
+    )
+    listed = correct(ledger, own.id, own.choice, by="alice")
+    assert listed.dependants["templates"] == [first.template_id]
+    assert store.get(first.template_id).trust == MEDIUM
+    # the decision the template was registered from: demoted, with who corrected it
+    generation = next(d for d in explain(ledger, first.answer_id).decisions if d.kind == "generate")
+    fixed = correct(ledger, generation.id, None, by="alice", note="wrong relationship")
+    record = store.get(first.template_id)
+    assert record.trust == LOW and record.evidence[-1].kind == EVIDENCE_CORRECTION
+    assert record.evidence[-1].by == "alice"
+    assert fixed.dependants["templates"] == [first.template_id]
+    assert set(fixed.dependants["answers"]) == {first.answer_id, served.answer_id}
+    assert fixed.dependants["plans"] == []
 
 
 def test_resolving_to_none_is_a_recorded_refusal(movies, ledger):
@@ -418,8 +466,11 @@ def test_trust_rule():
     assert assess(()).level == LOW
     agreed = (e("agreement", "2026-01-01", "agreement:a+b"),)
     assert assess(agreed).level == MEDIUM and assess(agreed).approved_by == "agreement:a+b"
-    assert assess(agreed, 2).level == MEDIUM and assess(agreed, 3).level == HIGH
-    assert assess(agreed, 2, reuse_for_high=2).level == HIGH
+    assert assess(agreed, 2).level == MEDIUM and assess(agreed, 3).level == MEDIUM
+    assert assess(agreed, 99, reuse_for_high=2).level == MEDIUM  # reuse alone never promotes
+    assert "reused 99 times" in assess(agreed, 99).reasons[-1]
+    named = (*agreed, e("caller", "2026-01-02", "caller:alice"))
+    assert assess(named, 0).level == HIGH
     assert assess((e("caller", "2026-01-01", "caller"),)).level == HIGH
     assert assess((e("approval", "2026-01-01", "reviewer"),)).level == HIGH
     contradicted = (*agreed, e("contradiction", "2026-01-02"))
@@ -509,7 +560,8 @@ def test_a_writer_is_paid_once_per_prompt_and_replay_sees_the_registry_as_asked(
     assert len(provider.generate_calls) == 1 and again.cost_usd == 0.0
     assert again.query.text == first.query.text and again.decision_ids[-1] in first.decision_ids
 
-    # trust that depends on reuse replays as it was: the fourth ask is the first high one
+    # trust that depends on later evidence replays as it was: reuse alone stays medium, a named
+    # approver's approval after the reuses makes the next ask the first high one
     strict = AskSettings(registry=RegistrySettings(min_trust="high"), writer=WriterSettings())
     films = FakeProvider(
         decisions(), writers(out(FILMS_1, name="Keanu Reeves"), out(FILMS_1, name="Keanu Reeves"))
@@ -525,6 +577,7 @@ def test_a_writer_is_paid_once_per_prompt_and_replay_sees_the_registry_as_asked(
         "Keanu Reeves acted in?",
     ):
         assert ask(paraphrase, movies, ledger, FakeProvider(script), lenient).trust == MEDIUM
+    TemplateStore(ledger.conn).approve(written.template_id, by="reviewer")
     assert ask(FILMS, movies, ledger, FakeProvider(script), strict).trust == HIGH
     report = replay(movies, ledger)
     assert report.diverged == () and report.model_calls == 0

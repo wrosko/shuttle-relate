@@ -319,6 +319,9 @@ def test_why_impact_and_recompute_are_single_read_statements(support, ledger, re
 
     slot = next(d for d in trail["decisions"] if d["slot"] == "param-p1")
     correction = correct(ledger, slot["id"], "Zenith", by="reviewer")
+    assert correction.dependants["templates"] == [registry["raised"].id]
+    assert first.answer_id in correction.dependants["answers"]
+    assert correction.dependants["plans"] == [out.plan_id]
     todo = prov.recompute(ledger.conn, correction.decision.id)
     assert todo["direct"] == [first.answer_id] and todo["why"] == ["used"]
     assert todo["downstream"] == [second.answer_id] and todo["plans"] == [out.plan_id]

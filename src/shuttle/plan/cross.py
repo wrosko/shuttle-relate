@@ -15,9 +15,13 @@
 Every step is an ordinary recorded answer served from a stored template
 (`shuttle.pipeline.serve_template`), so one path query over the memory graph finds the plans
 that depend on a column of any store. Limits, on purpose: dependencies are sequential (a step
-is fed by one earlier step), there is one join kind per plan, and every step needs a stored,
-trusted template: a part of the question no template covers is reported, not written here
-(ask it of its store first: the writers register a template for it).
+is fed by one earlier step) and there is one join kind per plan.
+
+A step no stored template covers is written when writers are configured (`_ask_written`): one
+recorded `generate` call proposes the steps (`shuttle.plan.crosswrite`), each goes through the
+ordinary pipeline of its store, and the fed step's registered template is served again with its
+list parameter bound to the whole earlier column, after the proposed key passes the overlap check.
+With writers off a part no template covers is reported, as before.
 """
 
 from __future__ import annotations
@@ -40,14 +44,24 @@ from shuttle.contracts import (
     Question,
     TemplateRecord,
 )
-from shuttle.errors import ConfigError, ProviderError, StoreError
+from shuttle.errors import ConfigError, ProviderError, QuotaError, StoreError
 from shuttle.graph.ledger import Ledger
 from shuttle.graph.plans import PlanStore
 from shuttle.graph.registry import PROPERTY, TemplateStore, element_key
-from shuttle.pipeline import AskSettings, Graph, Recorder, serve_template
+from shuttle.pipeline import (
+    GENERATOR,
+    AskSettings,
+    Graph,
+    Recorder,
+    ask,
+    serve_template,
+    with_ledger_notes,
+)
+from shuttle.plan.crosswrite import PlanStep, parse_plan, plan_prompt, plan_schema, with_sample
 from shuttle.plan.decompose import DecomposeSettings, aliases, expand
 from shuttle.plan.model import (
     COMPOUND,
+    PROPOSED,
     ROUTED,
     SINGLE,
     UNLISTED,
@@ -239,6 +253,18 @@ def ask_cross(
                 picks.append(by_id[chosen])
     except ProviderError as exc:
         notes.append(f"routing failed: {exc}")
+    if (
+        settings.ask.writer is not None
+        and GENERATOR in settings.ask.order
+        and (unlisted or not picks)
+    ):
+        # a step no stored template covers: the writers of each store write it
+        written = _ask_written(
+            question, graphs, ledger, counting, recorder, settings, notes,
+            (asked, started, started_at, p_compound), record,
+        )  # fmt: skip
+        if written is not None:
+            return written
     if unlisted:
         notes.append(
             f"{unlisted} part(s) of the question have no stored template in any store; ask "
@@ -346,11 +372,33 @@ def ask_cross(
             else:
                 joins.append(joined)
 
+    return _conclude(
+        question, ledger, counting, recorder, settings, notes, done, joins, ROUTED,
+        (asked, started, started_at, p_compound), record,
+    )  # fmt: skip
+
+
+def _conclude(
+    question: str,
+    ledger: Ledger,
+    counting: _Counting,
+    recorder: Recorder,
+    settings: CrossSettings,
+    notes: list[str],
+    done: Sequence[tuple[StepAnswer, Graph, TemplateRecord | None]],
+    joins: Sequence[Joined],
+    method: str,
+    clock: tuple[Question, float, str, float | None],
+    record: bool,
+) -> CompoundAnswer:
+    """The answer of a plan, and its record in the plan graph: steps, dependencies, joins and
+    the schema elements the join keys stand for."""
+    asked, started, started_at, p_compound = clock
     steps = tuple(d[0] for d in done)
     answer = CompoundAnswer(
         question=question,
         kind=COMPOUND if len(steps) > 1 else SINGLE,
-        method=ROUTED,
+        method=method,
         steps=steps,
         notes=tuple(notes),
         bundle_rows=settings.bundle_rows,
@@ -403,6 +451,171 @@ def ask_cross(
     return dataclasses.replace(answer, plan_id=plan_id)
 
 
+def _ask_written(
+    question: str,
+    graphs: Sequence[Graph],
+    ledger: Ledger,
+    counting: _Counting,
+    recorder: Recorder,
+    settings: CrossSettings,
+    notes: list[str],
+    clock: tuple[Question, float, str, float | None],
+    record: bool,
+) -> CompoundAnswer | None:
+    """Steps no stored template covers, written by each store's writers.
+
+    One `generate` call (recorded like any other judgment, so a repeat is read from the ledger)
+    proposes the plan: per step its store and a self-contained sub-question, and for a fed step
+    the column of the earlier result that carries the key and the column of its own store that
+    holds it. Every sub-question then goes through the ordinary pipeline (`ask`: registry, then
+    that store's writers; agreement registers a template). A fed step is asked with a few of the
+    fed values named, which lets the writers write `column IN (:ids)`; the template they
+    register is then served again with its list parameter bound to the full list of the earlier
+    step's column. The proposed column is checked by value overlap against the store before
+    anything is fed (never trusted). Returns None when the proposal is unusable or names one
+    store only: the caller then asks the question as one store, as it did before."""
+    by_name = {g.name: g for g in graphs}
+    described = []
+    for graph in graphs:
+        graph = with_ledger_notes(graph, ledger)
+        kind = f"{graph.schema.target.kind}, queried in {graph.schema.target.dialect}"
+        described.append((graph.name, f"({kind})\n{graph.schema.describe()}"))
+    model = settings.ask.writer.primary_model if settings.ask.writer else ""
+    steps_max = settings.decompose.max_steps
+    try:
+        result = recorder.generate(
+            plan_prompt(question, described, steps_max, model), plan_schema(list(by_name))
+        )
+    except QuotaError:
+        raise
+    except ProviderError as exc:
+        notes.append(f"the writer could not plan the question across stores: {exc}")
+        return None
+    plan = parse_plan(result.data, list(by_name), steps_max)
+    if isinstance(plan, str):
+        notes.append(plan)
+        return None
+    if len({s.store for s in plan}) < 2:
+        return None  # one store holds it all: the single-store machinery answers
+    store = TemplateStore(ledger.conn, read_only=True)
+    done: list[tuple[StepAnswer, Graph, TemplateRecord | None]] = []
+    joins: list[Joined] = []
+    for step in plan:
+        graph = by_name[step.store]
+        if step.feed_from:
+            _fed_step(step, plan[step.feed_from - 1], graph, done, joins, ledger, counting,
+                      recorder, settings, notes, store, record)  # fmt: skip
+            continue
+        outcome = ask(step.question, graph, ledger, counting, settings.ask, record=record)
+        done.append((StepAnswer(step.ord, step.question, outcome, PROPOSED), graph, None))
+        _remember_template(done, store)
+    return _conclude(
+        question, ledger, counting, recorder, settings, notes, done, joins, PROPOSED, clock, record
+    )
+
+
+def _remember_template(
+    done: list[tuple[StepAnswer, Graph, TemplateRecord | None]], store: TemplateStore
+) -> None:
+    """Attach the template that served (or was registered by) the last step to its entry."""
+    answered, graph, _ = done[-1]
+    template_id = getattr(answered.outcome, "template_id", "")
+    if not template_id:
+        return
+    try:
+        template = store.get(template_id)
+    except StoreError:
+        return
+    done[-1] = (dataclasses.replace(answered, template_id=template_id), graph, template)
+
+
+def _fed_step(
+    step: PlanStep,
+    source: PlanStep,
+    graph: Graph,
+    done: list[tuple[StepAnswer, Graph, TemplateRecord | None]],
+    joins: list[Joined],
+    ledger: Ledger,
+    counting: _Counting,
+    recorder: Recorder,
+    settings: CrossSettings,
+    notes: list[str],
+    store: TemplateStore,
+    record: bool,
+) -> None:
+    """Ask a step that is fed by the one before it, then serve its template with the full list."""
+    earlier = done[-1][0]
+
+    def skip(detail: str) -> None:
+        done.append(
+            (StepAnswer(step.ord, step.question, None, PROPOSED, detail=detail), graph, None)
+        )
+        notes.append(f"step {step.ord}: {detail}")
+
+    if not isinstance(earlier.outcome, Answer) or not earlier.outcome.rows.rows:
+        return skip(f"step {earlier.ord} returned no rows to feed it")
+    rows = earlier.outcome.rows
+    column = next((c for c in rows.columns if c.lower() == source.key_column.lower()), "")
+    if not column:
+        return skip(
+            f"step {earlier.ord} did not return the proposed key column {source.key_column!r} "
+            f"(it returned {', '.join(rows.columns)}); nothing was fed"
+        )
+    index = rows.columns.index(column)
+    fed = list(dict.fromkeys(r[index] for r in rows.rows if r[index] is not None))
+    text = with_sample(step.question, step.join_column or column, fed[:3])
+    outcome = ask(text, graph, ledger, counting, settings.ask, record=record)
+    if not isinstance(outcome, Answer):
+        done.append((StepAnswer(step.ord, text, outcome, PROPOSED), graph, None))
+        return
+    template = None
+    if outcome.template_id:
+        try:
+            template = store.get(outcome.template_id)
+        except StoreError:
+            template = None
+    lists = fed_parameters(template) if template else ()
+    if not lists:
+        return skip(
+            "the writers' query for this step has no list parameter to bind the earlier "
+            "step's values to, so it was not used"
+        )
+    spec = lists[0]
+    overlap = _overlap(fed, graph, spec.owner, spec.property, settings.key_sample)
+    if overlap < settings.min_key_overlap:
+        return skip(
+            f"the proposed key {column!r} of step {earlier.ord} does not match "
+            f"{spec.owner}.{spec.property} (only {overlap:.0%} of its values are held there, "
+            f"below {settings.min_key_overlap:.0%}); the results were not joined"
+        )
+    if len(fed) > settings.max_list or rows.truncated:
+        notes.append(
+            f"step {step.ord}: only the first {min(len(fed), settings.max_list)} values of "
+            f"step {earlier.ord} were used"
+        )
+    values = {**dict(outcome.query.params), spec.name: fed[: settings.max_list]}
+    dependency = Dependency(earlier.ord, spec.name, f"{len(fed)} values of column {column}")
+    label = f"{step.question} ({spec.name}: {dependency.value} of step {earlier.ord})"
+    served = serve_template(
+        label, template, values, graph, ledger, settings.ask,
+        decision_ids=tuple(dict.fromkeys(recorder.decision_ids)), record=record,
+    )  # fmt: skip
+    answered = StepAnswer(step.ord, label, served, PROPOSED, template.id, (dependency,))
+    done.append((answered, graph, template))
+    if not isinstance(served, Answer):
+        return
+    joined = _join(
+        earlier, column, answered, spec, overlap, settings, done, graph, step.join_column
+    )
+    if joined is None:
+        notes.append(
+            f"step {step.ord}: its result has no column holding {spec.property}; the results "
+            "were not joined"
+        )
+    else:
+        joins.append(joined)
+
+
 def _overlap(values: Sequence[Any], graph: Graph, owner: str, prop: str, sample: int) -> float:
     """The share of (a sample of) `values` that `graph` stores in `owner.prop`."""
     distinct = [v for v in dict.fromkeys(values) if v is not None and not isinstance(v, bool)]
@@ -444,14 +657,16 @@ def _join(
     spec: ParameterSpec,
     overlap: float,
     settings: CrossSettings,
-    done: Sequence[tuple[StepAnswer, Graph, TemplateRecord]],
+    done: Sequence[tuple[StepAnswer, Graph, TemplateRecord | None]],
     graph: Graph,
+    hint: str = "",
 ) -> Joined | None:
     """Join the feeding step's rows with the fed step's rows on the key they share."""
     left, right = earlier.outcome.rows, later.outcome.rows  # type: ignore[union-attr]
     index = left.columns.index(column)
     fed = {_key(r[index]) for r in left.rows if r[index] is not None}
-    right_key = spec.property if spec.property in right.columns else ""
+    right_key = next((c for c in right.columns if hint and c.lower() == hint.lower()), "")
+    right_key = right_key or (spec.property if spec.property in right.columns else "")
     if not right_key:  # the result names the key column differently: find it by its values
         scores = [
             (sum(1 for r in right.rows if _key(r[i]) in fed), name)
@@ -463,7 +678,7 @@ def _join(
         return None
     left_graph, left_template = next((g, t) for s, g, t in done if s.ord == earlier.ord)
     left_element = ""
-    for item in returned(left_template.template.text):  # "customer_id = Customer.id"
+    for item in returned(left_template.template.text) if left_template else ():  # "a = A.id"
         name, _, origin = item.partition(" = ")
         owner, _, prop = origin.partition(".")
         holder = left_graph.schema.node(owner) if name == column and prop else None

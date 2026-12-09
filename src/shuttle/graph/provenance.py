@@ -5,6 +5,8 @@
     why_path   the shortest chain from an answer to a schema element
     impact     what a schema element's rename or removal reaches: templates, their answers and
                later recompiles, answers whose decisions chose it by name, and plan steps
+    dependants after a correction: the templates it demotes, the answers served from them and
+               the plans that used those answers
     recompute  after a correction: the answers to re-derive and the plan steps downstream of them
     plan_dag   a plan's steps with dependencies, reuse and what each step rests on
 
@@ -107,6 +109,24 @@ OPTIONAL MATCH (a)<-[:ANSWERED_BY]-(:Step)<-[:HAS_STEP]-(p:Plan)
 RETURN collect(DISTINCT a.id) AS direct, collect(DISTINCT why) AS why,
        collect(DISTINCT down.id) AS downstream, collect(DISTINCT p.id) AS plans
 """
+_DEPENDANTS = """
+MATCH (fix:Decision {id: $correction_id})-[:SUPERSEDES]->+(old:Decision)
+CALL (old) {
+  MATCH (a:Answer)-[:USED]->(old)
+  OPTIONAL MATCH (a)-[:FROM_QUERY]->(:Query)-[:INSTANCE_OF]->(t:Template)
+  RETURN t
+  UNION
+  MATCH (old)<-[:RESTS_ON]-(t:Template)
+  RETURN t
+}
+WITH DISTINCT t WHERE t IS NOT NULL
+OPTIONAL MATCH (t)<-[:INSTANCE_OF]-(:Query)<-[:FROM_QUERY]-(served:Answer)
+OPTIONAL MATCH (t)-[:APPROVED_FROM]->(src:Answer)
+WITH collect(DISTINCT t.id) AS templates, collect(DISTINCT served) + collect(DISTINCT src) AS got
+RETURN templates, [a IN got | a.id] AS answers,
+       COLLECT { UNWIND got AS a MATCH (a)<-[:ANSWERED_BY]-(:Step)<-[:HAS_STEP]-(p:Plan)
+                 RETURN DISTINCT p.id } AS plans
+"""
 _PLAN_DAG = """
 MATCH (p:Plan {id: $plan_id})-[:PLANS]->(cq:Question)
 MATCH (p)-[:HAS_STEP]->(s:Step)
@@ -140,7 +160,9 @@ def why(conn: Connection, answer_id: str) -> dict[str, Any]:
     rows = _run(conn, _WHY, answer_id=answer_id)
     if not rows:
         raise LedgerError(f"no answer with id {answer_id!r}")
-    return rows[0]
+    from shuttle.graph.meanings import MeaningStore  # how each element behind it was read
+
+    return {**rows[0], "meanings": MeaningStore(conn, read_only=True).why(answer_id)}
 
 
 def why_graph(conn: Connection, answer_id: str) -> list[dict[str, Any]]:
@@ -168,6 +190,15 @@ def recompute(conn: Connection, correction_id: str) -> dict[str, Any]:
     downstream of them through any number of dependencies, and the plans involved."""
     rows = _run(conn, _RECOMPUTE, correction_id=correction_id)
     return rows[0] if rows else {"direct": [], "why": [], "downstream": [], "plans": []}
+
+
+def dependants(conn: Connection, correction_id: str) -> dict[str, list[str]]:
+    """What a correction reaches through templates, in one path query: the templates registered
+    from the corrected decision or serving an answer that used it, every answer served from
+    those templates, and the plans whose steps used those answers."""
+    rows = _run(conn, _DEPENDANTS, correction_id=correction_id)
+    out = rows[0] if rows else {}
+    return {k: sorted(set(out.get(k) or [])) for k in ("templates", "answers", "plans")}
 
 
 def plan_dag(conn: Connection, plan_id: str) -> list[dict[str, Any]]:

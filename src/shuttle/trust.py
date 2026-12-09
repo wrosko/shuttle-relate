@@ -12,12 +12,16 @@ it, and the level is derived from them by one rule:
             template was written against, even if every element it uses still exists
     high    a person or a named approver approved it, or the calling agent chose it when asked
             (`resolve`; an evaluation's stand-in for the caller is not a caller and approves
-            nothing), or writer agreement plus at least `reuse_for_high` later reuses whose
-            results passed the result check, with no contradiction
+            nothing). The reasons say who: a caller that gave no id is recorded as
+            "caller:anonymous" and still counts as a caller's choice, but is labelled
 
-Only checked reuse counts: a reuse whose result was not checked (a confident match, an exact
-repeat) is no evidence. A template whose checked reuses since its standing approval failed at
-least as often as they passed is demoted one level (high to medium, medium to low).
+Reuse alone never raises trust. Two writers agreeing and the template then being reused
+without contradiction stays medium; the count is shown in the reasons so a reviewer can see
+it, but only a confirmation by a caller or an approver makes a template high.
+
+Only checked reuse counts as reuse: a reuse whose result was not checked (a confident match,
+an exact repeat) is no evidence. A template whose checked reuses since its standing approval
+failed at least as often as they passed is demoted one level (high to medium, medium to low).
 
 Positive evidence older than the latest negative one does not count: a contradicted template
 stays low until someone or something confirms it again. Pure functions; no I/O.
@@ -105,7 +109,7 @@ def assess(
     evidence: Sequence[Evidence],
     reuse_count: int = 0,  # checked reuses since the standing approval (`checked_reuses`)
     *,
-    reuse_for_high: int = 3,
+    reuse_for_high: int = 3,  # from this many checked reuses the count is shown, never promotes
     schema_drift: str = "",
 ) -> Trust:
     """The trust level of a template from its evidence. See the module docstring for the rule."""
@@ -123,11 +127,13 @@ def assess(
     reasons = tuple(dict.fromkeys(f"{e.kind} by {e.by}" if e.by else e.kind for e in held))
     if any(e.kind != EVIDENCE_AGREEMENT for e in held):
         level = HIGH
-    elif reuse_count >= reuse_for_high:
-        level = HIGH
-        reasons += (f"reused {reuse_count} times without contradiction",)
     else:
         level = MEDIUM
+        if reuse_count >= reuse_for_high:  # visible, but never a promotion
+            reasons += (
+                f"reused {reuse_count} times without contradiction (reuse alone does not "
+                "make a template high: no caller or approver has confirmed it)",
+            )
     failed = failed_checks(evidence)
     if failed and failed >= checked_reuses(evidence) and level != LOW:
         level = LEVELS[LEVELS.index(level) - 1]

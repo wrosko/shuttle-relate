@@ -440,6 +440,14 @@ class SqliteTarget:
                 out.append(value)
         return tuple(out[:limit])
 
+    def sample(self, table: str, limit: int = 2000) -> list[dict[str, Any]]:
+        """Up to `limit` rows of one table as column -> value maps (for profiling what its
+        columns hold). The table must be one the schema lists."""
+        if self.schema.node(table) is None:
+            raise StoreError(f"no table {table!r} in {self.name}")
+        rows = self.run(f"SELECT * FROM {_quote(table)} LIMIT :n", {"n": limit}, row_cap=limit)
+        return [dict(zip(rows.columns, row, strict=True)) for row in rows.rows]
+
     # ----------------------------------------------------------------------- schema
 
     @property

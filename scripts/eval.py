@@ -35,6 +35,7 @@ from shuttle.pipeline import AskSettings, open_graph
 from shuttle.providers import build_provider
 from shuttle.providers.layered import CachedDecisions
 from shuttle.registry import RegistrySettings
+from shuttle.retrieve import RetrievalSettings
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -71,6 +72,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--min-expressible", type=float, help="grammar gate threshold")
     parser.add_argument("--min-faithful", type=float, help="grammar verification threshold")
     parser.add_argument("--min-probability", type=float, help="grammar choice threshold")
+    parser.add_argument("--shortlist-above", type=int,
+                        help="hybrid shortlist above this many templates (0: off)")  # fmt: skip
+    parser.add_argument("--shortlist-top", type=int, help="templates the hybrid shortlist keeps")
     parser.add_argument("--dry-run", action="store_true", help="plan only: no calls, no writes")
     args = parser.parse_args(argv)
     try:
@@ -93,6 +97,9 @@ def _run(args: argparse.Namespace) -> int:
         seed=args.seed,
     )  # fmt: skip
     ask_settings = AskSettings(
+        retrieval=_override(
+            RetrievalSettings(), above=args.shortlist_above, top=args.shortlist_top
+        ),  # fmt: skip
         order=tuple(part.strip() for part in args.order.split(",") if part.strip()),
         registry=_override(
             RegistrySettings(),

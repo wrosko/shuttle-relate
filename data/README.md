@@ -73,6 +73,14 @@ To record everything afresh with your own keys (a few cents; calls are cached in
 any change to a prompt, a decision state or `demo/script.json`; `tests/test_demo_run.py`
 replays the shipped recording and fails otherwise.
 
+## The cryptic twin
+
+`uv run shuttle demo cryptic --out DIR` writes the same company under terse legacy names and
+coded values (`erp.rl`, `erp_fin.sqlite`), the question sets with their gold rewritten, and the
+mapping in `DIR/key/answer-key.json`. Every rewritten gold query is run against both graphs and
+must return the same result, or nothing is written. It is used to measure field meanings on a
+badly named schema (see the README); the twin itself is not committed.
+
 ## Licence
 
 Apache-2.0, the same as the repository (see `../LICENSE`). The data is synthetic and may be

@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from shuttle import cli_demo, cli_plans, cli_targets, cli_ui
+from shuttle import cli_demo, cli_meanings, cli_plans, cli_targets, cli_templates, cli_ui
 from shuttle.config import Settings, load_settings
 from shuttle.contracts import Ambiguous, Answer, QuerySource, Refusal, TemplateRecord
 from shuttle.errors import ConfigError, ShuttleError
@@ -36,6 +36,7 @@ from shuttle.registry import (
     register_from_answer,
     register_template,
 )
+from shuttle.retrieve import RetrievalSettings
 
 LEDGER_HELP = "the memory store (.rl; default: $SHUTTLE_LEDGER)"
 ANSWER_HELP = "an answer id, as printed by `ask` or `--json`"
@@ -96,7 +97,11 @@ def _parser() -> argparse.ArgumentParser:
                   store=True, dry_run=True)  # fmt: skip
     command.add_argument("answer_id", help="the id of the ambiguous answer")
     command.add_argument("choice", help="the number of a candidate reading, or 'none'")
-    command.add_argument("--by", default="caller", help="who is choosing (default: caller)")
+    command.add_argument(
+        "--by",
+        default="anonymous",
+        help="the caller id to record (default: anonymous, labelled as such)",
+    )
     command.add_argument("--note", default="", help=NOTE_HELP)
     command.add_argument("--json", action="store_true", help="print the outcome as JSON")
 
@@ -138,6 +143,7 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--description", default="", help="what the query returns, in words")
     command.add_argument("--by", required=True, help="who or what wrote the template")
     command.add_argument("--approved-by", default="", help="approve it now, as this approver")
+    cli_templates.add_search(sub, add)
     command = add(sub, "approve", _templates_approve, "record a person's approval of a template",
                   store=False, dry_run=True)  # fmt: skip
     command.add_argument("template_id", help="the template's id (from `templates list`)")
@@ -158,6 +164,18 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--out", default="data/company.rl", help="store to write (.rl)")
     command.add_argument("--force", action="store_true", help="replace an existing store")
     command.add_argument("--dry-run", action="store_true", help="print counts; write nothing")
+    command = demo_commands.add_parser(
+        "cryptic",
+        help="build the cryptic twin: the same data under terse legacy-style names, with "
+        "the question sets' gold rewritten and verified",
+    )
+    command.set_defaults(run=_demo_cryptic)
+    command.add_argument("--out", required=True, help="folder to write (stores, questions, key)")
+    command.add_argument("--data", help="folder with the original question files (default: ./data)")
+    command.add_argument("--scale", choices=_scales(), default="small", help=SCALE_HELP)
+    command.add_argument("--seed", type=int, default=7, help=SEED_HELP)
+    command.add_argument("--force", action="store_true", help="replace the folder's contents")
+    command.add_argument("--dry-run", action="store_true", help="build in memory; write nothing")
     command = demo_commands.add_parser("questions", help="build questions with gold Cypher")
     command.set_defaults(run=_demo_questions)
     command.add_argument("--store", required=True, help="the generated store (.rl), read-only")
@@ -203,6 +221,7 @@ def _parser() -> argparse.ArgumentParser:
                   store=True, dry_run=False)  # fmt: skip
     cli_targets.add_sql(command)
     cli_plans.register(commands, add)
+    cli_meanings.register(commands, add)
     cli_ui.register(commands)
     return parser
 
@@ -243,6 +262,7 @@ def _ask_settings(args: argparse.Namespace, settings: Settings) -> AskSettings:
     return AskSettings(
         order=order,
         registry=RegistrySettings(min_trust=settings.min_trust),
+        retrieval=RetrievalSettings(above=settings.shortlist_above),
         statement_timeout_s=settings.statement_timeout_s,
         row_cap=settings.row_cap,
         writer=writer,
@@ -388,6 +408,11 @@ def _correct(args: argparse.Namespace) -> None:
     print(f"recorded correction {correction.decision.id}: {correction.decision.slot} = "
           f"{correction.decision.choice}")  # fmt: skip
     print(f"answers affected: {len(correction.affected)}")
+    reach = correction.dependants
+    if reach.get("templates"):
+        print(f"templates reached: {', '.join(reach['templates'])}")
+        print(f"answers served from them: {len(reach['answers'])}; "
+              f"plans using those answers: {', '.join(reach['plans']) or 'none'}")  # fmt: skip
     if args.no_recompile:
         return
     results = recompile(
@@ -406,6 +431,23 @@ def _scales() -> list[str]:
     from shuttle.demo.builder import SCALES
 
     return list(SCALES)
+
+
+def _demo_cryptic(args: argparse.Namespace) -> None:
+    from shuttle.demo.cryptic_build import build_twin
+    from shuttle.demo.setup import data_dir
+
+    result = build_twin(Path(args.out), data_dir(args.data), seed=args.seed, scale=args.scale,
+                        force=args.force, dry_run=args.dry_run)  # fmt: skip
+    print(f"cryptic twin: {result.nodes} nodes, {result.relationships} relationships")
+    if args.dry_run:
+        print("dry run: nothing written")
+        return
+    print(
+        f"questions rewritten and verified against the original: {result.questions} graph, "
+        f"{result.sql_questions} SQL, {result.cross_questions} cross-store; 0 differ"
+    )
+    print(f"wrote {result.out}")
 
 
 def _demo_generate(args: argparse.Namespace) -> None:

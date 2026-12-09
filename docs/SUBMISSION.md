@@ -31,10 +31,13 @@ serving the stale query. The same memory graph maps a SQLite store too, so cross
 and their provenance live in one place.
 
 The same memory serves a SQLite store: with gold templates seeded, 20 of 20 cross-store
-questions were right; with nothing seeded, 0 of 20, because the plan runner does not yet ask
-the writers for a missing step. A repeated compound question makes about two decision calls
+questions were right; with nothing seeded, 13 of 20 (0 of 20 before the plan runner asked
+each store's writers for a step no template covers). A repeated compound question makes about two decision calls
 once the writers have added templates. Schema notes showed no measurable effect on a graph
-with clear names (untested on cryptic names). A cheaper writer pair (haiku twice) costs a
+with clear names. On a cryptic twin of the same graph (terse legacy names, coded values),
+meanings drafted from the data by `shuttle describe` ($0.37 once) took shuttle from 63 to 77
+right of 100, against 60 for a plain agent writing its own Cypher; each meaning is a
+`Definition` node with its evidence and who set it. A cheaper writer pair (haiku twice) costs a
 quarter as much per question and serves more wrong answers at medium trust. In an interim,
 partial head-to-head (one run, Haiku agent, n = 70) an agent writing its own Cypher scored
 88.6% at $0.0017 a question against 81.4% at $0.0154 with shuttle from empty memory.

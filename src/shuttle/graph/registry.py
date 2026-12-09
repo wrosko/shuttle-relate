@@ -121,13 +121,22 @@ def element_key(graph: str, kind: str, name: str) -> str:
     return f"{graph}|{kind}|{name}"
 
 
+ANONYMOUS = "anonymous"  # the caller id recorded when a caller gave none
+
+
+def caller_approver(caller: str) -> str:
+    """The approver name for a calling agent's choice: "caller:<id>" ("caller:anonymous" when
+    it gave no id). The bare "caller" (older ledgers, the demo) stays as it was."""
+    return caller if caller == "caller" else f"caller:{caller or ANONYMOUS}"
+
+
 def approval_kind(by: str) -> str:
     """The evidence kind an approver name stands for: "agreement:<model>+<model>" is writer
-    agreement, "caller" is the calling agent's choice, anything else a person or named
-    approver."""
+    agreement, "caller" and "caller:<id>" are the calling agent's choice, anything else a
+    person or named approver."""
     if by.startswith("agreement:"):
         return EVIDENCE_AGREEMENT
-    return EVIDENCE_CALLER if by == "caller" else EVIDENCE_APPROVAL
+    return EVIDENCE_CALLER if by == "caller" or by.startswith("caller:") else EVIDENCE_APPROVAL
 
 
 class TemplateStore:

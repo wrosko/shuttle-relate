@@ -17,24 +17,27 @@ variables; the read-only tools (`schema`, `templates`, `explain`, `why`, `impact
 
 | Tool | Arguments | Returns | Use it when |
 | --- | --- | --- | --- |
-| `ask` | `question` | `answered` (rows, `reading`, `trust`, `path`, `reused`, `query`, `params`, `answer_id`), `ambiguous` (`candidates`) or `refused` (`reason`, `detail`, `missing`) | You have a question about the data. Check that `reading` is what you meant. |
-| `ask_compound` | `question`, `synthesize` (default false) | `plan_id`, `steps` (each answered like `ask`), `complete`, `trust`, `model_calls`, `cost_usd` | The question needs several lookups: a comparison, an "and" question, or a second lookup about what the first found. |
-| `resolve` | `answer_id`, `choice` ("1", "2" or "none"), `note` | The same object as `ask` | `ask` returned `ambiguous`: pick the candidate that matches your intent. |
+| `ask` | `question` (verbatim, as the user asked it) | `answered` (rows, `reading`, `trust`, `path`, `reused`, `query`, `params`, `answer_id`), `ambiguous` (`candidates`) or `refused` (`reason`, `detail`, `missing`) | You have a question about the data. Pass it exactly as asked: do not rephrase, add columns or split it; shuttle resolves names and readings itself. Check that `reading` is what the user meant. |
+| `ask_compound` | `question`, `synthesize` (default false) | `plan_id`, `steps` (each answered like `ask`), `complete`, `trust`, `model_calls`, `cost_usd` | The question has several parts: a comparison, an "and" question, or a second lookup about what the first found. Also verbatim. |
+| `resolve` | `answer_id`, `choice` ("1", "2" or "none"), `note`, `caller` (optional id) | The same object as `ask` | `ask` returned `ambiguous`: pick the candidate that matches your intent. |
 | `explain` | `answer_id` | Question, status, path, trust, reading, query, template, and every decision in order | An answer looks wrong, or you need a decision id. |
 | `why` | `answer_id` | Decisions with corrections, template, evidence, schema elements used, plans, `replaces` / `replaced_by` | You need everything an answer rests on. |
-| `correct` | `decision_id`, `choice`, `note` | New decision id, affected answer ids, and each recompiled answer | A decision from `explain` was wrong. Nothing is deleted; answers resting on it are recomputed. |
-| `schema` | none | Graph name, schema text, labels, relationship types | You need to know what the graph holds. |
+| `correct` | `decision_id`, `choice`, `note`, `caller` (optional id) | New decision id, affected answer ids, `dependants` (templates reached, answers served from them, plans using those answers) and each recompiled answer | A decision from `explain` was wrong. Nothing is deleted; answers resting on it are recomputed. |
+| `schema` | none | Graph name, schema text, labels, relationship types | Browsing only: you do not need it before `ask`. |
 | `templates` | `element` (optional) | Stored templates, or, with a label, relationship type or `Owner.property`, the templates and answers that depend on it | You want the stored queries, or what a rename would break. |
 | `impact` | `element` | `element`, `templates`, `answers`, `plans`, `detail` reached by renaming or removing it | You are about to change the graph, or want the full reach including plans. |
 | `drift` | `apply` (default false) | `baseline`, `changed`, `added`, `removed`, `renames`, `demoted`, `snapshot_id` | The graph may have changed. The default is a dry run that writes nothing; `apply=true` stops affected templates being served and takes a new snapshot. |
+| `describe` | `apply` (default false) | Elements and model calls it would take; with `apply=true` the meanings stored, calls, cost | The store's names are terse or undocumented: draft what every label, relationship, field and coded value means from the data, once. |
+| `definitions` | `name`, `value` (both optional) | Without a name: every current definition (field meanings, business terms, chosen readings) with confidence, source, who set it, `stale`, `uses`. With one: the definition, who set it and when, the templates, answers and plans resting on it, what it replaced, its evidence | You want to know how a field or term is read, who decided that, and what depends on it. |
+| `set_definition` | `name`, `meaning`, `value`, `reads`, `caller` (optional id), `note`, `keep_templates` | What was replaced; demoted templates (a field) or linked elements (a term) | A drafted meaning is wrong, or you own a term ("active customer") and want every later query to read it your way. |
 | `plan` | `plan_id` (optional) | With an id: its `steps`. Without: the recorded plans (id, at, kind, method, status, question, step count) | You want to see how `ask_compound` split a question, or list past plans. |
 
 ## What trust means
 
-- `high`: the caller chose the reading with `resolve`; or a person recorded an approval; or two
-  writers agreed and the template was then reused 3 times, each passing the result check,
-  without a contradiction.
-- `medium`: two independent query writers returned the same rows. A schema change since the
+- `high`: a caller chose the reading with `resolve` (the trust reasons name the `caller` id;
+  with none given it is recorded as `anonymous` and labelled so), or a named person or
+  approver recorded an approval. Reuse alone never makes a template high.
+- `medium`: two independent query writers returned the same rows, with or without later reuse. A schema change since the
   template was written caps trust here.
 - `low`: nothing confirms it, or a contradiction, correction or schema change is newer than the
   confirmation, or a schema element it uses is gone. Treat it as unconfirmed and say so.

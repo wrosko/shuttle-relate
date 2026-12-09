@@ -569,3 +569,155 @@ def test_mcp_with_one_store_is_unchanged(stores, ledger):
 
     schema = asyncio.run(scenario())
     assert set(schema) == {"graph", "text", "labels", "relationship_types"}
+
+
+# --------------------------------------------------------------------------- written steps
+
+
+@pytest.fixture
+def mapped(stores, ledger):
+    map_stores(list(stores), ledger.conn)
+
+
+PLAN_ASKED = "What are the order totals of the customers in the gold tier?"
+CYPHER_GOLD = (
+    "MATCH (c:Customer) WHERE c.tier = $tier RETURN c.name AS customer, c.score AS score "
+    "ORDER BY customer"
+)
+CYPHER_GOLD_2 = (
+    "MATCH (c:Customer {tier: $t}) RETURN c.name AS customer, c.score AS score ORDER BY c.name"
+)
+SQL_LISTED = (
+    "SELECT account, round(sum(amount), 2) AS total, count(*) AS orders FROM orders "
+    "WHERE account IN (:accounts) GROUP BY account ORDER BY account"
+)
+SQL_LISTED_2 = (
+    "SELECT o.account AS account, round(sum(o.amount), 2) AS total, count(o.order_id) AS orders "
+    "FROM orders o WHERE o.account IN (:names) GROUP BY o.account ORDER BY o.account"
+)
+
+
+def plan_out(*steps):
+    return {
+        "steps": [
+            {"store": store, "question": text, "feed_from_step": feed, "key_column": key,
+             "join_column": join}
+            for store, text, feed, key, join in steps
+        ]
+    }  # fmt: skip
+
+
+GOOD_PLAN = plan_out(
+    ("support", "Which customers are in the gold tier? Return the name as customer.", 0,
+     "customer", ""),
+    ("shop", "What is the total and the number of orders of each account?", 1, "", "account"),
+)  # fmt: skip
+
+
+def cypher_out(cypher, **params):
+    kinds = {str: "string", int: "integer", float: "float"}
+    return {
+        "answerable": True, "reading": "I read this as a test.", "missing": "", "cypher": cypher,
+        "params": [{"name": k, "value": str(v), "type": kinds[type(v)]} for k, v in params.items()],
+    }  # fmt: skip
+
+
+def written_provider(plan=GOOD_PLAN):
+    """Writers for both stores and the plan proposer, scripted by what the prompt is for."""
+
+    def generate(prompt):
+        if prompt.stable.startswith("You plan how to answer"):
+            return plan
+        sql = "SQLite" in prompt.stable
+        first = prompt.model == OPUS
+        if sql:
+            listed = re.search(r"in this list: (.*)", prompt.content)
+            assert listed, "the fed step is asked with a sample of the fed values"
+            names = [n.strip() for n in listed.group(1).split(",")]
+            assert len(names) <= 3 and '"' not in listed.group(1)[:0]
+            return (
+                sql_out(SQL_LISTED, accounts=", ".join(names)) if first
+                else sql_out(SQL_LISTED_2, names=", ".join(names))
+            )  # fmt: skip
+        return (
+            cypher_out(CYPHER_GOLD, tier="gold") if first else cypher_out(CYPHER_GOLD_2, t="gold")
+        )
+
+    return FakeProvider(decisions(), generate)
+
+
+def test_a_cross_store_question_with_no_templates_is_written_step_by_step(stores, ledger, mapped):
+    provider = written_provider()
+    settings = CrossSettings(ask=AskSettings(writer=WriterSettings()))
+    out = ask_cross(PLAN_ASKED, stores, ledger, provider, settings)
+    assert out.complete and out.method == "proposed" and len(out.steps) == 2, out.notes
+    first, second = out.steps
+    assert first.outcome.rows.rows == (("Acme", 4.5),)
+    assert second.outcome.query.params["accounts"] == ["Acme"]  # the full fed list, bound
+    assert "Acme" not in second.outcome.query.text  # never in the query text
+    assert second.depends_on[0].step == 1 and second.depends_on[0].parameter == "accounts"
+    assert second.template_id and second.outcome.template_id == second.template_id
+    (joined,) = out.joins
+    assert (joined.left_key, joined.right_key) == ("customer", "account")
+    assert joined.rows.rows == (("Acme", 4.5, 200.5, 2),)
+    # both steps registered a template, the fed one with a list parameter
+    registry = TemplateStore(ledger.conn, read_only=True)
+    assert len(registry.list("support")) == 1 and len(registry.list("shop")) == 1
+    (listed,) = registry.list("shop")
+    assert [(p.type, p.property) for p in listed.parameters if p.type == "LIST"] == [
+        ("LIST", "account")
+    ]
+    # the plan graph holds the join and its key elements: why and impact work
+    stored = PlanStore(ledger.conn, read_only=True).joins(out.plan_id)
+    assert sorted((k["side"], k["target"], k["element"]) for k in stored[0]["keys"]) == [
+        ("left", "support", "Customer.name"),
+        ("right", "shop", "orders.account"),
+    ]
+    assert prov.impact(ledger.conn, "shop", "orders.account")["plans"] == [out.plan_id]
+    # asked again: no model call at all (the proposal is read from the ledger)
+    again = written_provider()
+    twice = ask_cross(PLAN_ASKED, stores, ledger, again, settings)
+    assert twice.complete and twice.joins[0].rows.rows == joined.rows.rows
+    assert not again.generate_calls
+
+
+def test_a_proposed_key_that_fails_the_overlap_check_is_refused_with_a_note(stores, ledger, mapped):
+    wrong = plan_out(
+        ("support", "Which customers are in the gold tier? Return the score as score.", 0,
+         "score", ""),
+        ("shop", "What is the total and the number of orders of each account?", 1, "", "account"),
+    )  # fmt: skip
+    provider = written_provider(wrong)
+    settings = CrossSettings(ask=AskSettings(writer=WriterSettings()))
+    out = ask_cross(PLAN_ASKED, stores, ledger, provider, settings)
+    assert not out.complete and out.joins == ()
+    assert out.steps[1].outcome is None
+    assert "does not match" in out.steps[1].detail and "'score'" in out.steps[1].detail
+    assert any("not joined" in note for note in out.notes)
+    # a key column the earlier step did not return is refused the same way
+    missing = plan_out(
+        ("support", "Which customers are in the gold tier?", 0, "customer_id", ""),
+        ("shop", "What is the total and the number of orders of each account?", 1, "", "account"),
+    )  # fmt: skip
+    out = ask_cross(PLAN_ASKED + " ", stores, ledger, written_provider(missing), settings)
+    assert out.joins == () and "did not return the proposed key column" in out.steps[1].detail
+
+
+def test_with_writers_off_a_step_without_a_template_is_reported_not_written(stores, ledger, mapped):
+    provider = FakeProvider(decisions(), lambda prompt: None)  # the old proposer may still ask
+    out = ask_cross(PLAN_ASKED, stores, ledger, provider)
+    assert not any(p.stable.startswith("You plan how") for p, _ in provider.generate_calls)
+    assert out.joins == ()
+    assert any("no stored template was routed" in note for note in out.notes)
+    assert out.method != "proposed"
+
+
+def test_an_unusable_or_single_store_proposal_falls_back_to_one_store(stores, ledger, mapped):
+    one = plan_out(("shop", "How many orders did Acme place?", 0, "", ""))
+    provider = written_provider(one)
+    settings = CrossSettings(ask=AskSettings(writer=WriterSettings()))
+    out = ask_cross("How many orders did Acme place?", stores, ledger, provider, settings)
+    assert out.joins == () and out.method != "proposed"
+    bad = written_provider({"steps": [{"store": "nowhere", "question": "x"}]})
+    out = ask_cross("Something else entirely", stores, ledger, bad, settings)
+    assert any("unknown store" in note for note in out.notes)

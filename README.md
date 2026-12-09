@@ -100,9 +100,10 @@ opening a browser; `--dry-run` prints what would be served.
 
 ## Use it from an agent (MCP)
 
-`shuttle mcp` serves eleven tools over stdio: `ask`, `ask_compound`, `resolve`, `explain`,
-`why`, `correct`, `schema`, `templates`, `impact`, `drift` (a dry run unless told to apply)
-and `plan`. The server starts without keys. Without keys, the read-only tools work and the
+`shuttle mcp` serves fourteen tools over stdio: `ask`, `ask_compound`, `resolve`, `explain`,
+`why`, `correct`, `schema`, `templates`, `impact`, `drift` (a dry run unless told to apply),
+`plan`, and for field meanings `describe` (a dry run unless told to apply), `definitions` and
+`set_definition`. The server starts without keys. Without keys, the read-only tools work and the
 tools that need a model return a refusal that names the missing variable.
 
 To try it without keys, keep the demo's memory store and point the server at it. For Claude
@@ -245,16 +246,125 @@ flowchart LR
 No person needs to approve anything; a person may. Trust is computed each time a template is
 served, from the `Evidence` nodes about it:
 
-- `medium`: two independent writers returned the same rows.
-- `high`: the calling agent chose this reading with `resolve`; or a person recorded an
-  approval (`shuttle templates approve`); or the writers agreed and the template was then
-  reused 3 times, each passing the result check, without a contradiction.
+- `medium`: two independent writers returned the same rows. Reuse without contradiction keeps
+  it at `medium`: reuse alone never makes a template `high` (the reasons show the count).
+- `high`: a caller chose this reading with `resolve` (`--by ID` on the CLI, `caller` on the MCP
+  tool; the trust reasons say who, and a caller that gave no id is recorded as
+  `caller:anonymous` and labelled so), or a named person or approver recorded an approval
+  (`shuttle templates approve --by NAME`).
 - `low`: nothing confirms it, or a contradiction, correction or schema change is newer than
   the confirmation, or a schema element it uses is gone.
 
 A schema change since the template was written caps it at `medium`. Templates below `medium`
 are not served. The full rule, every command and the Python entry points are in
 [docs/reference.md](docs/reference.md).
+
+### Searching templates
+
+`uv run shuttle templates search "who is on call" [--graph NAME] [--limit N] [--json]` runs
+the hybrid shortlist (full-text, vector and schema-graph arms fused by reciprocal rank in one
+Cypher statement) at any registry size and prints each hit with its fused score and the arms
+that found it. It is read-only; the search indexes are derived data, so the first run on a
+registry says so and `--index` builds them (the one write). With the `embed` extra it embeds
+with `model2vec`; without it the vector arm uses a hashed bag of words, which matches spelling
+rather than meaning, and the output says so. If the embedder differs from the one that made
+the stored vectors the vector arm is skipped and the output lists the arms that ran.
+
+On the ask path vectors are not used by default. The decision model sees every servable
+template, and the hybrid shortlist (and with it the vector arm) only runs once the registry
+holds more than `SHUTTLE_SHORTLIST_ABOVE` templates (default 150; `0` turns it off; shown in
+`shuttle config show`). The committed demo registry has 2 templates, so it never runs there.
+
+## Field meanings and definitions
+
+Real schemas are badly named: `CUST_MST.amt_1`, `stat_cd = 'T'`, `REL_07`. shuttle drafts what
+every label, relationship type, field and coded value means from evidence in the data, keeps
+each meaning in the memory graph with its confidence, its evidence and who set it, and uses
+them wherever a model reads the schema.
+
+```sh
+uv run shuttle describe --store S.rl --ledger M.rl --dry-run   # elements and calls, no spend
+uv run shuttle describe --store S.rl --ledger M.rl             # draft and store (your keys)
+uv run shuttle definitions list --graph S --ledger M.rl
+uv run shuttle definitions show CUST_MST.stat_cd --graph S --ledger M.rl    # who set it, what rests on it
+uv run shuttle definitions set CUST_MST.amt_1 "annual recurring revenue in USD" \
+    --graph S --by dana --ledger M.rl                          # a wrong draft, corrected
+uv run shuttle definitions set "active customer" "status A, not trial" \
+    --reads CUST_MST.stat_cd --graph S --by dana --ledger M.rl # a business term
+```
+
+- **Evidence.** For each field: missing rate, distinct count, uniqueness, value format (dates,
+  e-mail addresses, id patterns, money-like numbers), the common values with their shares,
+  range and mean; for a coded field, what else differs between its values (which other fields
+  are filled, how a number's mean moves); for a relationship, the labels it joins, how many
+  nodes take part and the fan-out. A few calls to the primary writer model, some labels per
+  call, instructions and schema first so later calls read them from the prompt cache.
+- **In the graph.** Each meaning is a `Definition` node linked to its `SchemaElement`, to its
+  evidence, to the `Caller` that set it (the describer model, or a named person or agent) and
+  to the templates that rely on it. A corrected or redrafted definition `SUPERSEDES` the old
+  one; nothing is deleted. `shuttle why ANSWER_ID` shows how each field behind an answer was
+  read and why; `shuttle definitions show NAME` (or `impact NAME --definition`) is one path
+  query for what rests on a definition and who set it. A note a person wrote outranks a
+  correction, which outranks a draft.
+- **Use.** Meanings are shown as quoted descriptions (never instructions) in the writers'
+  cached schema prompt and in the decision model's schema; a coded value's meaning is offered
+  beside the value when a parameter is filled ("trial customers" finds `T`).
+- **Learning from use.** When two writers agree on a query, or a caller picks a reading, the
+  fields that query used get usage evidence on their definitions (the role, the question, the
+  template) and a small confidence step. Usage reaches the prompts in steps of 100 recorded
+  uses (`shuttle meanings refresh` does it by hand), because the schema text is the cached part
+  of every writer prompt. A named caller's choice between readings is itself stored as a
+  definition of kind `reading`. Setting a field's definition demotes the templates that used
+  the field, so the next ask is written again under the new meaning. `shuttle drift` marks a
+  definition stale when a coded field's stored values are no longer the ones it was read from.
+  Not built: a corrected *decision* does not yet adjust any definition.
+
+Measured on a cryptic twin of the demo company: the same graph under terse legacy names, coded
+enum values and a few misleading names (`shuttle demo cryptic --out DIR`; the mapping stays in
+`DIR/key/` and never reaches a model). The questions stay in plain language; their gold
+queries are rewritten through the mapping and every gold result is checked to equal the
+original's. Same 100 test-split questions for every row, one run each, required-columns
+scorer.
+
+| Condition | Right | Served wrong | Refused or ambiguous (answerable) | Cost per question | Median latency |
+| --- | --- | --- | --- | --- | --- |
+| (a) Tool-loop agent writing its own Cypher (claude-haiku-5-5, raw schema, up to 25 turns) | 60 of 100 | 28 | 12 | $0.0017 | 8.1 s |
+| (b) shuttle, no meanings, empty memory | 63 of 100 | 15 | 22 | $0.0058 | 5.6 s |
+| (c) shuttle with drafted meanings, empty memory | 77 of 100 | 17 | 6 | $0.0094 | 5.3 s |
+| (d) the same memory after that pass: asked again | 80 of 100 | 19 | 1 | $0.0016 | 0.0 s |
+| (d) held-out paraphrases of the same shapes | 36 of 43 (84%) | 5 | 2 | $0.0105 | 4.5 s |
+| (b) for comparison: asked again / held-out paraphrases | 68 of 100 / 26 of 43 (60%) | 15 / 8 | 17 / 9 | $0.0004 / $0.0058 | 0.0 / 5.6 s |
+
+Drafting the 234 meanings (158 schema elements and 76 coded values) cost $0.37 once: 6 calls
+to claude-opus-5-5, 100 s, the cached prefix read on 5 of them. Graded against the hidden
+mapping by a model (claude-sonnet-5-5 with a written rubric; no person checked), 200 of the
+225 gradable meanings were right, 19 partly right and 6 wrong; of the 141 drafted with high
+confidence, 137 were right and none wrong. The wrong ones are where the data cannot tell: an
+ordinal segment code read one step off, `overdue` read as "disputed", a boolean flag guessed.
+
+What this shows and does not: drafted meanings moved shuttle from 63 to 77 right of 100 on
+badly named data, and the plain agent with the same writer family and free exploration got
+60. The agent averaged 3.8 turns and did not explore much. Asked again and on paraphrases the
+memory with meanings stays ahead (80 and 84% against 68 and 60%), but this run cannot separate
+what usage evidence added from what the drafted meanings already gave: both are in (d). Each
+number is one run of a non-deterministic pipeline on synthetic data; the meanings make each
+cold question dearer ($0.0094 against $0.0058: a longer schema prompt, rewritten in the cache
+each time usage is consolidated), and slightly more wrong answers are served (17 against 15)
+because fewer questions are refused.
+
+To reproduce (the stores and results are not in the repository; the transform is):
+
+```sh
+uv run shuttle demo cryptic --out ~/.cache/shuttle-twin           # offline
+uv run shuttle describe --store ~/.cache/shuttle-twin/erp.rl --ledger ~/.cache/shuttle-twin/memory.rl
+uv run python scripts/stream.py --store ~/.cache/shuttle-twin/erp.rl \
+    --questions ~/.cache/shuttle-twin/questions.jsonl --split test --sample 100 \
+    --phases cold,again,paraphrase --cache-dir ~/.cache/shuttle-twin/cache \
+    --ledger ~/.cache/shuttle-twin/memory.rl       # (c) and (d); a fresh ledger gives (b)
+```
+
+Five copy-paste Cypher queries over the memory graph, definitions included, are in
+[docs/memory-queries.md](docs/memory-queries.md).
 
 ## More than one store
 
@@ -294,8 +404,10 @@ uv run shuttle compound --store data/company.rl --sql data/finance.sqlite --ledg
 With more than one store, one decision chooses the store. When it says the question needs
 several stores, `ask` first tries each store's registry, the most probable store first. If no
 stored template answers, `ask` hands the question to the cross-store plan runner, which runs
-each step on its store and joins the results on a shared key. Each try is recorded in the
-memory store. The second command above is a cross-store plan; its output from a live run (two
+each step on its store and joins the results on a shared key. When no stored template covers a
+step and writers are configured, one writer call proposes the steps and each store's writers
+write theirs; the later step's template takes the earlier column as a list parameter after the
+key passes a value-overlap check. Each try is recorded in the memory store. The second command above is a cross-store plan; its output from a live run (two
 decision calls, $0.0005, no writer):
 
 ```
@@ -335,7 +447,9 @@ graphs are not in this repository.
 | Held-out paraphrases, other values | 37 of 50 (74%) reused a stored template, 32 of those 37 right (86.5%); 12 went to the writers again | 50 | same | generated paraphrases, 3 to 4 per shape |
 | Answers scored wrong at medium trust, hand-checked | of 39: 1 wrong, 4 another defensible reading, 28 right but presented differently, 6 scorer or gold artefacts; of 30 scored right: 29 right | 69 | answers from the run above | one rater, itself a model (no person checked) |
 | Cheaper writers (`SHUTTLE_WRITERS=cheap`: haiku + haiku, alternate prompt) | 111 of 150 right against 119 for the default pair; $0.0011 against $0.0047 per question; 26 against 14 scored wrong at medium trust | 150 | `scripts/stream.py --sample 150 --primary claude-haiku-5-5 --second claude-haiku-5-5 --second-prompt alternate` | agreement of one model with itself is weaker evidence; one run |
-| Schema notes on against off | no measurable effect on a graph with clear names: 80 against 83 right (86 against 85 with the first reading picked); 11 against 7 ambiguous | 100 | `scripts/stream.py --sample 100`, with `SHUTTLE_SCHEMA_NOTES=off` | untested on cryptic names; one run each |
+| Schema notes on against off | no measurable effect on a graph with clear names: 80 against 83 right (86 against 85 with the first reading picked); 11 against 7 ambiguous | 100 | `scripts/stream.py --sample 100`, with `SHUTTLE_SCHEMA_NOTES=off` | clear names; one run each |
+| Badly named schema (cryptic twin): drafted field meanings | 77 of 100 right with drafted meanings against 63 without and 60 for a tool-loop agent writing its own Cypher; asked again 80 against 68; held-out paraphrases 36 of 43 against 26 of 43; drafting cost $0.37 once | 100 (43 paraphrases) | `shuttle demo cryptic`, `shuttle describe`, `scripts/stream.py --sample 100` | synthetic twin; one run each; baseline agent built for this test |
+| Drafted meanings against the hidden mapping | 200 of 225 right, 19 partly, 6 wrong; 137 of 141 high-confidence ones right, 0 wrong | 225 | `shuttle describe` on the twin | graded by a model with a written rubric, no person |
 | Registry only, company graph, test split | 203 of 292 correct (69.5%), 0 silently wrong, 20 of 20 unanswerable refused, $0.00061 per question | 292 | `scripts/eval.py` | templates are the gold queries of other paraphrases |
 | The same, on questions of registered shapes | 92.7% correct | 219 | same | same |
 | Answerability decision | 31 of 32 unanswerable questions refused before a writer is called; about 8 of 451 answerable ones refused wrongly | 483 | same | threshold chosen on the dev split |
@@ -345,7 +459,7 @@ graphs are not in this repository.
 | Two stores, SQL-only questions, gold templates seeded | 44 of 45 right, 0 wrong | 45 | `scripts/sql_eval.py` | the fallback for "several" is exercised by 7 questions |
 | Two stores, SQL written by the writers, nothing seeded | 37 of 45 right, 3 wrong, 5 unanswered; asked again 38 right, all from the registry | 45 | `scripts/sql_eval.py --writer` | |
 | Two stores, cross-store questions, gold templates seeded | 20 of 20 right plans and joined rows | 20 | `scripts/sql_eval.py` | 5 question shapes |
-| Two stores, cross-store questions, **nothing seeded** (writers on) | **0 of 20 right** through the plan runner; through `ask`, 5 answered from one store (3 scored right), 15 unanswered | 20 | `scripts/sql_eval.py --writer` | cause: the plan runner only uses stored templates and does not ask the writers for a missing step; the SQL questions register finance templates only, so no graph-side step exists |
+| Two stores, cross-store questions, **nothing seeded** (writers on) | **13 of 20 exactly right** asked cold and 13 of 20 asked again (before: 0 of 20); all 20 planned, written, joined and registered; cold mean $0.0077 per question (58 decision calls, 20 questions), asked again mean $0.0010 | 20 | `scripts/sql_eval.py --writer` | the 7 not right are the NPS shapes: the writers average without `round(..., 2)`, the gold rounds (checked in two writer queries from the cache, not row by row); one run |
 | Public graph (northwind), whole loop | 12 of 30 exactly right, 25 by the writers; asked again, same accuracy at $0.00004 per question | 30 | `scripts/stream.py` | exact scorer only; graph not included |
 | Public graphs (movies, northwind, nba), registry only | 0 to 10% correct | 30 each | `scripts/eval.py` | reuse is rare without recurring questions; graphs not included |
 
@@ -379,11 +493,20 @@ be replaced when that run completes; the harness is not in this repository.
   medium trust (a model's hand-check found 1 of them truly wrong and most of the rest right
   but shown differently); all were served again at medium. Trust `medium` means two writers
   agreed, nothing more.
-- Cross-store questions need a stored template on each side. The plan runner does not ask the
-  writers for a missing step, so with nothing seeded 0 of 20 cross-store questions were
-  answered right (20 of 20 with gold templates seeded).
-- Schema notes had no measurable effect on the demo graph, whose names are already clear; they
-  are untested on a graph with cryptic names.
+- Cross-store questions with nothing seeded were 0 of 20 right while the plan runner used
+  stored templates only; it now asks each store's writers for a step no template covers (13 of
+  20 right, one run). The plan comes from one writer call, so a wrong split or key shows up as
+  a refused step or a wrong join, not as an error; the key is checked by value overlap only.
+- Schema notes had no measurable effect on the demo graph, whose names are already clear. On
+  the cryptic twin, drafted meanings moved 63 right of 100 to 77 (one run, synthetic data,
+  meanings graded by a model). 6 of 225 drafted meanings were wrong and nothing but a
+  caller's correction or a later contradiction finds them; a wrong meaning at high
+  confidence would mislead the writers (none of the 141 high-confidence ones was wrong here).
+- Learning from use is recorded and shown, but its own effect on accuracy is not separated
+  from the drafted meanings in the measurement. A corrected decision does not adjust a
+  definition. Definitions of kind `reading` are recorded only for a named caller.
+- `describe` samples up to 2,000 rows per label; a rare coded value outside the sample gets no
+  meaning. Staleness is detected for coded fields only (fewer than 20 distinct values).
 - Reuse depends on questions that recur. On public benchmark questions with no paraphrases the
   registry rarely applies.
 - A stored template keeps the reading written for its first question, so a reused answer's

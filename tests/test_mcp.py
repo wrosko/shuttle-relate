@@ -22,6 +22,9 @@ FILMS_2 = (
     "RETURN m.title AS title, m.released AS released ORDER BY released LIMIT 1"
 )  # one row: a different result, not only different columns
 TOOLS = {
+    "describe",
+    "definitions",
+    "set_definition",
     "ask",
     "resolve",
     "explain",
@@ -99,7 +102,7 @@ async def call(client, name, **arguments):
     return result.structured_content
 
 
-def test_eleven_tools_each_with_a_description(movies_path, ledger):
+def test_fourteen_tools_each_with_a_description(movies_path, ledger):
     async def test(client):
         return (await client.list_tools()).tools
 
@@ -108,6 +111,11 @@ def test_eleven_tools_each_with_a_description(movies_path, ledger):
     assert all(t.description and len(t.description) > 40 for t in tools)
     ask = next(t for t in tools if t.name == "ask")
     assert "reading" in ask.description and "resolve" in ask.description
+    by_name = {t.name: t.description for t in tools}
+    assert "exactly as they asked" in by_name["ask"] and "do not rephrase" in by_name["ask"]
+    assert "verbatim" in by_name["ask_compound"]
+    assert "browsing only" in by_name["schema"].lower()
+    assert "caller" in by_name["resolve"] and "dependants" in by_name["correct"]
 
 
 def test_ask_by_writers_then_from_the_registry(movies_path, ledger):
@@ -137,7 +145,12 @@ def test_ambiguous_then_resolve(movies_path, ledger):
     async def test(client):
         ambiguous = await call(client, "ask", question=FILMS)
         chosen = await call(
-            client, "resolve", answer_id=ambiguous["answer_id"], choice="2", note="years"
+            client,
+            "resolve",
+            answer_id=ambiguous["answer_id"],
+            choice="2",
+            note="years",
+            caller="alice",
         )
         return ambiguous, chosen
 
@@ -146,7 +159,7 @@ def test_ambiguous_then_resolve(movies_path, ledger):
     assert [c["choice"] for c in ambiguous["candidates"]] == ["1", "2"]
     assert {"reading", "query", "preview", "row_count"} <= set(ambiguous["candidates"][0])
     assert chosen["status"] == "answered" and chosen["columns"] == ["title", "released"]
-    assert chosen["trust"] == "high"
+    assert chosen["trust"] == "high" and "alice" in chosen["trust_reasons"][0]
 
 
 def test_explain_shows_the_trail(movies_path, ledger):
@@ -196,6 +209,7 @@ def test_correct_supersedes_and_recompiles(movies_path, ledger):
     first, generation, done = session(movies_path, ledger, agreeing(), test)
     assert done["decision_id"] != generation["id"]
     assert first["answer_id"] in done["affected_answers"]
+    assert done["dependants"]["templates"] and first["answer_id"] in done["dependants"]["answers"]
     for item in done["recompiled"]:
         assert item["old_answer_id"] in done["affected_answers"]
         assert item["new"]["status"] in {"answered", "ambiguous", "refused"}

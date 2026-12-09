@@ -42,11 +42,13 @@ served (`src/shuttle/trust.py`):
 | --- | --- |
 | low | no positive evidence stands (none yet, or a contradiction or correction is newer than all of it), or a schema element the template uses is gone |
 | medium | two independent writers agreed on the result |
-| high | the calling agent chose this reading with `resolve`; or a person recorded an approval (`templates approve`); or writer agreement plus 3 later reuses whose results passed the result check, without a contradiction |
+| high | a caller chose this reading with `resolve` (recorded as approver `caller:<id>`, `caller:anonymous` when no id was given, shown in the trust reasons), or a named person or approver recorded an approval (`templates approve`). Reuse alone, even 3 checked reuses with no contradiction, stays medium; the count is shown in the reasons |
 
 A schema change since the template was written caps it at medium. Negative evidence is a
 **contradiction** (two answers from the same template and parameter values differ) or a
-**correction** (`correct` on a decision the template came from); either demotes the template
+**correction** (`correct` on a decision the template was registered from; `correct` also lists
+the templates reached, the answers served from them and the plans that used those answers);
+either demotes the template
 to low until new positive evidence arrives. The registry serves templates at or above
 `SHUTTLE_MIN_TRUST` (default medium). `proposed`/`approved` is derived: approved means medium
 or higher. Every answer carries `trust`, `trust_reasons`, `path` (`registry` or `writer`),
@@ -96,10 +98,13 @@ snapshot. `--dry-run` only reads.
 For large registries a hybrid shortlist runs before the template decision
 (`src/shuttle/graph/retrieval.py`): one Cypher statement that fuses a full-text `SEARCH`, a
 vector `SEARCH` and a schema-graph source by reciprocal rank, with the servable filter applied
-before each `LIMIT`. It is used only above 150 templates; below that the decision model sees
+before each `LIMIT`. On the ask path it is used only above `SHUTTLE_SHORTLIST_ABOVE` templates
+(default 150); below that the decision model sees
 every template, which measured best. Embeddings are local and optional:
 `uv sync --extra embed` installs `model2vec` (`minishlab/potion-base-8M`, 256 dimensions);
-without it a deterministic hashed bag of words stands in.
+without it a deterministic hashed bag of words stands in. `shuttle templates search TEXT` runs the
+shortlist at any size, read-only, and prints each hit's score and which arms found it
+(`--index` builds the derived indexes first).
 
 ### More than one store
 
@@ -149,9 +154,10 @@ uv run shuttle templates add --store data/company.rl --by me --approved-by me --
     --cypher "MATCH (e:Employee)-[:ON_CALL_FOR]->(s:Service {name: 'kiln-api'}) RETURN e.name AS name"
 uv run shuttle templates list
 uv run shuttle templates approve TEMPLATE_ID --by me
+uv run shuttle templates search "who is on call" --limit 5   # hybrid search with per-arm scores
 uv run shuttle templates impact Service.name --store data/company.rl   # what a rename breaks
 uv run shuttle ask "Who is on call for cobble-queue?" --store data/company.rl [--order registry,grammar] [--json]
-uv run shuttle resolve ANSWER_ID 1 --store data/company.rl   # choose reading 1 of an ambiguous answer
+uv run shuttle resolve ANSWER_ID 1 --by me --store data/company.rl   # choose reading 1 of an ambiguous answer
 uv run shuttle explain ANSWER_ID                    # the query and every decision behind it
 uv run shuttle correct DECISION_ID CHOICE --by me --store data/company.rl   # supersede + recompile
 uv run shuttle replay --store data/company.rl       # re-run every recorded answer: zero model calls
@@ -166,6 +172,14 @@ uv run shuttle drift --store data/company.rl [--dry-run]        # diff the live 
 uv run shuttle mcp --store data/company.rl          # the same tools for an AI agent: docs/mcp.md
 uv run shuttle ui --ledger data/ledger.rl --store data/company.rl   # the explorer on your memory store
 ```
+
+Field meanings and definitions: `shuttle describe --store S.rl --ledger M.rl [--model M]
+[--per-call N] [--sample N] [--sql [NAME=]PATH] [--dry-run]` drafts them (with `--sql` for the
+SQL stores); `shuttle definitions list | show NAME | set NAME MEANING --by ID [--reads A.b,C]
+[--value V] [--keep-templates]` reads and sets them (`shuttle meanings list | show | correct |
+refresh` is the same store by field); `shuttle impact NAME --definition` is what rests on one.
+A definition a person or caller set is never replaced by a draft; a schema note outranks
+both. `shuttle demo cryptic --out DIR` builds the badly named twin of the demo data.
 
 Schema notes: a `<store>.schema-notes.toml` beside a store (the demo ships
 `data/company.schema-notes.toml`) is attached to the schema the models see. The recorded demo

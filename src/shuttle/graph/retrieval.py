@@ -172,6 +172,13 @@ HYBRID = "CALL {" + "\n  UNION ALL\n".join((_BM25, _VEC, _GRAPH)) + "}" + _FUSE
 HYBRID_NO_VECTOR = "CALL {" + "\n  UNION ALL\n".join((_BM25, _GRAPH)) + "}" + _FUSE
 
 
+_ARM_PARAMS = {
+    "fulltext": (_BM25, ("graph", "qtext", "k", "c", "w_bm25")),
+    "vector": (_VEC, ("graph", "qvec", "k", "c", "w_vec")),
+    "graph": (_GRAPH, ("graph", "qtext", "ke", "k", "c", "w_graph")),
+}
+
+
 def lucene_text(question: str) -> str:
     """The question as a safe Lucene OR-query: lower-case words, no operators or quotes."""
     words = [w for w in re.findall(r"[a-z0-9]+", question.lower()) if w not in STOP]
@@ -312,3 +319,59 @@ def hybrid_shortlist(
         params["w_vec"] = w_vec
     rows = _run(conn, HYBRID if qvec is not None else HYBRID_NO_VECTOR, params)
     return tuple((row["id"], float(row["score"])) for row in rows)
+
+
+def servable_state(conn: Connection, positive_kinds: Sequence[str], negative_kinds: Sequence[str]):
+    """(servable by the trust rule now, carrying the `:Servable` label): a read, so a caller
+    that may not write can tell whether the label is current."""
+    ids = {
+        row["id"]
+        for row in _run(
+            conn,
+            _SERVABLE_IDS,
+            {"positive": list(positive_kinds), "negative": list(negative_kinds)},
+        )
+    }
+    labelled = {row["id"] for row in _run(conn, "MATCH (t:Template:Servable) RETURN t.id AS id")}
+    return ids, labelled
+
+
+def hybrid_arms(
+    conn: Connection,
+    graph: str,
+    question: str,
+    qvec: Sequence[float] | None,
+    *,
+    k: int = 30,
+    ke: int = 8,
+    c: int = 60,
+    top: int = 30,
+    w_bm25: float = 1.0,
+    w_vec: float = 1.0,
+    w_graph: float = 0.5,
+) -> tuple[tuple[str, float, tuple[str, ...]], ...]:
+    """`hybrid_shortlist` with the arms that found each template: (id, fused score, arms),
+    arms drawn from "fulltext", "vector", "graph". The fused scores come from the one hybrid
+    statement; each arm's own statement (a read) says which arms found a template."""
+    params: dict[str, Any] = {
+        "graph": graph, "qtext": lucene_text(question), "k": k, "ke": ke, "c": c,
+        "w_bm25": w_bm25, "w_vec": w_vec, "w_graph": w_graph,
+    }  # fmt: skip
+    if qvec is not None:
+        params["qvec"] = [float(x) for x in qvec]
+    found: dict[str, list[str]] = {}
+    for arm, (statement, names) in _ARM_PARAMS.items():
+        if arm == "vector" and qvec is None:
+            continue
+        rows = _run(
+            conn,
+            "CALL {" + statement + "} RETURN t.id AS id",
+            {n: params[n] for n in names},
+        )
+        for row in rows:
+            found.setdefault(row["id"], []).append(arm)
+    fused = hybrid_shortlist(
+        conn, graph, question, qvec,
+        k=k, ke=ke, c=c, top=top, w_bm25=w_bm25, w_vec=w_vec, w_graph=w_graph,
+    )  # fmt: skip
+    return tuple((i, score, tuple(found.get(i, ()))) for i, score in fused)

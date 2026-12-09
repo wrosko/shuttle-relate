@@ -41,6 +41,7 @@ DEFAULTS = {
     "SHUTTLE_SECOND_PROMPT": "",  # same | alternate; empty: the preset's
     "SHUTTLE_ON_DISAGREE": "ambiguous",
     "SHUTTLE_MIN_TRUST": "medium",
+    "SHUTTLE_SHORTLIST_ABOVE": "150",  # hybrid template shortlist above this many templates; 0 off
 }
 WRITER_MODES = ("agreement", "single", "off")
 ON_DISAGREE = ("ambiguous", "serve_primary")
@@ -65,6 +66,7 @@ class Settings:
     writer_second_prompt: str = "same"  # same | alternate (the second writer's wording)
     on_disagree: str = "ambiguous"  # ambiguous | serve_primary
     min_trust: str = "medium"  # the registry serves templates at or above this level
+    shortlist_above: int = 150  # the hybrid (full-text + vector + graph) shortlist runs above
     _secrets: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
 
     def has_key(self, env_var: str) -> bool:
@@ -107,6 +109,9 @@ class Settings:
             f"second={self.writer_second} ({self.writer_second_prompt} prompt)  "
             f"on_disagree={self.on_disagree}",
             f"registry  serves templates at trust >= {self.min_trust}  (SHUTTLE_MIN_TRUST)",
+            f"shortlist hybrid template shortlist (full-text + vector + graph) "
+            f"{'off' if self.shortlist_above <= 0 else f'above {self.shortlist_above} templates'}"
+            f"  (SHUTTLE_SHORTLIST_ABOVE); `shuttle templates search` runs it at any size",
             f"env file  {self.env_file or '(none found)'}",
         ]
         return "\n".join(lines)
@@ -152,6 +157,16 @@ def _positive_int(values: Mapping[str, str], name: str) -> int:
         raise ConfigError(f"{name} must be a whole number, got {values[name]!r}") from None
     if number <= 0:
         raise ConfigError(f"{name} must be positive, got {number}")
+    return number
+
+
+def _non_negative_int(values: Mapping[str, str], name: str) -> int:
+    try:
+        number = int(values[name])
+    except ValueError:
+        raise ConfigError(f"{name} must be a whole number, got {values[name]!r}") from None
+    if number < 0:
+        raise ConfigError(f"{name} must be 0 (off) or more, got {number}")
     return number
 
 
@@ -229,5 +244,6 @@ def load_settings(environ: Mapping[str, str] | None = None, cwd: Path | None = N
         writer_second_prompt=second_prompt,
         on_disagree=values["SHUTTLE_ON_DISAGREE"],
         min_trust=values["SHUTTLE_MIN_TRUST"],
+        shortlist_above=_non_negative_int(values, "SHUTTLE_SHORTLIST_ABOVE"),
         _secrets={v: values[v] for v in KEY_VARS.values() if values.get(v)},
     )
