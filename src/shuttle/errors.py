@@ -57,3 +57,11 @@ class UnsupportedTargetError(StoreError):
 
 class LedgerError(StoreError):
     pass
+
+
+class GrammarError(ShuttleError):
+    """A query plan names something the schema does not have."""
+
+
+class RegistryError(ShuttleError):
+    """A template could not be registered or read."""

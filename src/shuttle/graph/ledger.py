@@ -10,6 +10,8 @@
     (:Question)-[:GOT]->(:Answer {id, status, row_count, refusal_reason, ...})
     (:Answer)-[:FROM_QUERY]->(:Query)        (:Answer)-[:USED]->(:Decision)
     (:Answer)-[:RECOMPILED_FROM]->(:Answer)  a recompiled answer points at the one it replaced
+    (:Query)-[:INSTANCE_OF]->(:Template)     when the query came from a registry template
+                                             (templates: see `shuttle.graph.registry`)
 
 Nothing is ever deleted or updated in place. Every value is passed as a parameter.
 """
@@ -86,6 +88,10 @@ _CREATE_QUERY = """
 MATCH (q:Question {id: $question_id})
 CREATE (q)-[:COMPILED_TO]->(x:Query)
 SET x = $props
+"""
+_LINK_INSTANCE = """
+MATCH (x:Query {id: $query_id}), (t:Template {id: $template_id})
+CREATE (x)-[:INSTANCE_OF]->(t)
 """
 _LINK_PRODUCED = """
 MATCH (d:Decision), (x:Query {id: $query_id})
@@ -342,6 +348,8 @@ class Ledger:
         )
         if decision_ids:
             self._run(_LINK_PRODUCED, query_id=record.id, decision_ids=list(decision_ids))
+        if record.template_id:  # no-op when the template is not in this store
+            self._run(_LINK_INSTANCE, query_id=record.id, template_id=record.template_id)
         return record
 
     def record_answer(

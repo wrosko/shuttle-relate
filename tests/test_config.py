@@ -118,3 +118,13 @@ def test_cli_reports_errors_in_one_line_without_a_traceback(tmp_path, monkeypatc
     captured = capsys.readouterr()
     assert captured.err.startswith("shuttle: SHUTTLE_ENV_FILE points at a file that does not exist")
     assert "Traceback" not in captured.err and captured.out == ""
+
+
+def test_order_is_a_setting_and_is_checked(tmp_path):
+    base = {"HOME": str(tmp_path)}
+    assert load_settings(base, cwd=tmp_path).order == ("registry", "generator")
+    custom = load_settings({**base, "SHUTTLE_ORDER": "registry, grammar"}, cwd=tmp_path)
+    assert custom.order == ("registry", "grammar")
+    assert "registry -> grammar -> refuse" in custom.describe()
+    with pytest.raises(ConfigError, match="SHUTTLE_ORDER"):
+        load_settings({**base, "SHUTTLE_ORDER": "registry,magic"}, cwd=tmp_path)

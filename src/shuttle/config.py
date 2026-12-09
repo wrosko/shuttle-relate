@@ -32,7 +32,9 @@ DEFAULTS = {
     "SHUTTLE_LEDGER": "",
     "SHUTTLE_STATEMENT_TIMEOUT_S": "10",
     "SHUTTLE_ROW_CAP": "200",
+    "SHUTTLE_ORDER": "registry,generator",
 }
+RUNGS = ("registry", "grammar", "generator")
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,7 @@ class Settings:
     statement_timeout_s: int
     row_cap: int
     env_file: Path | None
+    order: tuple[str, ...] = ("registry", "generator")
     _secrets: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
 
     def has_key(self, env_var: str) -> bool:
@@ -75,6 +78,7 @@ class Settings:
             f"({key_state(self.generate_backend)})",
             f"ledger    {self.ledger_path or '(not set: SHUTTLE_LEDGER)'}",
             f"limits    statement_timeout_s={self.statement_timeout_s}  row_cap={self.row_cap}",
+            f"order     {' -> '.join(self.order)} -> refuse  (SHUTTLE_ORDER)",
             f"env file  {self.env_file or '(none found)'}",
         ]
         return "\n".join(lines)
@@ -144,6 +148,13 @@ def load_settings(environ: Mapping[str, str] | None = None, cwd: Path | None = N
             f"SHUTTLE_GENERATE_BACKEND must be one of {', '.join(GENERATE_BACKENDS)}; "
             f"got {generate_backend!r}"
         )
+    order = tuple(part.strip() for part in values["SHUTTLE_ORDER"].split(",") if part.strip())
+    unknown = [rung for rung in order if rung not in RUNGS]
+    if unknown or not order:
+        raise ConfigError(
+            f"SHUTTLE_ORDER must be a comma-separated list of {', '.join(RUNGS)}; "
+            f"got {values['SHUTTLE_ORDER']!r}"
+        )
     ledger = values["SHUTTLE_LEDGER"]
     if ledger and not ledger.endswith(".rl"):
         raise ConfigError(f"SHUTTLE_LEDGER must be a path ending in .rl, got {ledger!r}")
@@ -156,5 +167,6 @@ def load_settings(environ: Mapping[str, str] | None = None, cwd: Path | None = N
         statement_timeout_s=_positive_int(values, "SHUTTLE_STATEMENT_TIMEOUT_S"),
         row_cap=_positive_int(values, "SHUTTLE_ROW_CAP"),
         env_file=env_file,
+        order=order,
         _secrets={v: values[v] for v in KEY_VARS.values() if values.get(v)},
     )

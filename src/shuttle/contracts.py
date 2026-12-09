@@ -256,6 +256,13 @@ class DecisionAnswer:
     def declined(self) -> bool:
         return self.choice is None
 
+    @property
+    def p_true(self) -> float:
+        """Probability of "yes" for a noul answer, whichever backend or person produced it."""
+        if isinstance(self.value, int | float) and not isinstance(self.value, bool):
+            return float(self.value)
+        return self.probability if self.choice == "true" else 1.0 - self.probability
+
 
 @dataclass(frozen=True)
 class DecisionResult:
@@ -382,6 +389,7 @@ class Answer:
     decision_ids: tuple[str, ...] = ()
     cost_usd: float = 0.0
     latency_s: float = 0.0
+    answer_id: str = ""  # the ledger Answer node, once recorded
 
 
 class RefusalReason(StrEnum):
@@ -408,6 +416,84 @@ class Refusal:
     decision_ids: tuple[str, ...] = ()
     cost_usd: float = 0.0
     latency_s: float = 0.0
+    answer_id: str = ""  # the ledger Answer node, once recorded
+
+
+@dataclass(frozen=True)
+class Declined:
+    """One stage (registry, grammar, miss path) could not produce a query.
+
+    The pipeline may try the next stage; if none succeeds the last `Declined` becomes the
+    `Refusal`. `missing` names what would be needed.
+    """
+
+    reason: RefusalReason
+    detail: str = ""
+    missing: tuple[str, ...] = ()
+
+
+# --------------------------------------------------------------------------- registry
+
+PROPOSED = "proposed"
+APPROVED = "approved"
+
+
+@dataclass(frozen=True)
+class ParameterSpec:
+    """One `$name` parameter of a registered template and how its value is found.
+
+    `role` is "compare" (compared with `owner.property` using `operator`), "limit" or "other".
+    `owner` is a label or relationship type. `type` is a schema type name (STRING, INTEGER,
+    FLOAT, BOOLEAN, DATE, LOCAL DATETIME, ZONED DATETIME, LIST). `example` is the value the
+    template was approved with.
+    """
+
+    name: str
+    type: str
+    role: str = "other"
+    owner: str = ""
+    property: str = ""
+    operator: str = ""
+    example: Any = None
+
+
+@dataclass(frozen=True)
+class TemplateRecord:
+    """A registry entry as stored (a Template node): the template plus what it answers, who or
+    what wrote it, and from which ledger records.
+
+    `status` is "proposed" (written by a generator, the grammar or a person and passed the
+    automatic checks) or "approved" (a person or a named automatic approver confirmed it;
+    `approved_by` says who). Only approved templates are served unless a setting allows
+    proposed ones. `usage_count` is derived from the queries compiled from the template.
+    """
+
+    template: QueryTemplate
+    canonical_question: str
+    parameters: tuple[ParameterSpec, ...] = ()
+    status: str = "proposed"
+    proposed_by: str = ""
+    approved_by: str = ""
+    approved_at: str = ""
+    source_answer_id: str | None = None
+    source_decision_ids: tuple[str, ...] = ()
+    at: str = ""
+    usage_count: int = 0
+
+    @property
+    def id(self) -> str:
+        return self.template.id
+
+
+@dataclass(frozen=True)
+class TemplateImpact:
+    """A template that depends on a schema element, and through which of its elements."""
+
+    template_id: str
+    canonical_question: str
+    status: str = "proposed"
+    via: tuple[str, ...] = ()
+    answers: int = 0  # recorded answers that came from this template
 
 
 # --------------------------------------------------------------------------- ledger records
