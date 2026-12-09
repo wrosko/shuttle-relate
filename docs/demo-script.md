@@ -1,68 +1,51 @@
 # Two-minute video: beat by beat
 
-One browser window, 1440 by 900, light theme, zoom 100%. Two explorers: a live one (real
-model calls, empty memory) and the recorded replay (for the rename, which needs the recorded
-schema change). Before recording:
+One browser window, 1440 by 900, light theme, zoom 100%. Ten beats, each with the exact
+address or click and at most 15 words to say. Beats 1 to 7 are the recorded memory and need
+no key. Beat 8 is one live ask and needs both keys (see the README, "Live mode").
+
+Before recording:
 
 ```sh
 uv sync && uv run shuttle demo setup
-uv run shuttle ui --demo --live --port 8765 --no-open   # tab A: live, empty memory; needs keys
-uv run shuttle ui --demo --port 8766 --no-open          # tab B: the recorded replay, no key
+uv run shuttle ui --demo --port 8765 --no-open          # tab A: the recorded memory, no key
+uv run shuttle ui --demo --live --port 8766 --no-open   # tab B: live, empty memory, needs keys
 ```
 
-Open tab A at `http://127.0.0.1:8765/#/ask?theme=light` and tab B at
-`http://127.0.0.1:8766/#/story/4?theme=light`. Do one throwaway take first (about $0.05; the
-spend cap of $1.00 is on the page). Restart tab A's server before the real take so memory is
-empty again. The throwaway take also warms the writers' prompt cache, so the real take's
-first ask shows little or no one-off cache cost.
+Tab A starts at `http://127.0.0.1:8765/#/tour/1?theme=light`. Tab B starts at
+`http://127.0.0.1:8766/#/ask?theme=light`. Do one throwaway take of beat 8 first (about
+$0.05), then restart tab B's server so its memory is empty again. The throwaway take warms
+the writers' prompt cache, so the real take is faster and cheaper.
 
-Without keys, record every beat in tab B: beats 2 to 4 become `#/story/1`, `#/story/2` and
-`#/story/3`. The narration stays the same.
+| # | Time | Tab and address | Do | On screen | Say |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 0:00 | A, `#/tour/1?theme=light` | Hover the tallest stored query, then one field | Three columns: questions by agent, 66 stored queries, the fields they read; threads light up | "Three agents, 225 asks. Everything they worked out is one Relate graph." |
+| 2 | 0:12 | A, `#/tour/2?theme=light` | Nothing | support-bot's question answered from a stored query finance-bot taught | "Support-bot asks. The answer comes from a query finance-bot already worked out." |
+| 3 | 0:24 | A, same page | Click "Show the Cypher query behind this picture" | The path, then one Cypher statement | "Every answer keeps the path to why. That path is one Cypher query." |
+| 4 | 0:36 | A, `#/tour/3?theme=light` | Nothing | The note, 5 answers, 2 agents | "Support-bot read Enterprise as a plan tier. Five answers rested on that reading." |
+| 5 | 0:50 | A, `#/tour/4?theme=light` | Nothing | Two stored queries joined through `Subscription.billing_cycle` | "Finance-bot read it as the customer's segment. That second opinion is two hops away." |
+| 6 | 1:02 | A, `#/tour/5?theme=light` | Nothing | 5 marked, 5 recomputed, 0 model calls; "run with Customer.segment = Enterprise" | "Correct it once. All five answers are recomputed, with no model call." |
+| 7 | 1:16 | A, `#/tour/6?theme=light` | Nothing | `Customer.name` renamed: 20 stored queries stopped | "Rename a field. The twenty stored queries that read it stop being served." |
+| 8 | 1:28 | B, `#/ask?theme=light` | Click the first suggested question; when it is answered, click the one that appears under the box | A query is written and kept; the second question is answered from memory in about a second | "Live: one agent's new question is worked out once. The next agent reuses it." |
+| 9 | 1:46 | README, "Results" | Scroll to the table | The four rows | "Level with a plain agent on clean data. Ahead on badly named schemas." |
+| 10 | 1:54 | README top | Nothing | `github.com/wrosko/shuttle` and the three commands | "One file, three commands, no key. Thank you." |
 
-| # | Time | Tab, address and click | On screen | Say (20 words or fewer) |
-| --- | --- | --- | --- | --- |
-| 1 | 0:00 | A, `#/ask` | The ask box, "Asking as support-bot", four suggested questions, "Memory is empty" | "shuttle is the shared memory of how a company's agents query its data. Memory is empty." |
-| 2 | 0:08 | A, click the first suggestion ("a first ask (as support-bot)") | Steps as they happen; then rows, time, cost, a stored query marked "New in memory" | "Support-bot asks something new. Two models each write a query, they agree, and shuttle keeps it." |
-| 3 | 0:30 | A, click the suggestion now under the ask box ("another agent… (as finance-bot)") | Answer in about a second; bars: first ask (support-bot) against this ask (finance-bot); "Already in memory" | "Finance-bot asks something similar in other words. It comes from memory: what one agent worked out, every agent reuses." |
-| 4 | 0:48 | A, scroll down, click "Why this answer?" | The path: question, answer, judgments, stored query, reason to trust, fields | "Every answer comes with the path to why: judgments, query, evidence and fields, all in one Relate graph." |
-| 5 | 1:00 | A, click "Show the Cypher query behind this picture" | One Cypher statement | "That picture is one Cypher path query over the memory graph." |
-| 6 | 1:10 | B, `#/story/4` | "Before renaming Employee.role, see what depends on it": field, stored query, past answers, multi-step questions | "Before changing a field, walk the graph backwards: every stored query and past answer that depends on it." |
-| 7 | 1:24 | B, click "Now someone renames it" (`#/story/5`) | The field struck through, "renamed to", the stored query marked "Stopped" | "Then it changes. shuttle recognises the rename and stops the stale query. Nothing is deleted." |
-| 8 | 1:36 | B, `#/story/7` | "An agent that can write the query teaches the memory": taught by finance-bot, reused by support-bot | "Over MCP the agent writes the query itself. shuttle checks it once, keeps it, and the next agent reuses it." |
-| 9 | 1:48 | README, the Results table | The table | "A Haiku agent with shuttle: 90% of first asks right. Asked again, 57% from memory. Badly named schema: 63 to 77 of 100." |
-| 10 | 1:56 | README top, the repository address | `github.com/wrosko/shuttle` and `uv run shuttle ui --demo` | "Clone it, one command, no key. Thank you." |
+Without keys, replace beat 8 with tab A at `#/story/2?theme=light` (the same pair of asks,
+recorded) and keep the narration.
 
-## The recorded memory: beats for the newer story
+## Notes for the take
 
-`uv run shuttle ui --demo` (tab B above) now opens on the recorded memory of three agents
-([demo-memory.md](demo-memory.md)); the older story used in beats 6 to 8 is under "Step by
-step" at the same `#/story/N` addresses. These beats can replace beats 6 to 8, or follow
-beat 5. Every number is read from the memory file and is the one `shuttle demo run` prints.
-
-| # | Address and click | On screen | Say (20 words or fewer) |
-| --- | --- | --- | --- |
-| A | `#/tour/1`, hover a tall stored query, then click "Replay how it filled up" | Three columns: questions by agent, 66 stored queries, the fields they read; threads light up | "Three agents, 225 asks. This is what they worked out: one graph, every thread a relationship." |
-| B | `#/tour/3` | "One agent read a word its own way": the note, 5 answers, 2 agents | "Support-bot read Enterprise as a plan tier. The memory served that to everyone: five answers." |
-| C | `#/tour/4` | Two stored queries joined through a field | "Finance-bot read the same word as customer segment. The memory finds that second opinion two hops away." |
-| D | `#/tour/5` | "One correction reached all 5 answers", 5 recomputed, 0 model calls | "Correct it once. Every answer that rested on it is marked and recomputed, with no model call." |
-| E | `#/tour/6` | `Customer.name` renamed: 20 stored queries stopped | "And when a field is renamed, the memory already knows the twenty stored queries that break." |
-
-Say "note" and "second opinion", not "error detection": three of the seven notes in this
-memory are false alarms, and three wrong answers carry no note ([demo-memory.md](demo-memory.md)).
-
-Notes for the take:
-
-- Beat 3: choosing the suggestion switches "Asking as" to finance-bot. If you type
-  the question instead, click finance-bot first.
-- Beat 9's numbers are single runs on a synthetic company graph (n = 70, 70 and 100); the
-  first is level with an agent writing its own queries (62 of 70). Do not say "more accurate".
-- A first ask is slower and dearer than an agent writing its own query. Beat 3 is where the
-  payoff shows; do not claim more than the numbers on screen.
-- The page reads the finished memory store, so step 4 of the story counts 7 past answers
-  where step 8 of `shuttle demo run` printed 5: the two answers recomputed in its step 9 and
-  nothing else account for the difference. Costs and times are the same in both.
-- `?theme=dark`, `?names=1` and `?query=1` can be added to any address to preset the theme,
-  the Relate labels and an open Cypher panel.
-- In the recorded story the teaching agent's query is scripted, and the page says so. To
-  show teach mode live, use the three commands in [mcp.md](mcp.md) or an agent with the MCP
-  server configured.
+- Say "note" and "second opinion", not "error detection". In this memory 3 of the 7 notes
+  are false alarms and 3 wrong answers carry no note ([demo-memory.md](demo-memory.md)).
+- Beat 6: the correction puts another agent's reading in place. Do not say it is now
+  correct; the page says "a second reading, not ground truth".
+- Beat 9: say "level". Do not say "more accurate" or "cheaper"; on clean data it was neither.
+- Every number on screen in beats 1 to 7 is read from the memory file, and
+  `uv run shuttle demo run` prints the same ones.
+- `?theme=light`, `?names=1` (Relate labels on the cards) and `?query=1` (the Cypher panel
+  open) go after the hash route, for example `#/tour/2?theme=light&query=1`.
+- Beat 8: choosing the second suggestion switches "Asking as" to the other agent. If you
+  type the question instead, click that agent first.
+- The older seven-step story (two writers agree, reuse, why, rename, no guessing, teaching)
+  is under "Step by step" at `#/story/1` to `#/story/7`. It replays a separate ten-step
+  recording.

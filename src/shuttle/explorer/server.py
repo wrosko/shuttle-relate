@@ -215,6 +215,7 @@ class Explorer:
                 for e in TemplateStore(conn, read_only=True).get(out["id"]).evidence
             ]
         out["opinion_cypher"] = weaving.SECOND_OPINION.strip()
+        out["other_field_cypher"] = weaving.OTHER_FIELD.strip()  # finds a "field" opinion
         return out
 
     def _frontier(self, query: Mapping[str, str]) -> Any:

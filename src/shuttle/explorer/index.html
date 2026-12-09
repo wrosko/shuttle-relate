@@ -1422,7 +1422,11 @@ function servedTable(report, where, limit) {
         h("td", { class: "small" }, row.recomputed_as.length ? h("span", { class: "status memory" }, "recomputed") : row.unasked ? h("span", { class: "status stop" }, "values not asked for") : report.affected === report.answers && !report.corrected_by.length ? h("span", { class: "status stop" }, "rests on that reading") : row.how === "served" ? "" : h("span", { class: "muted" }, "first run")));
     }))), more > 0 ? h("p", { class: "muted small" }, `and ${plural(more, "more answer")}`) : null);
 }
-// The shortest path from a stored query to its second opinion, as cards and lines.
+// The statement that found a second opinion: the same word on another field has its own.
+const opinionQuery = (report, other, open) => queryDetails("Show the Cypher query that finds it",
+  "One path statement over the memory graph: the two-hop paths from this stored query to other stored queries, through what both read.",
+  other.kind === "field" && report.other_field_cypher ? report.other_field_cypher : report.opinion_cypher, report.parameters, open);
+// The path from a stored query to its second opinion, as cards and lines.
 function opinionDiagram(report, other) {
   const via = other.path.slice(1, -1);
   const cards = [{ id: "a", col: 1, tone: "stop", kind: "Stored query", label: ":Template", title: `“${clip(report.question, 110)}”`,
@@ -1475,7 +1479,7 @@ VIEWS.query = async (r) => {
     other && !fixed ? [h("h3", { style: { "margin-top": "28px" } }, other.kind === "field" ? "Another stored query reads the same word differently" : "Another stored query reads this field differently"),
       h("p", { class: "muted", style: { "max-width": "70ch" } }, `${plural(other.hops, "hop")} away in the memory graph, through ${other.path.slice(1, -1).map((n) => n.name).join(", ")}.`),
       opinionDiagram(report, other),
-      queryDetails("Show the Cypher query that finds it", "A shortest-path statement over the memory graph, from this stored query to others that read the same field.", report.opinion_cypher, report.parameters)] : null,
+      opinionQuery(report, other)] : null,
     h("h3", { style: { "margin-top": "28px" } }, "Every answer that rested on it"),
     servedTable(report, where),
     queryDetails("Show the Cypher query behind this list", "One statement over the memory graph: from the stored query to every answer served from it, who got it, and what was recomputed.", report.cypher, report.parameters),
@@ -1538,7 +1542,7 @@ function tourSteps(t) {
     return ctx.frame(other.kind === "field" ? "Another agent read the same word differently." : "Another agent read the same field differently.",
       `The memory is a graph, so the nearest other reading is a short path away: ${plural(other.hops, "hop")}, through ${other.path.slice(1, -1).map((n) => n.name).join(", ")}, which both read. That stored query, written by ${agentName(other.written_by) || "another agent"}, ${other.fills && other.fills.length ? `takes its values from each question. Filled in for this one (${fillText(other.fills)}), it ` : ""}${other.says}. Nobody had to remember that it exists.`,
       null, [opinionDiagram(report, other),
-        queryDetails("Show the Cypher query that finds it", "A shortest-path statement over the memory graph.", report.opinion_cypher, report.parameters, ctx.open)]);
+        opinionQuery(report, other, ctx.open)]);
   });
   if (sub && t.corrected) add("Corrected once", "Fix it once, for everyone", async (ctx) => {
     const report = await cached("recall", { store: t.corrected, id: sub }), fixed = report.corrected_by[0];

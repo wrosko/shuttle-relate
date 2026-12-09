@@ -228,8 +228,8 @@ ORDER BY field, other_field, shared DESC, id
 ```
 
 For a field the stored query compares with fixed values, this finds other stored queries that
-compare a different field, one the first does not read, and takes the shortest path between the
-two stored queries. `shuttle recall` keeps the ones where a value the first compares with is
+compare a different field, one the first does not read, and takes the two-hop paths between the
+two stored queries, through what both read. `shuttle recall` keeps the ones where a value the first compares with is
 also a value of that other field. Its note then says the word may belong on the other field.
 
 Result on the recorded memory, same `$id`: 116 rows. After the check on values, 4 stored queries remain; each reads "Enterprise" as `Customer.segment`, where this one reads "enterprise" as `Subscription.plan_tier`. The nearest was first written for "What is the ARR per product for monthly-billed Mid-Market subscriptions?"; its segment is a value filled in per question, so run for this question it reads Enterprise. Of the equally short paths to it, `shuttle recall` shows the one through `Subscription.billing_cycle`, a field of the same record as the contested one.

@@ -525,3 +525,25 @@ join (inner): step 1.customer_id = step 2.customer_id; 1 rows
 ```
 
 After these two live asks, `impact payments.amount` above also counts their answers and plan.
+
+## Limits
+
+- A plausible wrong query can be taught. One check of its result decides whether it is
+  served, and that check judges plausibility, not truth: one taught query that counted
+  tickets by a wider rule passed and was served twice at trust `medium`. Blind-spot notes and
+  `recall` exist for this, and a note does not see every kind of mistake
+  ([demo-memory.md](demo-memory.md)).
+- Reuse needs recurring questions. About a third of reworded questions hit memory; on
+  public benchmark questions with no repeats, almost none do.
+- Everything measured is on one synthetic company. On a public graph (Northwind) the whole
+  loop got 12 of 30 exactly right. No real users' questions were tested.
+- Most numbers are a single run of a non-deterministic pipeline. No person checked answers.
+- Two writers agreeing means a shared reading, not a correct one. A second opinion is
+  another agent's reading, not ground truth.
+- Who asked is recorded when the caller passes `caller` (every asking tool, `run`, `remember`,
+  `resolve`) or, for `ask*`, when the MCP client names itself at initialize; otherwise it is
+  not recorded.
+- One `.rl` file admits one open connection: one process per memory store. The second store
+  is SQLite only.
+- Live asks on the page need two keys: decisions run on OpenRouter only, writers on
+  Anthropic only.

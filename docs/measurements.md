@@ -44,8 +44,8 @@ One row per measurement; the sections below give the detail. Each row is one run
 | Schema notes on against off | no measurable effect on a graph with clear names: 80 against 83 right (86 against 85 with the first reading picked); 11 against 7 ambiguous | 100 | `scripts/stream.py --sample 100`, with `SHUTTLE_SCHEMA_NOTES=off` | clear names; one run each |
 | Badly named schema (cryptic twin): drafted field meanings | 77 of 100 right with drafted meanings against 63 without and 60 for a tool-loop agent writing its own Cypher; asked again 80 against 68; held-out paraphrases 36 of 43 against 26 of 43; drafting cost $0.37 once | 100 (43 paraphrases) | `shuttle demo cryptic`, `shuttle describe`, `scripts/stream.py --sample 100` | synthetic twin; one run each; baseline agent built for this test |
 | Drafted meanings against the hidden mapping | 200 of 225 right, 19 partly, 6 wrong; 137 of 141 high-confidence ones right, 0 wrong | 225 | `shuttle describe` on the twin | graded by a model with a written rubric, no person |
-| Agent in the loop, first asks, empty memory: plain agent / shuttle `writers` / shuttle `teach` | 62 / 61 / 63 of 70 right; $0.0017 / $0.0102 / $0.0018 per question; median 7.8 / 10.2 / 7.9 s; re-run with `bench/`: plain 62, teach 59 of 70 at $0.0016 / $0.0020 | 70 | `bench/`: `uv run python -m agent_bench run --arm plain` / `--arm shuttle --mode writers` / `--arm shuttle --mode teach`, `--set single` | haiku agent; one run each; plain and writers rows are the harness's recorded runs; teach re-run with `bench/` in [The agent benchmark](#the-agent-benchmark) |
-| Agent in the loop, later asks of the same kinds: plain / `writers` / `teach` | 58 / 59 / 61 of 68 right; $0.0017 / $0.0075 / $0.0015; 7.8 / 8.2 / 6.6 s; from memory 41% (`writers`), 35% (`teach`); teach re-run with `bench/`: 56 of 68 at $0.0016, 40% from memory | 68 | same | answers from memory cost $0.0011 and 5 s; the rest cost a first ask; 2 memory-served answers scored wrong in teach, 3 in writers |
+| Agent in the loop, first asks, empty memory: plain agent / shuttle `writers` / shuttle `teach` | 62 / 61 / 63 of 70 right; $0.0017 / $0.0102 / $0.0018 per question; median 7.8 / 10.2 / 7.9 s; re-run with `bench/`: plain 62, teach 59 of 70 at $0.0016 / $0.0020; teach in three repetitions with `bench/`: 59, 61, 61 of 70 | 70 | `bench/`: `uv run python -m agent_bench run --arm plain` / `--arm shuttle --mode writers` / `--arm shuttle --mode teach`, `--set single` | haiku agent; one run each; plain and writers rows are the harness's recorded runs; teach re-run with `bench/` in [The agent benchmark](#the-agent-benchmark) |
+| Agent in the loop, later asks of the same kinds: plain / `writers` / `teach` | 58 / 59 / 61 of 68 right; $0.0017 / $0.0075 / $0.0015; 7.8 / 8.2 / 6.6 s; from memory 41% (`writers`), 35% (`teach`); teach re-run with `bench/`: 56 of 68 at $0.0016, 40% from memory; teach in three repetitions with `bench/`: 56, 60, 59 of 68, 28 to 40% from memory | 68 | same | answers from memory cost $0.0011 and 5 s; the rest cost a first ask; 2 memory-served answers scored wrong in teach, 3 in writers |
 | Agent in the loop, the same 70 questions again, `teach` | 62 of 70 right; $0.0011 per question, median 4.7 s; 40 (57%) from memory at $0.0006 and 3.9 s each | 70 | same | 4 of the 40 memory-served answers scored wrong: taught queries that were wrong the first time, served again |
 | A second, differently prompted agent on the memory the first one taught | 25 of 70 answered from memory, 24 right, $0.0009 each; 60 of 70 right overall | 70 | same | its rewording of questions cost accuracy on the ones it wrote itself (36 of 45) |
 | Registry only, company graph, test split | 203 of 292 correct (69.5%), 0 silently wrong, 20 of 20 unanswerable refused, $0.00061 per question | 292 | `scripts/eval.py` | templates are the gold queries of other paraphrases |
@@ -651,6 +651,30 @@ uv run python -m agent_bench run --arm shuttle --mode teach --set single2 \
 ```
 
 Spend for the re-run: Anthropic $0.29 (agent only), OpenRouter $0.06 (decisions).
+
+### Teach mode in three repetitions
+
+Two more repetitions of the same two commands, with the published bench code (commit
+`7e3b7f2`), the Haiku agent and a new, empty memory per repetition. The first repetition is
+the re-run in the table above. Nothing was changed between repetitions.
+
+| | n | Repetition 1 | Repetition 2 | Repetition 3 | Plain agent |
+| --- | --- | --- | --- | --- | --- |
+| First asks (`single`), right | 70 | 59 | 61 | 61 | 62 |
+| Later asks (`single2`), right | 68 | 56 | 60 | 59 | 58 |
+
+- Read teach mode as **level with a plain agent, within a few questions either way**: 59 to
+  61 of 70 against 62 on first asks, 56 to 60 of 68 against 58 on later asks.
+- The earlier run in [Teach mode](#teach-mode), which scored 63 and 61, used a prompt that
+  was not kept. It is not one of these repetitions and should not be quoted as the result.
+- Served from memory, over the three repetitions: 10 to 16% of first asks and 28 to 40% of
+  later asks.
+- Cost per question in repetitions 2 and 3: $0.0025 to $0.0034 on first asks and $0.0022 to
+  $0.0028 on later asks. Repetition 1 cost $0.0020 and $0.0016. The plain agent cost $0.0016
+  to $0.0017. So teach mode did not cost less than the plain agent in these runs, and in two
+  of three repetitions it cost more.
+- The per-question records of repetitions 2 and 3 are not in the repository, and
+  `bench/summary/bench-runs.csv` holds repetition 1 only. The misses were not checked by hand.
 
 ## Teach mode
 

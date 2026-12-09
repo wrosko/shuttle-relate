@@ -69,7 +69,10 @@ What comes back (keys only): `id`, `question`, `query`, `written_by`, `trust`, `
 `status`, `row_count`, `trust`, `agents`, `plans`, `recomputed_as`, `notes`, `unasked`),
 `answers`, `unasked`, `affected`, `recomputed`, `agents`, `plans`, `corrected_by`, `corrects`,
 `opinions` (each with `kind`, `says`, `id`, `question`, `written_by`, `field`, `hops`, `path`,
-`types`, `served`), `cypher`, `parameters`. With `correct_with`, `corrected` (`old`, `new`,
+`types`, `served`; one that reads the same word on another field also has `written_for`, the
+values it was first written with, `fills`, the values it would be run with here, and
+`carries`). Each entry of `corrected_by` has `filled`, the values the correcting query was
+run with for the recomputed answers, `cypher`, `parameters`. With `correct_with`, `corrected` (`old`, `new`,
 `by`, `answers`, `dry_run`, `agents`); with `recompute`, `recompute` (`old`, `new`,
 `recomputed`, `skipped`, `already`, `dry_run`). `caller` is who corrects; left empty it is
 recorded as `anonymous`.

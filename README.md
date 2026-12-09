@@ -1,76 +1,68 @@
 # shuttle
 
 shuttle is the shared memory of how a company's agents query its data: what one agent works
-out, every agent can reuse, and every answer comes with the path to why.
+out, every agent can reuse, every answer comes with the path to why, and what one gets wrong,
+the memory finds and fixes for all. The memory is one [Relate](https://relatedb.ai) graph in
+a single file. An entry for the Relate by Neo4j Hackathon.
 
-The memory is one [Relate](https://relatedb.ai) graph. It holds each worked-out query, the
-question it answered, who worked it out, why it is trusted and which fields it reads. That
-makes an answer explainable (why), a schema change safer (what breaks is known first) and a
-badly named schema usable (stored field meanings). An entry for the Relate by Neo4j Hackathon.
-
-What you will see in the first five minutes:
-
-1. One agent asks a new question. Two models each write a query, agree, and it is kept (about 6 s).
-2. Another agent asks something similar in other words. It is answered from memory in about 1 s.
-3. Click "Why this answer?" and "What breaks if…": both are path queries over the memory graph.
-
-## Quick start
-
-You need [uv](https://docs.astral.sh/uv/getting-started/installation/). `uv sync` installs
-Python 3.12 and every dependency, Relate included (`relate-db` from PyPI).
+![The memory of three agents as one graph, with the stored query behind one mistake lit](docs/weave.png)
 
 ```sh
 git clone https://github.com/wrosko/shuttle && cd shuttle
-uv sync && uv run shuttle demo setup     # builds the synthetic company graph (about 2 s)
+uv sync && uv run shuttle demo setup     # needs only uv (it installs Relate too); no key
+uv run shuttle ui --demo                 # opens http://127.0.0.1:8765/
 ```
 
-**Live, with your own keys** (after the two lines above; the real pipeline on an empty memory):
+You will see what three agents left behind after 225 asks (66 stored queries, recorded, not
+edited), one real mistake found and corrected across 5 answers, and a field rename caught.
+
+## Why a graph
+
+One agent read "Enterprise" as a plan tier, and the memory served that query to others. Which
+answers were wrong, and who got them? In the memory graph that is one statement (abridged
+from `RECALL` in `src/shuttle/graph/weave.py`):
+
+```cypher
+MATCH (t:Template {id: $id})<-[:INSTANCE_OF]-(:Query)<-[:FROM_QUERY]-(a:Answer)<-[:GOT]-(q:Question)
+RETURN q.text, a.at, COLLECT { MATCH (a)-[:ASKED_BY]->(g:Agent) RETURN g.name } AS agents
+```
+
+On the recorded memory this returns the 4 answers served from that query; the full statement
+adds the answer it was first kept from, 5 in all. The same graph holds the data's own schema as nodes, so a stored query links to the fields it
+reads. "Why this answer?" is a path of no fixed length from an answer to those fields, and a
+join route is a `SHORTEST` path over the schema. In tables these are recursive queries over a
+model that has to be designed up front; here they are the relationships already written.
+
+## The story on the page, in six steps
+
+1. **The memory.** Drawn as three columns of threads ("the weave"): questions by agent, the stored queries that answered them, the fields those read. Hover anything.
+2. **Asked once, known to all.** One agent's question is answered from a query another agent worked out. The path says why.
+3. **A blind spot.** support-bot read "Enterprise" as a plan tier. The memory served that query for 5 answers to 2 agents.
+4. **A second opinion.** Two hops away, finance-bot's stored query reads the same word as the customer's segment.
+5. **Corrected once.** One correction marks all 5 answers and recomputes them with the other reading. No model call.
+6. **A field is renamed.** 20 stored queries read `Customer.name`. All 20 are stopped before they serve a stale answer.
+
+`uv run shuttle demo run` prints the same story in the terminal. How the memory was recorded,
+and what the correction fixed and did not: [docs/demo-memory.md](docs/demo-memory.md).
+
+## Live mode, with your keys
 
 ```sh
-cp .env.example .env                     # fill in the two keys below
-uv run shuttle ui --demo --live          # opens http://127.0.0.1:8765/ on an ask box
+cp .env.example .env                     # fill in the two keys
+uv run shuttle ui --demo --live          # an ask box over the demo company's data; memory starts empty
 ```
 
-| Key (in `.env` at the repository root) | Provider | Model ids | Used for |
+| Key in `.env` (repository root) | Provider | Model ids | Needed for |
 | --- | --- | --- | --- |
-| `OPENROUTER_API_KEY` | OpenRouter Decisions API | `google/gemini-decision-1` | small judgments: does a stored query fit, which value, does the result answer the question |
+| `OPENROUTER_API_KEY` | OpenRouter Decisions API | `google/gemini-decision-1` | every judgment: does a stored query fit, which value, does the result answer the question |
 | `ANTHROPIC_API_KEY` | Anthropic API | `claude-opus-5-5`, `claude-haiku-5-5` | writing a query when memory has none (two writers must agree) |
 
-Click the first suggested question, then the one that appears under the box. Expected cost:
-the first question of a session costs about $0.05 when the writers' prompt cache is cold;
-about $0.04 of that is paid once to cache the schema, and the page shows it separately. Each new question after it
-costs about $0.006, and one answered from memory about $0.0002. A five-minute session stays
-under $0.15; the page stops at a $1.00 cap (`--spend-cap`). `uv run shuttle doctor` says
-which keys are set, never their values.
-
-**No keys** (after the same two lines; a recorded run of the same pipeline, replayed offline):
-
-```sh
-uv run shuttle ui --demo                 # the memory of three agents as a graph, and its story
-uv run shuttle demo run                  # the same story in the terminal, then a ten-step replay
-```
-
-The page opens on a recorded memory: three agents, 225 asks, 66 stored queries
-([how it was made](docs/demo-memory.md)). One agent read a word its own way and the memory
-served that query to the others; the story shows the note on it, the second opinion two hops
-away, one correction reaching all five answers, and what a renamed field breaks. To correct
-a stored query yourself: `uv run shuttle recall TEMPLATE_ID --ledger data/memory.rl`.
-
-The memory is an ordinary Relate file, so Relate's own MCP server can read it too (needs the
-`relate` binary; shuttle does not):
-
-```sh
-relate serve --mcp stdio --database data/memory.rl --read-only
-```
-
-An agent connected to it can run the statements in
-[docs/memory-queries.md](docs/memory-queries.md) directly.
-
-Every model call in the ten-step replay comes from `data/demo/` (28 model calls, 6 of them
-writer calls, recorded live, with their original cost and latency). A step that differs from
-the recording fails the command. The page tells seven of the ten steps under "Step by step".
-
-![A second agent's question answered from the query the first one worked out](docs/explorer.png)
+Which mode needs which key: the recorded demo, none; a live ask on the page, both (small
+judgments run on OpenRouter's Decisions API, which returns a choice with a probability; query
+writing runs on Anthropic); an agent over MCP, only `OPENROUTER_API_KEY`. Click the first suggested question, then the
+one that appears under the box: it is answered from memory. Cost: about $0.05 for the first
+ask (most of it caches the schema once), $0.006 for each new question, $0.0002 for one from
+memory; the page stops at $1.00. `uv run shuttle doctor` says which keys are set, never their values.
 
 ## Try it on your own graph
 
@@ -79,137 +71,94 @@ uv run shuttle describe --store yours.rl --ledger memory.rl   # optional: draft 
 uv run shuttle ui --store yours.rl --ledger memory.rl         # ask it questions; memory.rl fills up
 ```
 
-`yours.rl` is any Relate store file. `describe` needs `ANTHROPIC_API_KEY`; it reads samples
-of your data and asks one model what each label, field and coded value means (`--dry-run` shows the calls first; it cost $0.37 and $0.41 in two runs on a
-graph with 158 schema elements, about 105 s). Your graph is opened read-only; only `memory.rl` is written. Add
-`--sql other.sqlite` to answer over a SQLite store as well.
+`yours.rl` is any Relate store, opened read-only; only `memory.rl` is written. The schema is
+read from the graph. `describe` cost $0.37 on 158 schema elements (`--dry-run` first).
 
-To give the memory to an agent instead, put this in the agent's MCP configuration
-(`.mcp.json` for Claude Code):
+## How an agent uses it (MCP, teach mode)
 
 ```json
 {"mcpServers": {"shuttle": {"command": "uv", "args": ["run", "--directory", "/path/to/shuttle",
   "shuttle", "mcp", "--store", "/path/to/yours.rl", "--ledger", "/path/to/memory.rl"]}}}
 ```
 
-A `.rl` file admits one open connection, so stop the explorer before an agent uses the same
-`memory.rl`.
+1. The agent calls `ask` with the user's question, word for word. A hit returns rows, the reading (one sentence on how the question was understood), a trust level (high, medium or low, computed from stored evidence) and any blind-spot note.
+2. A miss returns a brief: the labels the question is about, their stored field meanings, the join route between them and the nearest stored queries.
+3. The agent writes one query and calls `run`. shuttle refuses anything that is not read-only.
+4. The agent calls `remember`. One independent check of the result decides whether the query is served to the next agent.
 
-## How an agent uses it (MCP, teach mode)
-
-An agent that calls shuttle can already write queries. So shuttle does not pay models to
-write them: the agent teaches the memory, and the next agent reuses it.
-
-1. The agent calls `ask` with the user's question, word for word. A hit returns rows, the
-   reading used and a trust level in one call.
-2. A miss returns a brief, not the whole schema: the labels the question is about with their
-   stored field meanings, the join route between them (one `SHORTEST` path over the schema
-   held as a graph), where the names in the question are stored, and the nearest stored
-   queries as examples.
-3. The agent writes one query and calls `run`. shuttle refuses anything that is not
-   read-only, runs it under a timeout and row cap, and records who wrote it.
-4. The agent calls `remember`. One independent check of the result decides whether the query
-   is served to later questions. The next agent that asks this kind of question, in its own
-   words, gets the answer from memory.
-
-`shuttle mcp` serves seventeen tools, among them `why`, `impact`, `drift`, `definitions` and
-`resolve` (choose between two readings). The server starts without keys. Details and a
-by-hand walkthrough: [docs/mcp.md](docs/mcp.md). Without an agent (the explorer, `shuttle
-ask`), two writer models write the query and it is kept only when their results agree.
-
-## Results
-
-One run each, on a synthetic company graph (5,098 nodes) unless a row says otherwise.
-Answers are scored by comparing rows with a gold query's rows. The agent is
-`claude-haiku-5-5`. Full tables, definitions and caveats:
-[docs/measurements.md](docs/measurements.md).
-
-| What was measured | n | Result | Where shuttle does not win |
-| --- | --- | --- | --- |
-| First asks, empty memory: agent with Relate's stock MCP server / agent with a plain run-query tool and the full schema / agent with shuttle | 70 | 54 (77.1%) at $0.0025 / 62 (88.6%) at $0.0017 / 63 (90.0%) at $0.0018 per question | Level with the plain agent: one question apart is noise. A re-run with `bench/` as committed gave plain 62 and shuttle 59 (84.3%, $0.0020): read it as level or a few points below. The stock server's schema is sampled at the size the agent chose; a full sample would likely close most of its gap (see What we learned, 3). |
-| Later asks of the same kinds, in other words | 68 | stock 54 (79.4%), plain 58 (85.3%), shuttle 61 (89.7%) at $0.0015; 35% answered from memory | Only about a third came from memory, so the saving is small. The `bench/` re-run gave shuttle 56 (82.4%) at $0.0016, 40% from memory. |
-| The same 70 questions asked again | 70 | 62 right at $0.0011 per question, 4.7 s median (plain agent: $0.0017, 7.8 s); 57% from memory | 4 of the 40 answers from memory were wrong: taught wrong, served again. |
-| A second, differently prompted agent on the memory the first one taught | 70 | 25 answers (36%) came from memory, 24 of them right | It was right on 60 of 70 overall, below the plain agent's 62. |
-| Badly named schema (cryptic twin of the same graph): plain agent / shuttle / shuttle with drafted field meanings / asked again | 100 | 60 / 63 / 77 / 80 right; drafting cost $0.37 once; 200 of 225 drafted meanings right (graded by a model) | Each cold question costs more ($0.0094 against $0.0017 for the plain agent). |
-| One question in five wordings, 16 kinds of question: right answers, and kinds that got one answer for all five | 80 | shuttle 70 right, 11 of 16 kinds; plain agent 61 to 63 right, 9 or 10 of 16 in each of three repetitions | Five kinds still got more than one answer. shuttle ran with its writers here, at $0.0078 per question. |
-| Without an agent (two writers), empty memory, then the same questions again | 282 | 221 right (78.4%) at $0.0040; again 226 right at $0.0003, 0.02 s median | In the agent comparison this mode was no more accurate than the plain agent (61 against 62 of 70) at six times the cost. It is for callers that cannot write queries. |
-| Questions across the graph and a SQLite store: nothing stored / with stored queries | 20 | 13 of 20 / 20 of 20 right | On a public graph (Northwind) the whole loop got 12 of 30 exactly right. |
-
-The agent comparisons are reproducible with the benchmark in [bench/](bench/README.md):
-the agent loop, the four tool sets (plain, shuttle writers, shuttle teach, Relate's stock MCP
-server), the scorer, the question sets with gold and the consistency metric. For example:
-`cd bench && uv run python -m agent_bench run --arm shuttle --mode teach --set single`. Every
-command has `--dry-run`, which prints the expected cost. Summary tables of all recorded runs
-are in `bench/summary/`. The full head-to-head is in
-[docs/measurements.md](docs/measurements.md#the-agent-benchmark): writers mode, Haiku and
-Sonnet, compound questions, the repeat stream and a hand check.
+This is teach mode: the agent writes the queries and teaches the memory, so shuttle itself
+needs only `OPENROUTER_API_KEY`. Also served: `why`, `impact`, `recall`, `definitions`. One `.rl` file admits one open connection,
+so stop the explorer before an agent uses the same `memory.rl`. More: [docs/mcp.md](docs/mcp.md).
 
 ## How shuttle uses Relate
 
-All Cypher is in `src/shuttle/graph/`, and every value travels as a parameter. Five
-statements you can paste into a Relate shell are in
-[docs/memory-queries.md](docs/memory-queries.md).
+All Cypher is in `src/shuttle/graph/`, every value a parameter. Eleven statements to paste into
+a Relate shell, with their results on the recorded memory: [docs/memory-queries.md](docs/memory-queries.md).
 
 | Relate feature | What it does for the user | File |
 | --- | --- | --- |
-| Quantified path patterns and `SHORTEST` | "Why this answer?" is one path query from an answer to its judgments, query, evidence and fields. "What breaks if…" walks the same links backwards from a field. Join routes for a miss brief are shortest paths over the schema. | `graph/provenance.py`, `graph/drift.py`, `graph/teach.py` |
-| Full-text, vector and graph search in one statement | Finds the stored query for a reworded question: five search arms fused by rank in a single Cypher statement. The right query was in the top 15 for 94 to 98% of 174 test queries with a real embedder (150 to 448 stored queries). | `graph/retrieval.py`, `graph/teach.py` |
-| The schema as a graph | Labels, fields and relationship types are nodes. Each stored query links to the fields it reads, so a change to one field reaches the queries that read it. | `graph/schema.py`, `graph/teach.py` |
-| `Definition` nodes with `SET_BY` | What a field or a business term means, with who set it (a model's draft, a named person, an agent's chosen reading) and what rests on it. A correction supersedes; nothing is deleted. | `graph/meanings.py` |
-| Drift by graph diff | The live schema is compared with the stored one. A rename is inferred from sampled values, and queries that read the old name are stopped, not served stale. | `graph/drift.py` |
-| Read-only classification | Any query, written by a model or taught by an agent, is classified by Relate before it runs. A write is refused. | `graph/store.py` |
-| Single-file stores | The data graph is one `.rl` file opened read-only; the memory is another. A team's memory is a file it can copy. | `graph/store.py`, `graph/ledger.py` |
-| Portable dumps | The demo graph ships as a dump with content hashes; `demo setup` loads and verifies it. | `graph/dumpio.py` |
+| Quantified path patterns, `SHORTEST` | "Why this answer?" is one path from an answer to its judgments, query, evidence and fields. Join routes in a miss brief are shortest paths over the schema held as a graph. | `graph/provenance.py`, `graph/teach.py` |
+| The landing view in one statement | Every thread of the weave (agent, question, answer, stored query) is one row of a single `MATCH` with `COLLECT` subqueries. | `graph/weave.py` |
+| Recall along the graph | From one stored query to every answer that rested on it, who got it and which multi-step questions used it. | `graph/weave.py` |
+| Second opinion by path | Another stored query that reads the same word or field differently is two hops away, through a field both read. | `graph/weave.py`, `recall.py` |
+| Correction as one relationship | One `CORRECTS` edge marks every answer served from the old query; recompute follows the same path. Nothing is deleted. | `graph/weave.py` |
+| What is not known yet | Fields no stored query reads, and questions asked and refused, each one statement. | `graph/weave.py` |
+| The schema as a graph, and drift | Fields are nodes; a rename is found by diffing schema snapshots and stops the stored queries that read the old name. | `graph/schema.py`, `graph/drift.py` |
+| Full-text, vector and graph search in one statement | Finds the stored query for a reworded question: full-text, vector and schema-graph lookups fused by rank. | `graph/retrieval.py` |
+| Read-only classification | Every query, written by a model or taught by an agent, is classified by Relate before it runs. | `graph/store.py` |
+| One portable file | The memory is one `.rl` file a team can copy. Relate's own MCP server can open it: `relate serve --mcp stdio --database data/memory.rl --read-only` (needs the `relate` binary; shuttle does not). | `graph/ledger.py`, `graph/dumpio.py` |
+
+## Results
+
+A `claude-haiku-5-5` agent on a synthetic company graph (5,098 nodes). Answers are scored by
+comparing rows with a reference query's rows. Everything else: [docs/measurements.md](docs/measurements.md).
+
+| What was measured | n | Result |
+| --- | --- | --- |
+| Against Relate's stock MCP server, first asks | 70 | stock server 54 right, shuttle 59 to 61. The cause is one rare relationship missing from the stock server's sampled schema. |
+| Against a well-built plain agent (full schema, its own queries): first asks, then later asks in other words | 70, 68 | plain 62 and 58; shuttle 59 to 61 and 56 to 60 in three repetitions. Level within a few questions: 1 to 3 below on first asks, 2 below to 2 above on later asks. 28 to 40% of later asks came from memory. |
+| Badly named schema (terse names, coded values) | 100 | plain agent 60 right, shuttle with field meanings drafted once ($0.37) 77, asked again 80. shuttle ran with its writer models, at $0.0094 per question against $0.0017. |
+| One question in five wordings, 16 kinds of question | 80 | shuttle 70 right, one answer for all five wordings in 11 of 16 kinds; plain agent 61 to 63 right, 9 or 10 kinds. shuttle ran with its writer models, at about five times the cost. |
+
+shuttle does not make a good agent smarter on a clean schema, and it did not cost less there
+($0.0016 to $0.0034 per question against $0.0016 to $0.0017). It makes what agents learn
+shared, explainable, consistent and correctable, and it clearly helps where the schema is hard
+to read.
+
+**What goes wrong.** Memory repeats a mistake as faithfully as a success, until someone or
+something notices. That is why recall and blind-spot notes exist. In the recorded memory, 7
+wrong answers were served from memory; notes flagged the stored query behind 4 of them and
+missed the other 3. Of the 7 stored queries with a note, 3 had answers scored right, so a
+note is a prompt to look, not a verdict. A correction puts another agent's reading in place;
+it is not ground truth. Only 28 to 40% of reworded questions were answered from memory. All of this is
+one synthetic company; no real users' questions were tested, and most rows are a single run.
+
+**Reproduce.** `uv run pytest` runs 577 tests with no key and no network. The agent benchmark
+is in [bench/](bench/README.md); every command takes `--dry-run`, which prints the expected cost.
 
 ## What we learned
 
-1. **Agents reword questions, and that defeats a cache.** With our first tool description the
-   agent passed the user's question on unchanged for 7 of 115 questions, so little was
-   reused. Telling it to "pass the question verbatim" fixed reuse. A second agent with its
-   own prompt still got 36% of its answers from the first agent's memory.
-2. **Drafted field meanings help on badly named schemas, not on clean ones.** On the cryptic
-   twin they moved 63 right of 100 to 77. On the clearly named graph schema notes made no
-   measurable difference (80 against 83 of 100).
-3. **A sampled schema can hide a rare relationship; a remembered full schema does not.**
-   Relate's stock `get_schema` samples, which keeps it fast on large graphs. At the sample
-   size our agent chose it left out one relationship type that 74 of 515 tickets have. On
-   the questions that need it the agent got 18 of 39 right against 34 of 39 with the full
-   schema; on all other questions the two were level (123 against 124 of 139). Asking for a
-   full sample would likely close the gap. shuttle builds on the same schema procedures,
-   reads the schema whole once and keeps it in the memory graph.
-
-## Limitations
-
-- A plausible wrong query can be taught. One check of its result decides whether it is
-  served, and that check judges plausibility, not truth: one taught query that counted
-  tickets by a wider rule passed and was served twice at trust `medium`.
-- Reuse needs recurring questions. About a third of reworded questions hit memory; on
-  public benchmark questions with no repeats, almost none do.
-- Everything convincing here is on one synthetic company. On Northwind the whole loop got
-  12 of 30 exactly right. No real users' questions were tested.
-- Every number is a single run of a non-deterministic pipeline. No person checked answers.
-- Two writers agreeing means a shared reading, not a correct one.
-- Who asked is recorded when the caller passes `caller` (every asking tool, `run`, `remember`,
-  `resolve`) or, for `ask*`, when the MCP client names itself at initialize; otherwise it is
-  not recorded.
-- One `.rl` file admits one open connection: one process per memory store. The second store
-  is SQLite only.
+- **Agents reword questions, and that defeats a cache.** With our first tool description the
+  agent reworded all but 7 of 115 questions. Telling it to pass them verbatim fixed reuse.
+- **A shared memory spreads a mistake, and also makes it findable.** A plain agent makes the
+  same mistake one answer at a time, where nobody can list them. Here it is one node with
+  every answer that used it a short path away.
+- **A sampled schema can hide a rare relationship.** At the sample size our agent chose,
+  Relate's stock `get_schema` left out a relationship type that 74 of 515 tickets have.
+  shuttle reads the schema whole once and keeps it in the memory graph.
 
 ## AI tools used
 
 | Tool | Role |
 | --- | --- |
 | `google/gemini-decision-1` (OpenRouter Decisions API) | Every runtime judgment; its options and probabilities are stored. |
-| `claude-opus-5-5` and `claude-haiku-5-5` (Anthropic API) | The two query writers; `claude-opus-5-5` also drafts field meanings. |
-| `minishlab/potion-base-8M`, `google/embeddinggemma-2` (local, optional) | Embeddings for the search over large memories; a hashed bag of words stands in without them. |
+| `claude-opus-5-5`, `claude-haiku-5-5` (Anthropic API) | The two query writers; Opus also drafts field meanings; Haiku is the benchmark agent. |
+| `minishlab/potion-base-8M`, `google/embeddinggemma-2` (local, optional) | Embeddings for search over large memories. |
 | Claude Code | Wrote this repository's code, tests and documentation, and ran the measurements. |
 
-## Licence
+## Licence and more
 
-Licensed under Apache-2.0, the licence Relate uses; see
-[LICENSE](LICENSE). The demo data is synthetic; see [data/README.md](data/README.md).
-
-More: [docs/reference.md](docs/reference.md) (how a question is answered, trust, every
-command, more than one store), [docs/field-meanings.md](docs/field-meanings.md),
-[docs/mcp.md](docs/mcp.md), [docs/demo-script.md](docs/demo-script.md),
-[docs/explorer-design.md](docs/explorer-design.md).
+Apache-2.0, the licence Relate uses ([LICENSE](LICENSE)). Synthetic demo data
+([data/README.md](data/README.md)). More:
+[docs/reference.md](docs/reference.md) (every command, trust, limits, a second SQLite store),
+[docs/field-meanings.md](docs/field-meanings.md), [docs/demo-script.md](docs/demo-script.md).

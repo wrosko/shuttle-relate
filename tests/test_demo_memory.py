@@ -302,6 +302,7 @@ def test_the_recall_endpoint_reports_one_stored_query_with_its_evidence(explorer
     out = built.get("/api/recall", {"store": "recorded", "id": subject[:10]})
     assert out["id"] == subject and out["answers"] == 4 and out["evidence"]
     assert out["notes"][0]["left_out"] == ["closed"] and "MATCH" in out["opinion_cypher"]
+    assert "FILTERS" in out["other_field_cypher"]
     assert out["opinions"][0]["id"] == built.tour["opinion"]
     with pytest.raises(NotFound, match="no stored query"):
         built.get("/api/recall", {"store": "recorded", "id": "zzzz"})
