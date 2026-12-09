@@ -12,6 +12,7 @@ from typing import Any
 
 from shuttle import (
     cli_demo,
+    cli_findings,
     cli_meanings,
     cli_plans,
     cli_recall,
@@ -238,6 +239,7 @@ def _parser() -> argparse.ArgumentParser:
     cli_meanings.register(commands, add)
     cli_teach.register(commands, add)
     cli_recall.register(commands, add)
+    cli_findings.register(commands, add)
     cli_ui.register(commands)
     return parser
 

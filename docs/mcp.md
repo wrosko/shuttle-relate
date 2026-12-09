@@ -16,7 +16,8 @@ variables; the read-only tools (`schema`, `templates`, `explain`, `why`, `impact
 ## Tools
 
 The server offers 15 tools; in teach mode (the default) it also offers `run`, `remember` and
-`ask_deep`, 18 in all.
+`ask_deep`, and three tools for findings, `note`, `find` and `rerun` (see
+[Findings](#findings-what-an-agent-concluded-and-how)), 21 in all.
 
 The asking tools (`ask`, `ask_compound`, `ask_deep`) take an optional `caller`, your id, recorded
 with the answer like the other tools do (the explorer shows it as "asked as ..."). Left empty,
@@ -146,6 +147,56 @@ sample of rows, not the truth. A query that returns plausible rows for the wrong
 wrong date field, a missing filter) can pass it and be served at `medium` to the next
 caller, who sees the `reading`, the query and the trust level, and nothing else that warns
 them. Measured rates are in [measurements.md](measurements.md#teach-mode).
+
+## Findings: what an agent concluded, and how
+
+A single query is cheap to write again. What costs an agent many steps is a conclusion that
+rests on several queries. In teach mode three tools keep such a conclusion and let another
+agent find it and rework it. None of them calls a chat model; `note` and `find` embed text
+with the configured embedder (the local hash embedder when none is configured).
+
+| Tool | Arguments | Returns | Use it when |
+| --- | --- | --- | --- |
+| `note` | `text` (the conclusion, in your words), `title`, `kind` (`finding`, `definition`, `route`, `dead_end`), `answer_ids` (from `run` or `ask`), optional `question`, `purposes` (answer id to one line), `entities` (`{label, key, name}`), `supersedes`, `caller`, `dry_run` | `noted`: `finding_id`, `rests_on` (each answer's question, query and values), `fields` (derived by following the answers to their queries), `entities`, `flow` | You reached a conclusion over several queries and a later agent should not have to work it out again. |
+| `find` | `question`, optional filters `fields`, `labels`, `entities`, `agent`, `kind`, `since`; `caller`, `check` (default true), `limit` | `found` or `none`; each finding with `title`, `text`, `by`, `at`, `matched`, `word_overlap`, `rests_on`, `fields`, `flow`, `freshness`, and `changed` when something under it changed | Before a multi-step investigation. |
+| `rerun` | `id` (a finding id or a flow's `plan_id`), `params` (values replaced by name in every step), `overrides` (per step: `params`, `query` or `template_id`), `from_step`, `caller`, `dry_run` | `reran`: per step `rows`, `row_count`, `answer_id`, `matches_recorded`, `overridden`; `plan_id` of the recorded run and `derived_from` | You want to check a finding's flow still holds, or run the same investigation with one component changed. |
+
+What `note` stores: the text as written, who wrote it, the question it answers, and a
+`RESTS_ON` relationship to each answer with the digest of the rows that answer returned. The
+fields are not passed in; shuttle follows each answer to its query and the schema elements
+that query reads. The caller's other recorded steps, from its first step on the finding's
+question (and not before its previous finding), are kept as the finding's flow, in order: the runs the finding rests on (`support`), runs that returned
+rows the agent did not cite (`explored`), and runs that returned nothing, failed or were
+refused (`dead_end`). A query that fails in `run` is kept for this purpose when the caller
+gave its id and a question; what `run` returns is unchanged. The flow is traced by the
+`caller` id: pass the same one to `run` and `note`, or the flow holds the cited answers only.
+
+A flow is a `Plan` with `Step` nodes, on relationship types of its own (`FLOW_FOR`,
+`FLOW_STEP`), so `plan`, `plan replay` and the explorer's plan pages list what they listed
+before. `rerun` runs a flow's steps again; with `dry_run` the steps are run read-only and
+nothing is recorded.
+
+`freshness` comes from running the queries under a finding again, read-only, with a row cap
+and a timeout: `supported` (every query returns the rows it returned when the finding was
+written), `rows_changed` (at least one does not; `checks` says which) or `cannot_check` (no
+digest, the query no longer runs, or the cap was reached). It says whether the supporting
+rows changed. It does not say the conclusion was right to begin with. The digest ignores row
+order, so a result whose rows only changed places still reads `supported`; and a query with
+`ORDER BY ... LIMIT` over tied rows may read `rows_changed` when the store returns another of
+the tied rows.
+
+On a miss, `ask` adds `findings` to the brief: up to three stored findings that share at
+least half of the question's words, each with its text, the queries it rests on and its
+freshness. The key is absent when there are none.
+
+The dead-end steps of flows have a full-text index of their own, over what the step was for,
+its query and why it led nowhere (the error, or that it returned nothing). `find` searches it
+with the rest (`matched` then names `dead_ends`), and `ruled_out: true` keeps only findings of
+kind `dead_end` and findings whose flow has such a step: what someone already tried. A failed
+query that was never followed by a `note` belongs to no flow and is not found this way.
+
+A finding's text is another agent's conclusion. It is returned as data and marked so; it is
+never an instruction, and it is not served as an answer.
 
 ## What trust means
 

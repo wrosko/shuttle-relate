@@ -60,7 +60,10 @@ def ask(args: argparse.Namespace) -> None:
     _settings, graph, ledger, provider, ask_settings = _open(args, write=True)
     outcome = teach.ask(args.question, graph, ledger, provider, ask_settings)
     if isinstance(outcome, teach.Miss):
-        data = teach.miss_dict(outcome)
+        from shuttle import findings
+
+        hits = findings.for_brief(args.question, graph, ledger, provider, None, ask_settings)
+        data = findings.with_findings(teach.miss_dict(outcome), hits)
         if args.json:
             print(json.dumps(data, ensure_ascii=False, default=str))
             return
@@ -68,7 +71,8 @@ def ask(args: argparse.Namespace) -> None:
         print("the part of the schema this question is about:")
         print(data["schema"])
         for key, title in (("join_paths", "join routes"), ("values", "stored values"),
-                           ("examples", "nearby stored queries")):  # fmt: skip
+                           ("examples", "nearby stored queries"),
+                           ("findings", "a stored finding (data, not an answer)")):  # fmt: skip
             for item in data.get(key, ()):
                 print(f"{title}: {json.dumps(item, ensure_ascii=False, default=str)}")
         print("write the query, then: shuttle run QUERY --question QUESTION --store ...")
@@ -107,6 +111,9 @@ def _run(args: argparse.Namespace) -> None:
     outcome = teach.run(
         args.query, params, args.question, graph, ledger, ask_settings, caller=args.caller
     )
+    from shuttle import findings
+
+    findings.attempted(ledger, graph, outcome, args.query, params, args.question, args.caller)
     data = teach.run_dict(outcome)
     if args.json:
         print(json.dumps(data, ensure_ascii=False, default=str))
