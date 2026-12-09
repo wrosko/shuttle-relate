@@ -1,67 +1,41 @@
 # Two-minute demo: shot list
 
-One terminal and one browser window, font large enough to read, terminal about 110 columns
-wide. Everything runs offline from the recorded run, so the timing is the same every take.
-Before recording:
+One browser window, 1440 by 900, light theme, zoom 100%. Two explorers run side by side: a
+live one (real model calls, empty memory) and the offline replay (for the rename beat, which
+needs the recorded schema change). Before recording:
 
 ```sh
 uv sync && uv run shuttle demo setup
-uv run shuttle demo run > /dev/null && echo ok      # warm up; must print ok
-clear
+uv run shuttle ui --demo --live --port 8765 --no-open   # tab A: live, empty memory; needs keys
+uv run shuttle ui --demo --port 8766 --no-open          # tab B: the recorded replay, no key
 ```
 
-Run the demo once into a pager so each step can be shown on its own, and keep its memory
-store for the last shots:
+Open tab A at `http://127.0.0.1:8765/#/ask?theme=light` and tab B at
+`http://127.0.0.1:8766/#/story/5?theme=light`. Do one throwaway take first: the live asks
+cost about a cent in total and the spend cap ($1.00) is shown on the page. Restart tab A's
+server before the real take so memory is empty again.
 
-```sh
-rm -rf data/demo-run
-uv run shuttle demo run --workdir data/demo-run | less
-```
+Without keys, record every beat in tab B instead: beats 2 and 3 become `#/story/1` and
+`#/story/2`, and the narration stays the same.
 
-In `less`, type `/== 1` then Enter to jump to step 1, and `n` for each next step.
+| # | Time | Tab, address and click | On screen | Say (20 words or fewer) |
+| --- | --- | --- | --- | --- |
+| 1 | 0:00 | A, `#/ask` | The ask box, four suggested questions, "Memory holds 0 questions" | "shuttle is the shared memory of how a company's agents query its data. Memory is empty. Let's ask." |
+| 2 | 0:10 | A, click the first suggestion (hint: "a first ask") | Steps appear as they happen: looking in memory, two models writing a query; then rows, time, cost, a stored query marked "New in memory" | "Nothing in memory fits, so two models each write a query. They agree, so shuttle keeps it." |
+| 3 | 0:30 | A, click the second suggestion (hint: "the same kind of question") | Result in under a second; bars: first ask against this ask; "Already in memory" | "Another agent, other words, same kind of question. It comes from memory: faster and cheaper, with real numbers." |
+| 4 | 0:45 | A, click the third suggestion (hint: "can be read two ways") | Two reading cards, each with "This is what I meant"; click one | "When a question could mean two things, shuttle does not guess. The choice is remembered for every agent." |
+| 5 | 1:00 | A, `#/questions/2` | The path: question, answer, judgments, stored query, reason to trust, fields | "Every answer comes with the path to why: question, judgments, query, reason, fields. All nodes in one Relate graph." |
+| 6 | 1:12 | A, same page, click "Show the Cypher query behind this picture" | One Cypher statement | "That picture is one Cypher path query over the memory graph." |
+| 7 | 1:22 | B, `#/story/5` | "Before renaming Employee.role, see what depends on it": field, stored query, past answers, multi-step questions | "Before renaming a field, follow the graph backwards: every stored query and past answer that depends on it." |
+| 8 | 1:36 | B, click "Now someone renames it" (`#/story/6`) | The field struck through, "renamed to", the stored query marked "Stopped", past answers kept | "Rename it anyway. shuttle recognises the rename and stops serving the stale query. Nothing is deleted." |
+| 9 | 1:48 | B, `#/map`, then click "Relate names" | Nine kinds of node with counts and the relationships between them | "Everything shuttle remembers is this one graph, in a single Relate file." |
+| 10 | 1:56 | Terminal: `uv run shuttle ui --demo` | The command | "Clone, one command, no key. What one agent works out, every agent can reuse." |
 
-In a second terminal start the explorer and leave it open on the Memory graph tab
-(it replays the same recording into its own temporary store; Ctrl-C when done):
+Notes for the take:
 
-```sh
-uv run shuttle ui --demo
-```
-
-| # | Time | On screen | Say (20 words or fewer) |
-| --- | --- | --- | --- |
-| 1 | 0:00 | `uv run shuttle doctor` | "shuttle answers agents' questions over a Relate graph. No keys set: this whole demo replays a recorded run." |
-| 2 | 0:10 | Step 0 and step 1 of the demo output | "Empty memory. First question: two models each write a query, the rows match, so it is approved." |
-| 3 | 0:25 | Step 2, the "side by side" lines | "A paraphrase about another team reuses that query: no writer, about 4% of the cost." |
-| 4 | 0:40 | Step 3, the two readings, then "resolve" | "This one is ambiguous. Both readings come back; the agent picks one, and the choice is remembered." |
-| 5 | 0:55 | Step 4 | "The graph has no salaries. Refused before any writer is paid, with the reason." |
-| 6 | 1:05 | Step 5 | "A compound question becomes a plan. Both steps reuse the stored query; asked again here, no new model call." |
-| 7 | 1:18 | Explorer, Memory graph: press Replay, then Play for a few steps | "All of that is one graph in Relate. Watch it grow as the questions arrive." |
-| 8 | 1:26 | Explorer, Ask timeline: click the second question | "Why this answer? One path query lights up its decisions, stored query, evidence and schema elements." |
-| 9 | 1:36 | Explorer: search `Employee.role`, pick it | "Impact: what would break if this property changed. One stored query, its answers, two plans." |
-| 10 | 1:44 | Explorer: Store "Copy after the schema change", Schema drift tab | "Someone renames it. Drift infers the rename and demotes the stale query; the writers then write a new one." |
-| 11 | 1:52 | Terminal, step 8 | "A wrong decision is corrected. A path query finds both dependent answers and recomputes them. Nothing is deleted." |
-| 12 | 1:56 | Explorer, Ask timeline: the three tiles and the running-cost line | "Judgments are paid for once, kept in the graph, and reused. Every number here replays with zero model calls." |
-| 13 | 1:59 | `uv run shuttle mcp --help` (or the `.mcp.json` snippet in the README) | "Agents get all of this as eleven MCP tools." |
-
-Exact commands, in order, if you prefer separate shots to the pager:
-
-```sh
-uv run shuttle doctor
-uv run shuttle demo run --workdir data/demo-run
-uv run shuttle plan list --ledger data/demo-run/memory.rl
-uv run shuttle templates list --ledger data/demo-run/memory.rl
-uv run shuttle ui --demo                       # or: --ledger data/demo-run/memory.rl
-uv run shuttle mcp --help
-```
-
-Numbers to quote come from the run itself (step 9): first asks 13 model calls, $0.0135, 13.6 s
-of model time; the same questions again 3 calls, $0.00023, 0.9 s. They are one recorded run of
-three question pairs; say "in this run", not "on average".
-
-The explorer's links carry ids that change on every replay, so navigate by clicking, not by
-pasted URLs. Steps 7 to 10 also exist as terminal output (demo steps 6, 7 and 9) if the
-browser is not wanted.
-
-If a step prints "not recorded yet" or "DIVERGED", the recording no longer matches the code:
-run `uv run shuttle demo record` (needs both keys; `--cached-writers` makes no writer call)
-before filming.
+- The suggested questions on tab A come from `data/demo/script.json`; with `--store` on
+  another graph they are built from that graph's schema, so read the hints, not the wording.
+- A first ask is slower and dearer than an agent writing its own query. Beat 3 is where the
+  payoff shows; do not claim more than the numbers on screen.
+- `?theme=dark`, `?names=1` and `?query=1` can be added to any address to preset the theme,
+  the Relate labels and an open Cypher panel.

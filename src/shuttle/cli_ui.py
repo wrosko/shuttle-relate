@@ -4,19 +4,24 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import tempfile
 import webbrowser
 from pathlib import Path
 from typing import Any
 
-from shuttle.config import load_settings
+from shuttle import cli_targets
+from shuttle.config import Settings, load_settings
 from shuttle.demo import recording
 from shuttle.demo.scenario import OK, Step
 from shuttle.demo.setup import STORE_NAME, data_dir, setup
 from shuttle.errors import ConfigError, ShuttleError
+from shuttle.explorer.live import DEFAULT_CAP_USD, Live, Session
 from shuttle.explorer.server import HOST, Explorer, StoreRef, make_server
-from shuttle.graph.ledger import timestamp
+from shuttle.graph.ledger import Ledger, timestamp
+from shuttle.pipeline import open_graph
+from shuttle.providers import build_provider
 
 DEMO_FOLDER = "demo"
 DRIFT_STEP = "drift"
@@ -25,13 +30,34 @@ DRIFT_STEP = "drift"
 def register(commands: Any) -> None:
     ui = commands.add_parser(
         "ui",
-        help="explore a memory store in the browser: graph, ask timeline, why, impact, drift "
-        "(local and read-only; `--demo` needs no key)",
+        help="see shuttle work in the browser: ask a graph questions live (needs keys), then "
+        "why, what breaks if, and what is kept (local only; `--demo` replays with no key)",
     )
     ui.set_defaults(run=_ui)
-    ui.add_argument("--ledger", help="the memory store to explore (.rl; default: $SHUTTLE_LEDGER)")
     ui.add_argument(
-        "--store", help="the graph it answers questions about (.rl); adds a live drift check"
+        "--store",
+        help="the graph to ask questions of (.rl). With model keys set, the page has an ask box "
+        "that runs the real pipeline",
+    )
+    ui.add_argument(
+        "--ledger",
+        help="the memory store (.rl; default: $SHUTTLE_LEDGER, else with --store a temporary "
+        "empty one). Alone, it is explored read-only",
+    )
+    cli_targets.add_sql(ui)
+    ui.add_argument(
+        "--live",
+        action="store_true",
+        help="with --demo: start from an empty memory store instead of the recorded replay "
+        "(needs keys)",
+    )
+    ui.add_argument(
+        "--spend-cap",
+        type=float,
+        default=DEFAULT_CAP_USD,
+        metavar="USD",
+        help=f"refuse further live asks once this session has spent this much "
+        f"(default {DEFAULT_CAP_USD:.2f})",
     )
     ui.add_argument("--graph", help="graph name (default: the one the memory store names)")
     ui.add_argument("--port", type=int, default=8765, help=f"port on {HOST} (default 8765)")
@@ -93,50 +119,129 @@ def _demo_store(args: argparse.Namespace) -> tuple[Path, Path]:
 
 def _ui(args: argparse.Namespace) -> None:
     workdir: Path | None = None
+    explorer: Explorer | None = None
+    settings = load_settings()
     try:
-        if args.demo:
-            data, store = _demo_store(args)
-            if args.dry_run:
-                print(
-                    f"dry run: would replay the recorded demo from {data / DEMO_FOLDER} into a "
-                    f"temporary memory store and serve it on http://{HOST}:{args.port}/"
-                )
-                return
-            workdir = Path(tempfile.mkdtemp(prefix="shuttle-ui-"))
-            explorer = demo_explorer(data, store, workdir / "run")
-        else:
-            explorer = _explorer(args)
-            if args.dry_run:
-                print(f"dry run: would serve {explorer.stores[0].ledger} read-only on "
-                      f"http://{HOST}:{args.port}/")  # fmt: skip
-                return
+        if args.dry_run:
+            print(_dry_run(args, settings))
+            return
+        workdir = Path(tempfile.mkdtemp(prefix="shuttle-ui-"))
+        explorer = _explorer(args, settings, workdir)
         _serve(explorer, args.port, open_browser=not args.no_open)
     finally:
+        if explorer is not None and explorer.live is not None:
+            explorer.live.close()
         if workdir is not None:
             shutil.rmtree(workdir, ignore_errors=True)
 
 
-def _explorer(args: argparse.Namespace) -> Explorer:
-    ledger = Path(args.ledger) if args.ledger else load_settings().ledger_path
-    if ledger is None:
-        raise ConfigError(
-            "no memory store given: pass --ledger PATH.rl, set SHUTTLE_LEDGER, or try "
-            "`shuttle ui --demo`"
+def _dry_run(args: argparse.Namespace, settings: Settings) -> str:
+    where = f"http://{HOST}:{args.port}/"
+    if args.demo:
+        data, _ = _demo_store(args)
+        if args.live:
+            return f"dry run: would start from an empty memory store and serve it on {where}"
+        return (
+            f"dry run: would replay the recorded demo from {data / DEMO_FOLDER} into a "
+            f"temporary memory store and serve it on {where}"
         )
-    if not Path(ledger).exists():
+    ledger = _ledger_path(args, settings)
+    if ledger is None and not args.store:
+        raise ConfigError(_NO_STORE)
+    if ledger is not None and not ledger.exists() and not args.store:
         raise ConfigError(f"memory store not found: {ledger}")
-    data = Path(args.store) if args.store else None
-    if data is not None and not data.exists():
-        raise ConfigError(f"graph store not found: {data}")
-    return Explorer((StoreRef("memory", "Memory store", Path(ledger), data, args.graph or ""),))
+    mode = "read-only" if not args.store or settings.missing_keys() else "with live asks"
+    return f"dry run: would serve {ledger or 'a temporary memory store'} {mode} on {where}"
+
+
+_NO_STORE = (
+    "nothing to show: pass --store GRAPH.rl to ask questions, --ledger PATH.rl (or set "
+    "SHUTTLE_LEDGER) to explore a memory store, or try `shuttle ui --demo`"
+)
+
+
+def _ledger_path(args: argparse.Namespace, settings: Settings) -> Path | None:
+    path = args.ledger or settings.ledger_path
+    return Path(path) if path else None
+
+
+def _explorer(args: argparse.Namespace, settings: Settings, workdir: Path) -> Explorer:
+    """The explorer the arguments ask for. Live asks are on when a data graph is known and
+    the model keys are set; otherwise the same page is served read-only and says why."""
+    missing = settings.missing_keys()
+    suggested: list[dict[str, str]] = []
+    if args.demo:
+        data, store = _demo_store(args)
+        suggested = _demo_questions(data / DEMO_FOLDER / recording.SCRIPT)
+        if args.live and not missing:
+            ledger = workdir / "live" / "memory.rl"
+            ledger.parent.mkdir(parents=True)
+            explorer = Explorer((StoreRef("memory", "Live memory store", ledger, store),))
+        else:
+            if args.live:
+                print(f"{' and '.join(missing)} not set: showing the recorded replay instead")
+            explorer = demo_explorer(data, store, workdir / "run")
+    else:
+        ledger = _ledger_path(args, settings)
+        store = Path(args.store) if args.store else None
+        if store is not None and not store.exists():
+            raise ConfigError(f"graph store not found: {store}")
+        if ledger is None:
+            if store is None:
+                raise ConfigError(_NO_STORE)
+            ledger = workdir / "memory.rl"
+            print("memory: a temporary store, deleted on exit (pass --ledger to keep it)")
+        if not ledger.exists() and (store is None or missing):
+            raise ConfigError(
+                f"memory store not found: {ledger}"
+                + (f" (a new one needs {' and '.join(missing)} for live asks)" if store else "")
+            )
+        explorer = Explorer((StoreRef("memory", "Memory store", ledger, store, args.graph or ""),))
+    main = explorer.stores[0]
+    if main.data is None:
+        explorer.live = Live(None)
+        return explorer
+    if missing:
+        explorer.live = Live(None, missing=missing)
+        return explorer
+    print(settings.describe(ledger=main.ledger), flush=True)
+
+    def opener() -> Session:
+        from shuttle import cli
+
+        graph = open_graph(main.data, args.graph)
+        others = cli_targets.sql_graphs(args)
+        ledger = Ledger.open(main.ledger)
+        provider = build_provider(settings, ledger.iter_decisions(), lazy_generate=True)
+        return Session(graph, ledger, provider, cli._ask_settings(args, settings), others)
+
+    explorer.live = Live(opener, cap_usd=args.spend_cap, suggested=suggested)
+    return explorer
+
+
+def _demo_questions(script: Path) -> list[dict[str, str]]:
+    """The demo script's own questions as suggestions, for the demo graph only."""
+    try:
+        raw = json.loads(script.read_text())
+    except (OSError, ValueError):
+        return []
+    found = [
+        (raw.get("first"), "a first ask"),
+        (raw.get("paraphrase"), "the same kind of question"),
+        ((raw.get("ambiguous") or {}).get("question"), "can be read two ways"),
+        (raw.get("unanswerable"), "the data cannot answer this"),
+    ]
+    return [{"question": q, "hint": hint} for q, hint in found if isinstance(q, str) and q]
 
 
 def _serve(explorer: Explorer, port: int, *, open_browser: bool) -> None:
     server = make_server(explorer, port)
     address = f"http://{HOST}:{server.server_address[1]}/"
-    print(
-        f"shuttle explorer: {address}  (read-only, this machine only; Ctrl-C to stop)", flush=True
-    )
+    live = explorer.live is not None and explorer.live.enabled
+    mode = f"live asks on, spend cap ${explorer.live.cap_usd:.2f}" if live else "read-only"
+    print(f"shuttle explorer: {address}  ({mode}, this machine only; Ctrl-C to stop)", flush=True)
+    if explorer.live is not None and not live:
+        print(f"  {explorer.live.why_off()}", flush=True)
     for store in explorer.stores:
         print(f"  {store.label}: {store.ledger}", flush=True)
     if open_browser:

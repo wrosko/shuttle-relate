@@ -1,9 +1,15 @@
-"""The explorer's local web server: one static page and read-only JSON endpoints.
+"""The explorer's local web server: one static page and JSON endpoints.
 
-Standard library only. It binds 127.0.0.1 and nothing else, answers GET only, and opens a
-memory store read-only for the length of one request (a `.rl` file admits one open connection
-at a time, so requests take a lock and the connection is closed before the response is sent).
-It has no authentication: it is for the machine it runs on.
+Standard library only. It binds 127.0.0.1 and nothing else and has no authentication: it is
+for the machine it runs on.
+
+Read-only (no keys, or no data graph given): it answers GET only, and opens a memory store
+read-only for the length of one request (a `.rl` file admits one open connection at a time,
+so requests take a lock and the connection is closed before the response is sent).
+
+Live (`shuttle.explorer.live`): one worker thread holds the stores open and runs every read
+and every ask. Two POST endpoints exist, `/api/ask` and `/api/resolve`: JSON only, same origin
+only. They write to the memory store through the pipeline and to nothing else.
 """
 
 from __future__ import annotations
@@ -22,12 +28,14 @@ from urllib.parse import parse_qs, urlsplit
 
 from shuttle.errors import ShuttleError
 from shuttle.explorer import views
+from shuttle.explorer.live import Busy, CapReached, Live, LiveOff
 from shuttle.graph import drift, explore
 from shuttle.graph.registry import TemplateStore
 from shuttle.graph.store import Connection, connect
 
 HOST = "127.0.0.1"  # the only address the explorer ever binds
 PAGE = "index.html"
+MAX_BODY = 16 * 1024  # bytes of JSON a POST may carry
 # The page is one file with inline style and script; it may talk to this server and nothing else.
 CONTENT_SECURITY_POLICY = (
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
@@ -58,12 +66,20 @@ class Explorer:
 
     stores: tuple[StoreRef, ...]
     demo_steps: tuple[Mapping[str, Any], ...] = ()
-    max_nodes: int = views.MAX_NODES
+    live: Live | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
+
+    @property
+    def asking(self) -> bool:
+        """True when a live session holds the first store open on its worker thread."""
+        return self.live is not None and self.live.enabled
 
     @contextmanager
     def reading(self, key: str) -> Iterator[tuple[StoreRef, Connection]]:
         store = self.store(key)
+        if self.asking and store is self.stores[0]:  # already on the worker thread: its own
+            yield store, self.live.session.ledger.conn
+            return
         with self.lock:
             conn = connect(store.ledger, read_only=True)
             try:
@@ -81,23 +97,40 @@ class Explorer:
 
     def get(self, path: str, query: Mapping[str, str]) -> Any:
         """The JSON for one GET. Raises NotFound for an unknown path or thing."""
+        if path == "/api/live":
+            return self.live.status() if self.live else Live(None).status()
+        if path == "/api/progress":  # reads no store, so it answers while an ask is running
+            return self.live.progress() if self.live else {"busy": False, "steps": []}
         handler = self._routes().get(path)
         if handler is None:
             raise NotFound(f"no such endpoint: {path}")
+        if self.asking:  # the worker thread owns the connections
+            return self.live.call(lambda: handler(query))
         return handler(query)
+
+    def post(self, path: str, body: Mapping[str, Any]) -> Any:
+        """One live action: ask a question, or choose between the readings of an ambiguous
+        one. Raises LiveOff when this session cannot ask."""
+        if path not in ("/api/ask", "/api/resolve"):
+            raise NotFound(f"no such endpoint: {path}")
+        if self.live is None:
+            raise LiveOff(Live(None).why_off())
+        if path == "/api/ask":
+            return self.live.ask(_text(body, "question"))
+        return self.live.resolve(_text(body, "answer_id"), _text(body, "choice"))
 
     def _routes(self) -> dict[str, Callable[[Mapping[str, str]], Any]]:
         return {
             "/api/stores": self._stores,
-            "/api/graph": self._graph,
+            "/api/story": self._story,
             "/api/timeline": self._timeline,
             "/api/why": self._why,
             "/api/impact": self._impact,
             "/api/template": self._template,
             "/api/plan": self._plan,
+            "/api/fields": self._fields,
             "/api/drift": self._drift,
-            "/api/node": self._node,
-            "/api/search": self._search,
+            "/api/map": self._map,
         }
 
     def _stores(self, query: Mapping[str, str]) -> Any:
@@ -111,20 +144,39 @@ class Explorer:
             "statements": explore.STATEMENTS,
         }  # fmt: skip
 
-    def _graph(self, query: Mapping[str, str]) -> Any:
+    def _story(self, query: Mapping[str, str]) -> Any:
+        key = self.store(query.get("store", "")).key
+        with self.reading(key) as (_, conn):
+            events = views.timeline(explore.history(conn))["events"]
+            first = next((e for e in events if e["path"] == "writers"), None)
+            kept = explore.kept_as(conn, views.split_ref(first["id"])[1]) if first else []
+            fields = explore.fields(conn)
+            settled = views.disagreement(events)[1]
+            settled_as = (
+                explore.kept_as(conn, views.split_ref(events[settled]["id"])[1])
+                if settled is not None
+                else []
+            )
+        return views.story(events, kept, fields, self._change(key), settled_as)
+
+    def _change(self, but: str) -> dict[str, Any] | None:
+        """The first other store that recorded a schema change (the demo's changed copy)."""
+        for store in self.stores:
+            if store.key == but:
+                continue
+            with self.reading(store.key) as (_, conn):
+                found = views.change(store.key, store.label, explore.drift_record(conn))
+            if found:
+                return found
+        return None
+
+    def _fields(self, query: Mapping[str, str]) -> Any:
         with self.reading(query.get("store", "")) as (_, conn):
-            counts = explore.counts(conn)
-            nodes = explore.nodes(conn)
-            relationships = explore.relationships(conn)
-            templates = TemplateStore(conn, read_only=True).list()
-        trust = {t.id: t.trust for t in templates}
-        out = views.graph(counts, nodes, relationships, trust, max_nodes=self.max_nodes)
-        out["templates"] = [
-            {"id": views.ref("Template", t.id), "question": t.canonical_question,
-             "trust": t.trust, "uses": t.usage_count, "at": t.at}
-            for t in templates
-        ]  # fmt: skip
-        return out
+            return {"fields": explore.fields(conn)}
+
+    def _map(self, query: Mapping[str, str]) -> Any:
+        with self.reading(query.get("store", "")) as (_, conn):
+            return views.memory_map(explore.counts(conn), explore.shape(conn))
 
     def _timeline(self, query: Mapping[str, str]) -> Any:
         with self.reading(query.get("store", "")) as (_, conn):
@@ -134,7 +186,8 @@ class Explorer:
     def _why(self, query: Mapping[str, str]) -> Any:
         with self.reading(query.get("store", "")) as (_, conn):
             found = _found(lambda: explore.why(conn, _need(query, "answer")))
-            out = self._selection(conn, views.why(found, query["answer"]))
+            out = views.why(found, query["answer"])
+            out["kept_as"] = explore.kept_as(conn, query["answer"])
         out["cypher"] = explore.STATEMENTS["why"]
         out["parameters"] = {"answer_id": query["answer"]}
         return out
@@ -142,7 +195,7 @@ class Explorer:
     def _impact(self, query: Mapping[str, str]) -> Any:
         with self.reading(query.get("store", "")) as (_, conn):
             found = _found(lambda: explore.element(conn, _need(query, "element")))
-            out = self._selection(conn, views.impact(found))
+            out = views.impact(found)
         out["cypher"] = explore.STATEMENTS["impact"]
         out["parameters"] = {"graph": found["element"]["graph"], "name": found["element"]["name"]}
         return out
@@ -157,9 +210,8 @@ class Explorer:
             ids += [views.ref("Answer", s["answer"]) for s in context["served"]]
             ids += [views.ref("Decision", d["id"]) for d in context["rests_on"]]
             ids += [views.ref("Step", s) for s in context["steps"]]
-            picked = self._selection(conn, {"highlight": list(dict.fromkeys(ids))})
         return {
-            **picked,
+            "highlight": list(dict.fromkeys(ids)),
             "id": template_id,
             "question": record.canonical_question,
             "reading": record.reading,
@@ -188,13 +240,14 @@ class Explorer:
             ],
             "elements": context["elements"],
             "rests_on": context["rests_on"],
+            "approved_from": context.get("approved_from", []),
         }  # fmt: skip
 
     def _plan(self, query: Mapping[str, str]) -> Any:
         plan_id = _need(query, "id")
         with self.reading(query.get("store", "")) as (_, conn):
             found = _found(lambda: explore.plan(conn, plan_id))
-            out = self._selection(conn, views.plan(found, plan_id))
+            out = views.plan(found, plan_id)
         out["cypher"] = explore.STATEMENTS["plan"]
         out["parameters"] = {"plan_id": plan_id}
         return out
@@ -202,51 +255,21 @@ class Explorer:
     def _drift(self, query: Mapping[str, str]) -> Any:
         with self.reading(query.get("store", "")) as (store, conn):
             out: dict[str, Any] = explore.drift_record(conn)
-            out["live"] = _live_check(store, conn)
+            # a live session holds the first store's data graph open: no second connection
+            mine = self.asking and store is self.stores[0]
+            out["live"] = None if mine else _live_check(store, conn)
         ids = [views.ref("SchemaElement", e["key"]) for e in out["retired"] + out["added"]]
         ids += [views.ref("Template", e["template"]) for e in out["demoted"]]
         ids += [views.ref("Evidence", e["id"]) for e in out["demoted"]]
         out["highlight"] = list(dict.fromkeys(ids))
         return out
 
-    def _node(self, query: Mapping[str, str]) -> Any:
-        label, node_id = views.split_ref(_need(query, "id"))
-        with self.reading(query.get("store", "")) as (_, conn):
-            found = _found(lambda: explore.node(conn, label, node_id))
-            near = [views.ref(n["label"], n["id"]) for n in found["outgoing"] + found["incoming"]]
-            picked = self._selection(conn, {"highlight": [views.ref(label, node_id), *near]})
-        return {
-            **picked,
-            "id": views.ref(label, node_id),
-            "label": label,
-            "name": views.summary(label, found["p"])["name"],
-            "properties": views.properties(found["p"]),
-            "neighbours": [
-                {"id": views.ref(n["label"], n["id"]), "label": n["label"], "type": n["type"],
-                 "out": n["out"], "name": views.summary(n["label"], n["p"])["name"]}
-                for n in found["outgoing"] + found["incoming"]
-            ],
-        }  # fmt: skip
 
-    def _selection(self, conn: Connection, out: dict[str, Any]) -> dict[str, Any]:
-        """Add what a selection touches as its own small graph when the store is too large
-        to be drawn whole (the page then shows that instead of the grouped overview)."""
-        counts = explore.counts(conn)
-        if sum(counts.get(label, 0) for label in explore.DRAWN) > self.max_nodes:
-            out["subgraph"] = views.subgraph(
-                explore.nodes(conn), explore.relationships(conn), out["highlight"]
-            )
-        return out
-
-    def _search(self, query: Mapping[str, str]) -> Any:
-        with self.reading(query.get("store", "")) as (_, conn):
-            rows = explore.search(conn, query.get("q", ""))
-        return {
-            "results": [
-                {"id": views.ref(r["label"], r["id"]), "label": r["label"], "text": r["text"]}
-                for r in rows
-            ]
-        }
+def _text(body: Mapping[str, Any], name: str) -> str:
+    value = body.get(name)
+    if not isinstance(value, str) or not value.strip():
+        raise ShuttleError(f"missing text field: {name}")
+    return value
 
 
 def _need(query: Mapping[str, str], name: str) -> str:
@@ -337,7 +360,50 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_HEAD = _refuse  # noqa: N815
+    do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_HEAD = _refuse  # noqa: N815
+
+    def do_POST(self) -> None:  # noqa: N802
+        """A live action. JSON only and same origin only: a page from anywhere else cannot
+        send `application/json` here without a preflight, which is refused."""
+        if not self._local():
+            self._send(HTTPStatus.FORBIDDEN, {"error": "the explorer answers local requests only"})
+            return
+        path = urlsplit(self.path).path
+        if path not in ("/api/ask", "/api/resolve"):
+            self._refuse()
+            return
+        origin = self.headers.get("Origin") or ""
+        if origin not in (f"http://{self.headers.get('Host')}",):
+            self._send(HTTPStatus.FORBIDDEN, {"error": "same-origin requests only"})
+            return
+        kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        length = self.headers.get("Content-Length") or ""
+        if kind != "application/json" or not length.isdigit() or int(length) > MAX_BODY:
+            self._send(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "send a small JSON object"})
+            return
+        try:
+            body = json.loads(self.rfile.read(int(length)).decode("utf-8"))
+            if not isinstance(body, dict):
+                raise ValueError("not an object")
+        except (ValueError, UnicodeDecodeError):
+            self._send(HTTPStatus.BAD_REQUEST, {"error": "the body is not a JSON object"})
+            return
+        try:
+            payload = self.explorer.post(path, body)
+        except LiveOff as exc:
+            self._send(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+        except Busy as exc:
+            self._send(HTTPStatus.CONFLICT, {"error": str(exc)})
+        except CapReached as exc:
+            self._send(HTTPStatus.TOO_MANY_REQUESTS, {"error": str(exc)})
+        except NotFound as exc:
+            self._send(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+        except ShuttleError as exc:
+            self._send(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": " ".join(str(exc).split())})
+        except Exception as exc:  # a failed model call must be one line, never a stack trace
+            self._send(HTTPStatus.BAD_GATEWAY, {"error": f"the ask failed: {type(exc).__name__}"})
+        else:
+            self._send(HTTPStatus.OK, payload)
 
     def _local(self) -> bool:
         """Refuse a request whose Host is not this machine (a page elsewhere pointing a name

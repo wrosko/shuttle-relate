@@ -1,5 +1,5 @@
-"""Reads for the visual explorer (`shuttle ui`): the memory store as nodes and relationships,
-the ask history, one node with its neighbours, a text search and the stored drift record.
+"""Reads for the visual explorer (`shuttle ui`): the ask history, what one answer or schema
+element is connected to, the memory store's own shape and the stored drift record.
 
 Every statement here is a read and runs on a read-only connection; values are parameters.
 The provenance statements themselves (`why`, `impact`, the plan DAG) stay in
@@ -19,19 +19,6 @@ from shuttle.graph import provenance
 from shuttle.graph.drift import DRIFT_BY
 from shuttle.graph.store import Connection, plain
 
-# Node kinds the explorer draws. Settings and SchemaSnapshot are bookkeeping: counted, not drawn.
-DRAWN = (
-    "Plan",
-    "Step",
-    "Question",
-    "Answer",
-    "Decision",
-    "Query",
-    "Template",
-    "Evidence",
-    "SchemaElement",
-)
-
 # The statements of `shuttle.graph.provenance`, by the name the explorer shows them under.
 STATEMENTS = {
     "why": provenance._WHY.strip(),
@@ -45,38 +32,34 @@ MATCH (n)
 RETURN labels(n)[0] AS label, count(*) AS nodes
 ORDER BY nodes DESC, label
 """
-_NODES = """
-MATCH (n)
-WHERE labels(n)[0] IN $labels
-RETURN labels(n)[0] AS label, coalesce(n.id, n.key) AS id, properties(n) AS p
-"""
-_RELATIONSHIPS = """
+# The memory store's own shape: how many relationships of each type join each pair of labels.
+_SHAPE = """
 MATCH (a)-[r]->(b)
-WHERE labels(a)[0] IN $labels AND labels(b)[0] IN $labels
-RETURN labels(a)[0] AS from_label, coalesce(a.id, a.key) AS from_id, type(r) AS type,
-       labels(b)[0] AS to_label, coalesce(b.id, b.key) AS to_id, properties(r) AS p
+RETURN labels(a)[0] AS source, type(r) AS type, labels(b)[0] AS target, count(*) AS n
+ORDER BY n DESC, source, type, target
 """
-_NODE = """
-MATCH (n)
-WHERE labels(n)[0] = $label AND coalesce(n.id, n.key) = $id
-RETURN properties(n) AS p,
-  COLLECT { MATCH (n)-[r]->(m) WHERE labels(m)[0] IN $labels
-            RETURN {type: type(r), out: true, label: labels(m)[0],
-                    id: coalesce(m.id, m.key), p: properties(m)} } AS outgoing,
-  COLLECT { MATCH (n)<-[r]-(m) WHERE labels(m)[0] IN $labels
-            RETURN {type: type(r), out: false, label: labels(m)[0],
-                    id: coalesce(m.id, m.key), p: properties(m)} } AS incoming
+# The stored query that was approved from this answer (a first ask whose writers agreed, or
+# the reading a caller chose).
+_KEPT_AS = """
+MATCH (t:Template)-[:APPROVED_FROM]->(a:Answer {id: $answer_id})
+RETURN t.id AS template
+ORDER BY template
 """
-_SEARCH = """
-MATCH (n)
-WHERE (n:Question AND toLower(n.text) CONTAINS $q)
-   OR (n:Step AND toLower(n.text) CONTAINS $q)
-   OR (n:Template AND (toLower(n.canonical) CONTAINS $q OR toLower(n.text) CONTAINS $q))
-   OR (n:SchemaElement AND toLower(n.name) CONTAINS $q)
-RETURN labels(n)[0] AS label, coalesce(n.id, n.key) AS id,
-       coalesce(n.canonical, n.text, n.name) AS text
-ORDER BY label, text
-LIMIT $limit
+# The readings an ambiguous answer returned to its caller.
+_READINGS = """
+MATCH (a:Answer {id: $answer_id})-[r:CANDIDATE]->(x:Query)
+RETURN r.choice AS choice, r.model AS model, r.reading AS reading, r.row_count AS row_count,
+       x.text AS query
+ORDER BY choice
+"""
+# Every schema element a stored query reads, with the stored queries that read it.
+_FIELDS = """
+MATCH (t:Template)-[:USES]->(e:SchemaElement)
+OPTIONAL MATCH (e)-[:PROPERTY_OF]->(o:SchemaElement)
+RETURN e.key AS key, e.name AS name, e.kind AS kind, e.type AS type, e.note AS note,
+       coalesce(e.present, true) AS present, o.name AS owner,
+       collect(DISTINCT t.id) AS templates
+ORDER BY name
 """
 # The ask history: every answer with its question, what it was served from and whether it
 # belongs to a plan step; every model judgment with its cost; every plan.
@@ -134,6 +117,9 @@ RETURN e.graph AS graph, e.name AS name, e.kind AS kind, e.type AS type,
        COLLECT { MATCH (e)<-[:PROPERTY_OF]-{0,1}(u:SchemaElement)<-[:USES]-(:Template)
                  RETURN DISTINCT u.key } AS used
 """
+_ELEMENT_NAMED = _ELEMENT.replace("{key: $key}", "{name: $name}").replace(
+    "RETURN e.graph", "RETURN e.key AS key, e.graph"
+)
 _TEMPLATE_SERVED = """
 MATCH (t:Template {id: $id})<-[:INSTANCE_OF]-(x:Query)<-[:FROM_QUERY]-(a:Answer)
 MATCH (a)<-[:GOT]-(q:Question)
@@ -145,12 +131,14 @@ _TEMPLATE_CONTEXT = """
 MATCH (t:Template {id: $id})
 RETURN
   COLLECT { MATCH (t)-[:USES]->(e:SchemaElement)
-            RETURN {key: e.key, name: e.name, kind: e.kind, present: coalesce(e.present, true)}
+            RETURN {key: e.key, name: e.name, kind: e.kind, note: e.note,
+                    present: coalesce(e.present, true)}
             ORDER BY e.name } AS elements,
   COLLECT { MATCH (t)-[:RESTS_ON]->(d:Decision)
             RETURN {id: d.id, slot: d.slot, kind: d.kind, model: d.model} ORDER BY d.seq }
     AS rests_on,
-  COLLECT { MATCH (s:Step)-[:ROUTED_TO]->(t) RETURN s.id } AS steps
+  COLLECT { MATCH (s:Step)-[:ROUTED_TO]->(t) RETURN s.id } AS steps,
+  COLLECT { MATCH (t)-[:APPROVED_FROM]->(a:Answer) RETURN a.id } AS approved_from
 """
 _PLAN_CONTEXT = """
 MATCH (p:Plan {id: $plan_id})-[:PLANS]->(q:Question)
@@ -211,29 +199,19 @@ def counts(conn: Connection) -> dict[str, int]:
     return {row["label"]: row["nodes"] for row in _run(conn, _COUNTS)}
 
 
-def nodes(conn: Connection) -> list[dict[str, Any]]:
-    """Every drawn node as `label`, `id` (its `id`, or `key` for a schema element) and `p`."""
-    return _run(conn, _NODES, labels=list(DRAWN))
+def shape(conn: Connection) -> list[dict[str, Any]]:
+    """Relationship counts per (source label, type, target label)."""
+    return _run(conn, _SHAPE)
 
 
-def relationships(conn: Connection) -> list[dict[str, Any]]:
-    """Every relationship between two drawn nodes."""
-    return _run(conn, _RELATIONSHIPS, labels=list(DRAWN))
+def kept_as(conn: Connection, answer_id: str) -> list[str]:
+    """Ids of the stored queries approved from this answer."""
+    return [row["template"] for row in _run(conn, _KEPT_AS, answer_id=answer_id)]
 
 
-def node(conn: Connection, label: str, node_id: str) -> dict[str, Any]:
-    """One node's properties with its neighbours in both directions."""
-    rows = _run(conn, _NODE, label=label, id=node_id, labels=list(DRAWN))
-    if label not in DRAWN or not rows:
-        raise LedgerError(f"no {label} with id {node_id!r}")
-    return rows[0]
-
-
-def search(conn: Connection, text: str, limit: int = 30) -> list[dict[str, Any]]:
-    """Questions, plan steps, templates (question or query text) and schema elements whose
-    text contains `text`, case-insensitively."""
-    wanted = " ".join(text.lower().split())
-    return _run(conn, _SEARCH, q=wanted, limit=limit) if wanted else []
+def fields(conn: Connection) -> list[dict[str, Any]]:
+    """Schema elements that at least one stored query reads."""
+    return _run(conn, _FIELDS)
 
 
 def history(conn: Connection) -> dict[str, list[dict[str, Any]]]:
@@ -249,15 +227,23 @@ def why(conn: Connection, answer_id: str) -> dict[str, Any]:
     """`provenance.why` for one answer, with the ids of everything on its trail."""
     record = provenance.why(conn, answer_id)
     context = _run(conn, _WHY_CONTEXT, answer_id=answer_id)[0]
-    return {"record": plain(record), "context": context}
+    readings = _run(conn, _READINGS, answer_id=answer_id)
+    return {"record": plain(record), "context": context, "readings": readings}
 
 
 def element(conn: Connection, key: str) -> dict[str, Any]:
     """One schema element by key, with what `provenance.impact` says depends on it."""
     rows = _run(conn, _ELEMENT, key=key)
+    if not rows:  # the plain name the command line takes: `Employee.role`
+        named = _run(conn, _ELEMENT_NAMED, name=key)
+        if len(named) > 1:
+            stores = ", ".join(sorted(r["key"] for r in named))
+            raise LedgerError(f"{key!r} names more than one schema element: {stores}")
+        rows = named
     if not rows:
-        raise LedgerError(f"no schema element with key {key!r}")
+        raise LedgerError(f"no schema element with key or name {key!r}")
     found = rows[0]
+    key = found.get("key", key)
     reach = provenance.impact(conn, found["graph"], found["name"])
     return {"element": {**found, "key": key}, "impact": plain(reach)}
 
@@ -266,7 +252,9 @@ def template_context(conn: Connection, template_id: str) -> dict[str, Any]:
     """What a template detail needs beside the registry record: the answers it served, the
     schema elements it uses, the judgments it rests on and the plan steps routed to it."""
     rows = _run(conn, _TEMPLATE_CONTEXT, id=template_id)
-    context = rows[0] if rows else {"elements": [], "rests_on": [], "steps": []}
+    context = (
+        rows[0] if rows else {"elements": [], "rests_on": [], "steps": [], "approved_from": []}
+    )
     return {**context, "served": _run(conn, _TEMPLATE_SERVED, id=template_id)}
 
 

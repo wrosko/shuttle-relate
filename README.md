@@ -63,17 +63,40 @@ three question pairs chosen for the demo: an illustration, not a benchmark. Repr
 
 ## Explore the memory graph
 
+Live, with your own keys (`OPENROUTER_API_KEY` and `ANTHROPIC_API_KEY` in `.env`):
+
+```sh
+uv run shuttle ui --demo --live                       # the demo graph, starting from an empty memory
+uv run shuttle ui --store graph.rl --ledger memory.rl # any Relate graph; add --sql for a SQL store
+```
+
+The page opens on an ask box with a few questions drawn from the loaded graph's own schema.
+Type a question and watch it being worked out: the steps as they happen, the rows, the query,
+the time and model cost of that ask, and the new stored query appearing in memory. Ask
+something similar and it is answered from memory, with its time and cost beside the first
+ask. Asks run one at a time through the same pipeline as `shuttle ask`; the data graph is
+opened read-only and only the memory store is written. A session stops asking at a spend cap
+(`--spend-cap`, default $1.00), shown on the page.
+
+Offline, with no key:
+
 ```sh
 uv run shuttle ui --demo
 ```
 
-This replays the recorded demo into a temporary memory store and opens a read-only explorer
-on `http://127.0.0.1:8765`. It shows the memory graph, what each ask cost, why an answer was
-given, what a schema element reaches, and what a schema change demoted. It is one static page
-served by the Python standard library: no build step, no network, no model call. Ctrl-C
-stops it. `--no-open` skips opening a browser.
+This replays the recorded demo into a temporary memory store and opens the same page,
+read-only, on a short guided story: a question worked out once, the next one answered from
+memory, what happens when a question could mean two things, why an answer was given, what
+depends on a field, and what shuttle did when that field was renamed. Every number on the
+page is read from the loaded memory store. Each picture has the Cypher statement behind it
+one click away, and "Relate names" switches the labels to the graph's own node labels and
+relationship types. Without keys the ask box is off and says which variables are missing.
 
-![The explorer showing why an answer was served from a stored query](docs/explorer.png)
+The explorer is one static page served by the Python standard library on `127.0.0.1` only:
+no build step, no network, nothing fetched from outside. Ctrl-C stops it. `--no-open` skips
+opening a browser; `--dry-run` prints what would be served.
+
+![The explorer's second story step: a similar question answered from memory](docs/explorer.png)
 
 ## Use it from an agent (MCP)
 

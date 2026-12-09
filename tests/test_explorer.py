@@ -1,6 +1,7 @@
 """The visual explorer (`shuttle ui`): every endpoint's JSON shape over a memory store built by
 the demo scenario with scripted providers, read-only behaviour, hostile text, the loopback
-binding and the structure of the shipped page. Localhost only; no browser, no model, no key."""
+binding, the structure of the shipped page, and live asks through the same endpoints with a
+scripted provider. Localhost only; no browser, no model, no key."""
 
 import hashlib
 import inspect
@@ -22,11 +23,14 @@ from shuttle.cli_ui import demo_explorer
 from shuttle.config import load_settings
 from shuttle.demo import recording
 from shuttle.demo.generate import generate
+from shuttle.explorer import live as explorer_live
 from shuttle.explorer import server as explorer_server
 from shuttle.explorer import views
+from shuttle.explorer.live import Live, Session
 from shuttle.explorer.server import HOST, Explorer, StoreRef, make_server, page
-from shuttle.graph import explore, provenance
+from shuttle.graph import provenance
 from shuttle.graph.ledger import Ledger
+from shuttle.pipeline import open_graph
 from shuttle.providers import FakeProvider
 from tests.test_demo_run import SCRIPT, decide, write
 
@@ -81,15 +85,27 @@ class serving:
         self.thread.join(timeout=5)
 
 
-def fetch(base, path, *, method="GET", host=None):
-    request = urllib.request.Request(base + path, method=method)
+def fetch(base, path, *, method="GET", host=None, body=None, headers=None):
+    data = (
+        None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
+    )
+    request = urllib.request.Request(base + path, method=method, data=data)
     if host:
         request.add_header("Host", host)
+    for name, value in (headers or {}).items():
+        request.add_header(name, value)
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with urllib.request.urlopen(request, timeout=30) as response:
             return response.status, dict(response.headers), response.read()
     except urllib.error.HTTPError as error:
         return error.code, dict(error.headers), error.read()
+
+
+def post(base, path, body, **headers):
+    """A POST as the page sends it: JSON, from this origin. Returns (status, JSON)."""
+    sent = {"Origin": base, "Content-Type": "application/json", **headers}
+    status, _, raw = fetch(base, path, method="POST", body=body, headers=sent)
+    return status, json.loads(raw)
 
 
 def get(base, path):
@@ -134,51 +150,85 @@ def test_stores_lists_both_demo_stores_and_the_steps_with_their_times(base):
     assert info["statements"]["why"] == provenance._WHY.strip()
 
 
-def test_graph_returns_every_drawn_node_once_with_edges_between_them(base):
-    graph = get(base, "/api/graph")
-    assert graph["aggregated"] is False and graph["note"] == ""
-    ids = [n["id"] for n in graph["nodes"]]
-    assert len(ids) == len(set(ids)) == graph["drawn"]
-    by_label = {}
-    for node in graph["nodes"]:
-        assert set(node) >= {"id", "label", "name", "at"}
-        assert node["id"].startswith(node["label"] + ":")
-        by_label[node["label"]] = by_label.get(node["label"], 0) + 1
-    assert set(by_label) == set(explore.DRAWN)
-    assert all(graph["counts"][label] == n for label, n in by_label.items())
-    assert graph["total"] == sum(graph["counts"].values()) > graph["drawn"]  # Settings, snapshot
-    assert all(e["s"] in set(ids) and e["t"] in set(ids) and e["type"] for e in graph["edges"])
-    types = {e["type"] for e in graph["edges"]}
-    assert {"GOT", "USED", "FROM_QUERY", "INSTANCE_OF", "USES", "PROPERTY_OF", "ABOUT"} <= types
-    templates = [n for n in graph["nodes"] if n["label"] == "Template"]
-    assert {t["trust"] for t in templates} <= {"low", "medium", "high"} and templates
-    assert [t["id"] for t in graph["templates"]] == sorted(
-        (t["id"] for t in templates), key=lambda i: next(n["at"] for n in templates if n["id"] == i)
+def test_story_picks_its_beats_from_the_store_by_structure(base):
+    asked = events(base)
+    story = get(base, "/api/story")
+    assert (story["first"], story["again"]) == (0, 1)
+    assert (story["disagreed"], story["settled"], story["same"]) == (2, 3, 4)
+    assert asked[2]["path"] == "ambiguous" and asked[4]["path"] == "registry"
+    by_name = get(base, "/api/impact?element=Employee.role")  # the plain name the CLI takes
+    assert by_name == get(base, f"/api/impact?element={quote(ROLE)}")
+    assert asked[story["first"]]["path"] == "writers"
+    assert asked[story["again"]]["template"] == f"Template:{story['stored']}"
+    assert story["field"] == "Employee.role"
+    change = story["change"]
+    assert change["store"] == "drift" and change["removed"] == []
+    assert [(r["from"], r["to"], r["overlap"] > 0.9) for r in change["renamed"]] == [
+        ("Employee.role", "Employee.job_title", True)
+    ]
+    assert change["added"] == ["Employee.job_title"]
+    (stopped,) = change["stopped"]
+    assert stopped["template"] == story["stored"] and stopped["question"] == SCRIPT["first"]
+    assert "Employee.role" in stopped["note"] and stopped["answers"] >= 1
+    # the changed copy tells its own story; the unchanged store beside it records no change
+    assert get(base, "/api/story?store=drift")["change"] is None
+
+
+def test_story_is_a_pure_choice_and_an_empty_store_has_none():
+    empty = views.story([], [], [], None)
+    assert empty == {"first": None, "again": None, "disagreed": None, "settled": None,
+                     "same": None, "stored": "", "field": "", "change": None}  # fmt: skip
+    asked = [
+        {"path": "refused", "status": "refused", "template": ""},
+        {"path": "writers", "status": "answered", "template": ""},
+        {"path": "registry", "status": "answered", "template": "Template:other"},
+        {"path": "registry", "status": "answered", "template": "Template:t1"},
+    ]
+    fields = [
+        {"name": "A", "kind": "label", "templates": ["t1"]},
+        {"name": "A.x", "kind": "property", "templates": ["t1"]},
+        {"name": "B.y", "kind": "property", "templates": ["other"]},
+    ]
+    story = views.story(asked, ["t1"], fields, None)
+    assert (story["first"], story["again"], story["field"]) == (1, 3, "A.x")
+    elsewhere = {"renamed": [{"from": "B.y", "to": "B.z", "overlap": 1.0}], "removed": []}
+    assert views.story(asked, ["t1"], fields, elsewhere)["change"] is None  # not this field
+    gone = {"renamed": [], "removed": ["A"]}
+    story = views.story(asked, ["t1"], fields, gone)
+    assert story["field"] == "A" and story["change"] is gone
+    unsure = [
+        {"path": "ambiguous", "status": "ambiguous", "template": "", "question": "q"},
+        {"path": "resolved", "status": "answered", "template": "", "question": "other"},
+        {"path": "resolved", "status": "answered", "template": "", "question": "q"},
+        {"path": "registry", "status": "answered", "template": "Template:t9", "question": "q"},
+    ]
+    assert views.disagreement(unsure) == (0, 2) and views.disagreement(unsure[:2]) == (None, None)
+    settled = views.story(unsure, [], [], None, ["t9"])
+    assert (settled["disagreed"], settled["settled"], settled["same"]) == (0, 2, 3)
+    assert views.story(unsure, [], [], None)["same"] is None  # not kept as a stored query
+
+
+def test_fields_lists_what_stored_queries_read_and_map_counts_the_memory_graph(base):
+    fields = get(base, "/api/fields")["fields"]
+    by_name = {f["name"]: f for f in fields}
+    assert {"Employee", "Employee.role", "MEMBER_OF", "Team.name"} <= set(by_name)
+    assert (
+        by_name["Employee.role"]["key"] == ROLE and by_name["Employee.role"]["owner"] == "Employee"
     )
-    properties = [n for n in graph["nodes"] if n.get("kind") == "property"]
-    assert properties and all(p["owner"] in set(ids) for p in properties)
-    assert any(n.get("used") for n in properties)
-
-
-def test_a_large_store_is_grouped_and_says_so_and_a_selection_brings_its_own_graph(explorer):
-    small = Explorer(explorer.stores, explorer.demo_steps, max_nodes=40)
-    graph = small.get("/api/graph", {})
-    assert graph["aggregated"] is True
-    assert "grouped" in graph["note"] and f"{graph['drawn']:,} nodes" in graph["note"]
-    groups = [n for n in graph["nodes"] if "group" in n]
-    assert groups and all(g["id"].startswith("group:") for g in groups)
-    kept = [n for n in graph["nodes"] if "group" not in n]
-    assert {n["label"] for n in kept} == {"Template", "SchemaElement"}
-    assert sum(g["group"]["count"] for g in groups) + len(kept) == graph["drawn"]
-    assert all(len(g["group"]["sample"]) <= views.SAMPLE for g in groups)
-    ids = {n["id"] for n in graph["nodes"]}
-    assert all(e["s"] in ids and e["t"] in ids and e["s"] != e["t"] for e in graph["edges"])
-    answer = next(e for e in small.get("/api/timeline", {})["events"] if e["path"] == "registry")
-    why = small.get("/api/why", {"answer": answer["id"].split(":", 1)[1]})
-    sub = {n["id"] for n in why["subgraph"]["nodes"]}
-    assert answer["id"] in sub and why["subgraph"]["truncated"] is False
-    assert {n["label"] for n in why["subgraph"]["nodes"]} >= {"Answer", "Query", "Template"}
-    assert all(e["s"] in sub and e["t"] in sub for e in why["subgraph"]["edges"])
+    assert all(f["templates"] and f["present"] is True and "note" in f for f in fields)
+    assert [f["name"] for f in fields] == sorted(f["name"] for f in fields)
+    assert "Product" not in by_name  # in the graph, read by no stored query
+    shape = get(base, "/api/map")
+    counts = {k["label"]: k["count"] for k in shape["kinds"]}
+    assert {"Question", "Answer", "Decision", "Query", "Template", "Evidence", "SchemaElement",
+            "Plan", "Step", "Settings", "SchemaSnapshot"} <= set(counts)  # fmt: skip
+    assert shape["nodes"] == sum(counts.values())
+    links = {(x["source"], x["type"], x["target"]): x["n"] for x in shape["links"]}
+    assert links[("Question", "GOT", "Answer")] == counts["Answer"]
+    assert {("Answer", "FROM_QUERY", "Query"), ("Query", "INSTANCE_OF", "Template"),
+            ("Template", "USES", "SchemaElement"), ("Evidence", "ABOUT", "Template"),
+            ("Template", "APPROVED_FROM", "Answer")} <= set(links)  # fmt: skip
+    assert shape["relationships"] == sum(links.values()) and all(n > 0 for n in links.values())
 
 
 def test_timeline_has_every_ask_in_order_with_path_cost_and_running_total(base):
@@ -224,9 +274,10 @@ def test_why_explains_a_registry_answer_and_shows_the_real_path_query(base):
     labels = {i.split(":", 1)[0] for i in why["highlight"]}
     assert labels >= {"Answer", "Question", "Query", "Template", "Decision", "Evidence",
                       "SchemaElement"}  # fmt: skip
-    assert why["highlight"][0] == answer["id"] and "subgraph" not in why
-    drawn = {n["id"] for n in get(base, "/api/graph")["nodes"]}
-    assert set(why["highlight"]) <= drawn
+    assert why["highlight"][0] == answer["id"]
+    assert why["kept_as"] == [] and why["readings"] == []  # it came from a stored query
+    first = get(base, f"/api/why?answer={events(base)[0]['id'].split(':', 1)[1]}")
+    assert first["record"]["template"] is None and first["kept_as"] == [record["template"]]
 
 
 def test_why_for_a_refusal_and_an_ambiguous_answer_says_what_happened(base):
@@ -234,10 +285,11 @@ def test_why_for_a_refusal_and_an_ambiguous_answer_says_what_happened(base):
     refused = next(e for e in asked if e["path"] == "refused")["id"].split(":", 1)[1]
     assert get(base, f"/api/why?answer={refused}")["sentences"][0].startswith("Refused")
     ambiguous = next(e for e in asked if e["path"] == "ambiguous")["id"].split(":", 1)[1]
-    assert (
-        "read this question differently"
-        in get(base, f"/api/why?answer={ambiguous}")["sentences"][0]
-    )
+    unsure = get(base, f"/api/why?answer={ambiguous}")
+    assert "read this question differently" in unsure["sentences"][0]
+    assert [r["choice"] for r in unsure["readings"]] == ["1", "2"]
+    assert all(r["reading"] and r["query"].startswith("MATCH") and r["model"]
+               for r in unsure["readings"])  # fmt: skip
 
 
 def test_impact_counts_what_a_schema_property_and_its_label_reach(base):
@@ -258,8 +310,11 @@ def test_impact_counts_what_a_schema_property_and_its_label_reach(base):
 
 
 def test_template_detail_has_the_query_its_parameters_trust_and_evidence_trail(base):
-    template_id = get(base, "/api/graph")["templates"][0]["id"].split(":", 1)[1]
+    asked = events(base)
+    template_id = next(e for e in asked if e["path"] == "registry")["template"].split(":", 1)[1]
     detail = get(base, f"/api/template?id={template_id}")
+    assert detail["approved_from"] == [asked[0]["id"].split(":", 1)[1]]
+    assert all("note" in e for e in detail["elements"])
     assert detail["question"] == SCRIPT["first"]
     assert detail["cypher_text"].startswith("MATCH") and "$team" in detail["cypher_text"]
     assert {p["name"] for p in detail["parameters"]} >= {"team"}
@@ -267,7 +322,7 @@ def test_template_detail_has_the_query_its_parameters_trust_and_evidence_trail(b
         detail["trust"] == "medium" and detail["status"] == "approved" and detail["trust_reasons"]
     )
     assert [e["kind"] for e in detail["evidence"]] == ["agreement"]
-    assert detail["evidence"][0]["says"].startswith("Approved because two independently written")
+    assert detail["evidence"][0]["says"].startswith("Kept because two independently written")
     assert len(detail["served"]) == detail["usage_count"] >= 5
     assert all(isinstance(s["params"], dict) and s["question"] for s in detail["served"])
     assert {e["name"] for e in detail["elements"]} >= {"Employee", "Employee.role", "MEMBER_OF"}
@@ -306,10 +361,11 @@ def test_drift_shows_the_rename_and_the_demoted_template_only_on_the_changed_cop
     assert demoted["by"] == "schema-drift" and demoted["answers"] >= 1
     assert len(drifted["snapshots"]) == 2 and drifted["snapshots"][1]["previous"]
     assert drifted["live"]["changed"] is False  # the copy's snapshot already has the new schema
-    graph = get(base, "/api/graph?store=drift")
-    low = [n for n in graph["nodes"] if n["label"] == "Template" and n["trust"] == "low"]
-    assert [n["id"] for n in low] == [f"Template:{demoted['template']}"]
-    assert [n["name"] for n in graph["nodes"] if n.get("present") is False] == ["Employee.role"]
+    stale = get(base, f"/api/template?store=drift&id={demoted['template']}")
+    assert stale["trust"] == "low" and stale["status"] != "approved"
+    assert [e["name"] for e in stale["elements"] if not e["present"]] == ["Employee.role"]
+    gone = [f["name"] for f in get(base, "/api/fields?store=drift")["fields"] if not f["present"]]
+    assert gone == ["Employee.role"]
 
 
 def test_a_live_check_reports_a_change_the_store_has_not_recorded_yet(explorer):
@@ -321,34 +377,21 @@ def test_a_live_check_reports_a_change_the_store_has_not_recorded_yet(explorer):
     assert [t["question"] for t in live["would_demote"]] == [SCRIPT["first"]]
 
 
-def test_node_returns_properties_and_neighbours_and_search_finds_by_text(base):
-    found = get(base, "/api/search?q=HEADCOUNT")["results"]
-    assert {r["label"] for r in found} >= {"Question", "Template", "Step"}
-    assert get(base, "/api/search?q=employee.ro")["results"][0]["id"] == f"SchemaElement:{ROLE}"
-    assert get(base, "/api/search?q=")["results"] == []
-    question = next(r for r in found if r["label"] == "Question" and r["text"] == SCRIPT["first"])
-    node = get(base, f"/api/node?id={question['id']}")
-    assert node["label"] == "Question" and node["properties"]["text"] == question["text"]
-    assert {n["type"] for n in node["neighbours"]} >= {"GOT"}
-    assert all({"id", "label", "name", "type", "out"} <= set(n) for n in node["neighbours"])
-    assert node["highlight"][0] == question["id"]
-
-
 def test_unknown_things_are_json_errors_and_only_get_from_this_machine_is_answered(base):
     for path in ("/api/nope", "/api/why", "/api/why?answer=missing", "/api/template?id=x",
-                 "/api/plan?id=x", "/api/node?id=Settings:1", "/api/impact?element=a|b|c",
-                 "/api/graph?store=other", "/etc/passwd"):  # fmt: skip
+                 "/api/plan?id=x", "/api/graph", "/api/node?id=Question:1", "/api/search?q=a",
+                 "/api/impact?element=a|b|c", "/api/story?store=other", "/etc/passwd"):  # fmt: skip
         status, headers, body = fetch(base, path)
         assert status == 404 and headers["Content-Type"] == "application/json", path
         assert set(json.loads(body)) == {"error"}
     for method in ("POST", "PUT", "DELETE", "PATCH"):
-        assert fetch(base, "/api/graph", method=method)[0] == 405
-    assert fetch(base, "/api/graph", host="attacker.example")[0] == 403
+        assert fetch(base, "/api/story", method=method)[0] == 405
+    assert fetch(base, "/api/story", host="attacker.example")[0] == 403
     assert fetch(base, "/", host="attacker.example:8765")[0] == 403
 
 
-PATHS = ["/api/stores", "/api/graph", "/api/timeline", "/api/drift", "/api/search?q=role",
-         f"/api/impact?element={ROLE}"]  # fmt: skip
+PATHS = ["/api/stores", "/api/story", "/api/timeline", "/api/drift", "/api/fields", "/api/map",
+         "/api/live", "/api/progress", f"/api/impact?element={ROLE}"]  # fmt: skip
 
 
 def test_the_server_only_reads_and_holds_no_connection_between_requests(explorer, monkeypatch):
@@ -366,10 +409,10 @@ def test_the_server_only_reads_and_holds_no_connection_between_requests(explorer
         asked = events(url)
         answer = next(e for e in asked if e["path"] == "registry")["id"].split(":", 1)[1]
         plan = next(e for e in asked if e["kind"] == "compound")["id"].split(":", 1)[1]
-        template = get(url, "/api/graph")["templates"][0]["id"]
+        template = get(url, "/api/story")["stored"]
         for store in ("memory", "drift"):
             chosen = [f"/api/why?answer={answer}", f"/api/plan?id={plan}",
-                      f"/api/node?id={template}", f"/api/template?id={template[9:]}"]  # fmt: skip
+                      f"/api/template?id={template}"]  # fmt: skip
             for path in [*PATHS, *chosen]:
                 get(url, path + ("&" if "?" in path else "?") + f"store={store}")
         # each request closed its connection: a `.rl` file admits one at a time
@@ -394,8 +437,8 @@ def test_text_from_the_store_is_only_ever_data(tmp_path):
     )
     conn.close()
     with serving(Explorer((StoreRef("memory", HOSTILE, path),))) as url:
-        for route in ("/api/stores", "/api/graph", "/api/timeline", "/api/why?answer=a1",
-                      "/api/node?id=Question:q1", "/api/node?id=Answer:a1", "/api/search?q=script",
+        for route in ("/api/stores", "/api/story", "/api/timeline", "/api/why?answer=a1",
+                      "/api/fields", "/api/map", "/api/live", "/api/progress",
                       "/api/drift", "/api/why?answer=" + quote(HOSTILE),
                       "/api/impact?element=" + quote("g|label|" + HOSTILE)):  # fmt: skip
             status, headers, body = fetch(url, route)
@@ -403,8 +446,11 @@ def test_text_from_the_store_is_only_ever_data(tmp_path):
             assert headers["X-Content-Type-Options"] == "nosniff"
             assert b"<" not in body and b">" not in body and b"&" not in body, route
         assert get(url, "/api/timeline")["events"][0]["question"] == HOSTILE
-        assert get(url, "/api/node?id=Question:q1")["properties"]["text"] == HOSTILE
-        assert get(url, "/api/search?q=onerror")["results"][0]["text"] == HOSTILE
+        assert get(url, "/api/why?answer=a1")["record"]["question"] == HOSTILE
+        hostile = get(url, "/api/impact?element=" + quote("g|label|" + HOSTILE))
+        assert hostile["element"]["name"] == HOSTILE
+        status, refused = post(url, "/api/ask", {"question": HOSTILE})
+        assert status == 403 and "<" not in json.dumps(refused)
         assert get(url, "/api/stores")["stores"][0]["label"] == HOSTILE
     script = page().decode()
     for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(",
@@ -446,7 +492,13 @@ def test_the_shipped_page_is_one_self_contained_well_formed_file(tmp_path):
     assert 'fetch("/api/stores")' in html and "fetch(`/api/${path}?${query}`" in html
     assert html.count("fetch(") == 2
     assert "prefers-color-scheme: dark" in html and 'data-theme="dark"' in html
-    assert ":focus-visible" in html
+    assert ":focus-visible" in html and "prefers-reduced-motion" in html and ":hover::" not in html
+    for word in ("governance", "Approved", "approval", "\u2014", "text-transform: uppercase"):
+        assert word not in html, word
+    for view in ("#/story/1", "#/ask", "#/questions", "#/breaks", "#/map"):
+        assert f'href="{view}"' in html, view  # every view is a link: reachable and linkable
+    assert html.index('href="#/story/1"') < html.index('href="#/map"')  # the story comes first
+    assert '"Content-Type": "application/json"' in html and html.count('method: "POST"') == 1
     node = shutil.which("node")
     if node:
         script = tmp_path / "page.js"
@@ -471,40 +523,7 @@ def test_ui_dry_run_starts_nothing_and_a_missing_store_is_one_line(
     assert "--demo" in capsys.readouterr().err
 
 
-def test_grouping_and_call_counting_are_pure_and_keep_every_node_accounted_for():
-    nodes = [{"label": "Template", "id": "t1", "p": {"canonical": "Q?", "at": "1"}}]
-    rels = []
-    for i in range(30):
-        nodes += [
-            {"label": "Question", "id": f"q{i}", "p": {"text": f"question {i}", "at": f"2{i:02}"}},
-            {"label": "Answer", "id": f"a{i}", "p": {"status": "answered", "at": f"3{i:02}"}},
-            {
-                "label": "Query",
-                "id": f"x{i}",
-                "p": {"text": "MATCH (n) RETURN n", "at": f"3{i:02}"},
-            },
-        ]
-        rels += [
-            {"from_label": "Question", "from_id": f"q{i}", "type": "GOT", "to_label": "Answer",
-             "to_id": f"a{i}", "p": {}},
-            {"from_label": "Answer", "from_id": f"a{i}", "type": "FROM_QUERY", "to_label": "Query",
-             "to_id": f"x{i}", "p": {}},
-        ]  # fmt: skip
-        if i < 20:
-            rels.append({"from_label": "Query", "from_id": f"x{i}", "type": "INSTANCE_OF",
-                         "to_label": "Template", "to_id": "t1", "p": {}})  # fmt: skip
-    out = views.graph({"Template": 1, "Question": 30, "Answer": 30, "Query": 30}, nodes, rels,
-                      max_nodes=50)  # fmt: skip
-    counts = {n["id"]: n["group"]["count"] for n in out["nodes"] if "group" in n}
-    assert counts == {
-        "group:Question:Template:t1": 20, "group:Answer:Template:t1": 20,
-        "group:Query:Template:t1": 20, "group:Question:-": 10, "group:Answer:-": 10,
-        "group:Query:-": 10,
-    }  # fmt: skip
-    bundled = {(e["s"], e["t"]): e["n"] for e in out["edges"]}
-    assert bundled[("group:Query:Template:t1", "Template:t1")] == 20
-    whole = views.graph({"Template": 1}, nodes, rels, max_nodes=500)
-    assert whole["aggregated"] is False and len(whole["nodes"]) == 91
+def test_call_counting_is_pure_and_counts_one_decision_call_once():
     judgments = [
         {"at": "5", "kind": "choice", "method": "model", "model": "m", "latency_s": 0.25},
         {"at": "6", "kind": "choice", "method": "model", "model": "m", "latency_s": 0.25},
@@ -515,3 +534,170 @@ def test_grouping_and_call_counting_are_pure_and_keep_every_node_accounted_for()
     assert views._calls(judgments, "5", "8") == {
         "decide_calls": 1, "writer_calls": 1, "model_s": 2.25,
     }  # fmt: skip
+
+
+# ---------------------------------------------------------------------------- live asks
+
+
+@pytest.fixture
+def asking(explorer, tmp_path):
+    """An explorer with live asks on: a copy of the demo graph, a new empty memory store and
+    the scripted provider. Yields (base url, explorer, provider, data file)."""
+    data = tmp_path / "company.rl"
+    shutil.copy(explorer.stores[0].data, data)
+    fake = FakeProvider(decide, write)
+
+    def opener():
+        settings = recording.ask_settings(load_settings())
+        return Session(open_graph(data, notes=False), Ledger.open(tmp_path / "memory.rl"), fake,
+                       settings)  # fmt: skip
+
+    questions = [{"question": SCRIPT["first"], "hint": "a first ask"}]
+    live = Live(opener, suggested=questions)
+    served = Explorer((StoreRef("memory", "Live", tmp_path / "memory.rl", data),), live=live)
+    try:
+        with serving(served) as url:
+            yield url, served, fake, data
+    finally:
+        live.close()
+
+
+def test_a_live_ask_runs_the_pipeline_and_the_next_similar_one_is_served_from_memory(asking):
+    url, served, fake, data = asking
+    before = hashlib.sha256(data.read_bytes()).hexdigest()
+    status = get(url, "/api/live")
+    assert status["enabled"] is True and status["stores"] == ["company"] and status["asked"] == []
+    assert status["suggested"] == [{"question": SCRIPT["first"], "hint": "a first ask"}]
+    assert get(url, "/api/timeline")["events"] == [] and get(url, "/api/story")["first"] is None
+    assert get(url, "/api/map")["kinds"][0]["label"] == "SchemaElement"  # the first snapshot
+    code, first = post(url, "/api/ask", {"question": SCRIPT["first"]})
+    assert code == 200 and first["outcome"]["status"] == "answered"
+    assert first["outcome"]["path"] == "writer" and first["outcome"]["rows"]
+    assert first["id"] == f"Answer:{first['outcome']['answer_id']}" and first["wall_s"] > 0
+    assert len(fake.generate_calls) == 2
+    code, again = post(url, "/api/ask", {"question": SCRIPT["paraphrase"]})
+    assert code == 200 and again["outcome"]["path"] == "registry"
+    assert again["outcome"]["template_id"] == first["outcome"]["template_id"]
+    assert len(fake.generate_calls) == 2  # no writer for the second
+    asked = get(url, "/api/timeline")["events"]
+    assert [e["id"] for e in asked] == [first["id"], again["id"]]
+    assert [e["group"] for e in asked] == ["written", "memory"]
+    story = get(url, "/api/story")
+    assert (story["first"], story["again"], story["change"]) == (0, 1, None)
+    template = get(url, f"/api/template?id={story['stored']}")
+    assert template["approved_from"] == [first["outcome"]["answer_id"]]
+    status = get(url, "/api/live")
+    assert [a["id"] for a in status["asked"]] == [first["id"], again["id"]]
+    assert status["spent_usd"] == again["spent_usd"] == sum(e["cost_usd"] for e in asked)
+    assert get(url, "/api/progress") == {"busy": False, "steps": []}
+    assert get(url, "/api/drift")["live"] is None  # the session holds the data graph open
+    steps = served.live.session.provider.steps()
+    assert steps and all(s["done"] and s["kind"] in ("decide", "write") for s in steps)
+    assert hashlib.sha256(data.read_bytes()).hexdigest() == before  # the data graph is only read
+
+
+def test_a_live_ambiguous_ask_returns_both_readings_and_resolve_serves_the_chosen_one(asking):
+    url, _, _, _ = asking
+    code, unsure = post(url, "/api/ask", {"question": SCRIPT["ambiguous"]["question"]})
+    assert code == 200 and unsure["outcome"]["status"] == "ambiguous"
+    assert [c["choice"] for c in unsure["outcome"]["candidates"]] == ["1", "2"]
+    answer_id = unsure["outcome"]["answer_id"]
+    assert len(get(url, f"/api/why?answer={answer_id}")["readings"]) == 2
+    code, chosen = post(url, "/api/resolve", {"answer_id": answer_id, "choice": "1"})
+    assert code == 200 and chosen["outcome"]["status"] == "answered"
+    assert chosen["outcome"]["trust"] == "high"
+    assert [e["path"] for e in get(url, "/api/timeline")["events"]] == ["ambiguous", "resolved"]
+    code, twice = post(url, "/api/resolve", {"answer_id": answer_id, "choice": "2"})
+    assert code == 422 and "already resolved" in twice["error"]
+    code, refused = post(url, "/api/ask", {"question": SCRIPT["unanswerable"]})
+    assert code == 200 and refused["outcome"]["status"] == "refused"
+
+
+def test_live_posts_are_json_same_origin_and_refused_plainly_otherwise(asking, base):
+    url, _, fake, _ = asking
+    ask = {"question": SCRIPT["first"]}
+    for headers in (
+        {"Content-Type": "application/json"},  # no Origin
+        {"Origin": "http://attacker.example", "Content-Type": "application/json"},
+        {"Origin": url.replace("http", "https"), "Content-Type": "application/json"},
+    ):
+        status, _, body = fetch(url, "/api/ask", method="POST", body=ask, headers=headers)
+        assert status == 403 and set(json.loads(body)) == {"error"}, headers
+    assert post(url, "/api/ask", ask, **{"Content-Type": "text/plain"})[0] == 415
+    assert (
+        post(url, "/api/ask", ask, **{"Content-Type": "application/x-www-form-urlencoded"})[0]
+        == 415
+    )
+    assert post(url, "/api/ask", {"question": "x" * (explorer_server.MAX_BODY + 1)})[0] == 415
+    origin = {"Origin": url, "Content-Type": "application/json"}
+    assert fetch(url, "/api/ask", method="POST", body=b"{not json", headers=origin)[0] == 400
+    assert fetch(url, "/api/ask", method="POST", body=b"[1]", headers=origin)[0] == 400
+    assert post(url, "/api/ask", {"question": "  "})[0] == 422
+    assert post(url, "/api/ask", {"question": 7})[0] == 422
+    assert post(url, "/api/ask", {"question": "x" * (explorer_live.MAX_QUESTION + 1)})[0] == 422
+    assert fetch(url, "/api/timeline", method="POST", body=ask, headers=origin)[0] == 405
+    status, _, _ = fetch(url, "/api/ask", method="POST", body=ask, headers=origin,
+                         host="attacker.example")  # fmt: skip
+    assert status == 403
+    assert fake.decide_calls == [] and fake.generate_calls == []  # nothing above reached a model
+    # an explorer with no data graph or no keys answers the same endpoints with the reason
+    status, off = post(base, "/api/ask", ask)
+    assert status == 403 and "--store" in off["error"]
+    assert get(base, "/api/live")["enabled"] is False
+
+
+def test_without_keys_the_box_is_off_and_names_the_variables_and_a_cap_stops_asks(explorer):
+    missing = Live(lambda: pytest.fail("nothing is opened without keys"),
+                   missing=["OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"])  # fmt: skip
+    status = missing.status()
+    assert status["enabled"] is False and status["suggested"] == []
+    assert "OPENROUTER_API_KEY and ANTHROPIC_API_KEY are not set" in status["why_off"]
+    with pytest.raises(explorer_live.LiveOff, match="OPENROUTER_API_KEY"):
+        missing.ask(SCRIPT["first"])
+    with serving(Explorer(explorer.stores, live=missing)) as url:
+        status, body = post(url, "/api/ask", {"question": SCRIPT["first"]})
+        assert status == 403 and "ANTHROPIC_API_KEY" in body["error"]
+        assert get(url, "/api/story")["first"] == 0  # the replayed story still reads
+    one = Live(lambda: pytest.fail("not opened"), missing=["ANTHROPIC_API_KEY"])
+    assert "ANTHROPIC_API_KEY is not set. Put it in .env" in one.why_off()
+
+
+def test_the_spend_cap_refuses_further_asks_with_a_clear_message(explorer, tmp_path):
+    data = tmp_path / "company.rl"
+    shutil.copy(explorer.stores[0].data, data)
+    fake = FakeProvider(decide, write)
+
+    def opener():
+        return Session(open_graph(data, notes=False), Ledger.open(tmp_path / "memory.rl"), fake,
+                       recording.ask_settings(load_settings()))  # fmt: skip
+
+    live = Live(opener, cap_usd=0.25)
+    try:
+        with serving(
+            Explorer((StoreRef("memory", "Live", tmp_path / "m.rl", data),), live=live)
+        ) as url:
+            assert post(url, "/api/ask", {"question": SCRIPT["first"]})[0] == 200
+            live.spent_usd = 0.25  # as if the session's asks had cost this much
+            status, body = post(url, "/api/ask", {"question": SCRIPT["paraphrase"]})
+            assert status == 429 and "$0.25" in body["error"] and "cap" in body["error"]
+            assert get(url, "/api/live")["cap_usd"] == 0.25
+            assert len(get(url, "/api/timeline")["events"]) == 1  # the refused ask ran nothing
+    finally:
+        live.close()
+
+
+def test_suggested_questions_come_from_the_loaded_schema(explorer):
+    graph = open_graph(explorer.stores[0].data, notes=False)
+    try:
+        made = explorer_live.suggestions(graph.schema)
+    finally:
+        graph.conn.close()
+    assert 3 <= len(made) <= 6 and all(s["question"] and s["hint"] for s in made)
+    assert len({s["question"] for s in made}) == len(made)
+    first, second = made[0]["question"], made[1]["question"]
+    assert first != second and first.split("“")[0] == second.split("“")[0]  # only the value differs
+    names = set(graph.schema.labels) | set(graph.schema.relationship_types)
+    assert all(any(name in s["question"] for name in names) for s in made[:-1])
+    assert made[-1]["hint"] == "the data cannot answer this"
+    empty = explorer_live.suggestions(type(graph.schema)(graph="g"))
+    assert [s["hint"] for s in empty] == ["the data cannot answer this"]

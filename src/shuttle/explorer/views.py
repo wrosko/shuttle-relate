@@ -1,23 +1,18 @@
 """Shapes for the explorer: pure functions from what `shuttle.graph.explore` reads to the
 JSON the page draws. No I/O, no Cypher.
 
-Node ids on the wire are "<Label>:<id>" (a schema element's id is its key). Everything text
-taken from the store is passed through as data; the page never treats it as markup.
+Ids on the wire are "<Label>:<id>". All text taken from the store is passed through as data;
+the page never treats it as markup.
 """
 
 from __future__ import annotations
 
 import json
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-MAX_NODES = 1200  # above this many drawn nodes the graph is grouped per template
-MAX_SCHEMA = 600  # above this many schema elements only the ones in use stay individual
-KEEP_TEMPLATES = 40  # templates kept as their own node in a grouped graph (most used first)
-SAMPLE = 25  # members listed for a group
 WRITTEN, MEMORY, REFUSED = "written", "memory", "refused"
-NO_TEMPLATE = "-"
 
 
 def ref(label: str, node_id: str) -> str:
@@ -29,237 +24,8 @@ def split_ref(text: str) -> tuple[str, str]:
     return label, node_id
 
 
-def _short(text: Any, limit: int = 96) -> str:
-    words = " ".join(str(text or "").split())
-    return words if len(words) <= limit else words[: limit - 1] + "…"
-
-
 def _writer(by: Any) -> str:
     return str(by or "").removeprefix("writer:")
-
-
-def summary(label: str, p: Mapping[str, Any]) -> dict[str, Any]:
-    """The few fields of a node the graph view needs: a display name and what styles it."""
-    if label == "Question":
-        return {"name": _short(p.get("text")), "at": p.get("at")}
-    if label == "Answer":
-        status = p.get("status") or ""
-        name = f"{status} · {p['trust']}" if p.get("trust") else status
-        return {"name": name, "at": p.get("at"), "status": status, "trust": p.get("trust") or "",
-                "path": p.get("path") or "", "reused": bool(p.get("reused")),
-                "rows": p.get("row_count") or 0}  # fmt: skip
-    if label == "Decision":
-        generated = p.get("kind") == "generate"
-        choice = "query written" if generated else _short(p.get("choice"), 28)
-        who = _writer(p.get("model")) if generated else p.get("slot")
-        return {"name": f"{who}: {choice}", "at": p.get("at"), "kind": p.get("kind") or "",
-                "method": p.get("method") or "", "model": p.get("model") or "",
-                "probability": p.get("probability")}  # fmt: skip
-    if label == "Query":
-        return {"name": _short(p.get("text"), 60), "at": p.get("at"),
-                "source": p.get("source") or ""}  # fmt: skip
-    if label == "Template":
-        return {"name": _short(p.get("canonical")), "at": p.get("at"),
-                "written_by": _writer(p.get("proposed_by"))}  # fmt: skip
-    if label == "Evidence":
-        return {"name": _short(f"{p.get('kind')} by {p.get('by') or '?'}", 60), "at": p.get("at"),
-                "kind": p.get("kind") or ""}  # fmt: skip
-    if label == "SchemaElement":
-        return {"name": p.get("name") or "", "at": p.get("seen_at") or "",
-                "kind": p.get("kind") or "", "present": p.get("present") is not False}  # fmt: skip
-    if label == "Plan":
-        return {"name": f"{p.get('kind') or ''} plan · {p.get('status') or ''}",
-                "at": p.get("at"), "status": p.get("status") or ""}  # fmt: skip
-    if label == "Step":
-        return {"name": _short(f"{p.get('ord')}. {p.get('text')}"), "at": "",
-                "status": p.get("status") or "", "ord": p.get("ord")}  # fmt: skip
-    return {"name": label, "at": p.get("at") or ""}
-
-
-def _drawn(
-    nodes: Sequence[Mapping[str, Any]],
-    relationships: Sequence[Mapping[str, Any]],
-    trust: Mapping[str, str] | None = None,
-) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    drawn: dict[str, dict[str, Any]] = {}
-    for row in nodes:
-        key = ref(row["label"], row["id"])
-        drawn[key] = {"id": key, "label": row["label"], **summary(row["label"], row["p"])}
-        if row["label"] == "Template" and trust:
-            drawn[key]["trust"] = trust.get(row["id"], "")
-    edges = [
-        {"s": ref(r["from_label"], r["from_id"]), "t": ref(r["to_label"], r["to_id"]),
-         "type": r["type"], **({"reused": True} if r["p"].get("reused") else {})}
-        for r in relationships
-    ]  # fmt: skip
-    edges = [e for e in edges if e["s"] in drawn and e["t"] in drawn]
-    _derive(drawn, edges)
-    return drawn, edges
-
-
-def subgraph(
-    nodes: Sequence[Mapping[str, Any]],
-    relationships: Sequence[Mapping[str, Any]],
-    ids: Sequence[str],
-    trust: Mapping[str, str] | None = None,
-    *,
-    limit: int = 400,
-) -> dict[str, Any]:
-    """The nodes named by `ids` (at most `limit`), the queries and steps that join two of
-    them, and the relationships among those: what a selection touches, for a store too large
-    to draw whole."""
-    drawn, edges = _drawn(nodes, relationships, trust)
-    wanted = [key for key in dict.fromkeys(ids) if key in drawn]
-    keep = set(wanted[:limit])
-    near: dict[str, set[str]] = defaultdict(set)
-    for e in edges:
-        near[e["s"]].add(e["t"])
-        near[e["t"]].add(e["s"])
-    for key, node in drawn.items():
-        if key in keep or node["label"] not in ("Query", "Step"):
-            continue
-        labels = {drawn[other]["label"] for other in near[key] if other in keep}
-        if "Answer" in labels and labels & {"Template", "Plan"}:
-            keep.add(key)
-    return {
-        "nodes": sorted((drawn[k] for k in keep), key=lambda n: (n.get("at") or "", n["id"])),
-        "edges": [e for e in edges if e["s"] in keep and e["t"] in keep],
-        "truncated": len(wanted) > limit,
-    }
-
-
-def graph(
-    counts: Mapping[str, int],
-    nodes: Sequence[Mapping[str, Any]],
-    relationships: Sequence[Mapping[str, Any]],
-    trust: Mapping[str, str] | None = None,
-    *,
-    max_nodes: int = MAX_NODES,
-) -> dict[str, Any]:
-    """The memory store as drawable nodes and edges; grouped per template when it is large.
-
-    `trust` maps template ids to their computed trust level."""
-    drawn, edges = _drawn(nodes, relationships, trust)
-    out: dict[str, Any] = {
-        "counts": dict(counts),
-        "total": sum(counts.values()),
-        "drawn": len(drawn),
-        "aggregated": False,
-        "note": "",
-    }
-    if len(drawn) > max_nodes:
-        shown, edges = aggregate(drawn, edges)
-        out["aggregated"] = True
-        out["note"] = (
-            f"This store has {len(drawn):,} nodes, more than the {max_nodes:,} drawn one by one. "
-            "Questions, answers, queries, decisions and steps are grouped by the stored query "
-            "(template) they lead to. Select a group to list its members, or search to open one."
-        )
-        drawn = shown
-    out["nodes"] = sorted(drawn.values(), key=lambda n: (n.get("at") or "", n["id"]))
-    out["edges"] = edges
-    return out
-
-
-def _derive(drawn: dict[str, dict[str, Any]], edges: Sequence[Mapping[str, Any]]) -> None:
-    """Fields that come from relationships: a property's owner, whether a schema element is in
-    use, when a step happened and how often a template was used."""
-    plan_of: dict[str, str] = {}
-    for e in edges:
-        source, target = drawn[e["s"]], drawn[e["t"]]
-        if e["type"] == "PROPERTY_OF":
-            source["owner"] = e["t"]
-        elif e["type"] == "USES":
-            target["used"] = True
-        elif e["type"] == "INSTANCE_OF":
-            target["uses"] = target.get("uses", 0) + 1
-        elif e["type"] == "HAS_STEP":
-            plan_of[e["t"]] = e["s"]
-        elif e["type"] == "ANSWERED_BY":
-            source["at"] = max(source.get("at") or "", target.get("at") or "")
-    for step, plan in plan_of.items():
-        drawn[step]["at"] = drawn[step].get("at") or drawn[plan].get("at") or ""
-    for node in list(drawn.values()):
-        if node.get("used") and node.get("owner") in drawn:
-            drawn[node["owner"]]["used_inside"] = True
-
-
-def _anchors(drawn: Mapping[str, Mapping[str, Any]], edges: Sequence[Mapping[str, Any]]) -> dict:
-    """For every node that is not a template or schema element, the template it leads to."""
-    out: dict[str, str] = {}
-    by_type: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    for e in edges:
-        by_type[e["type"]].append((e["s"], e["t"]))
-    for source, target in by_type["INSTANCE_OF"] + by_type["ABOUT"] + by_type["ROUTED_TO"]:
-        out[source] = target
-    for kind, forward in (
-        ("FROM_QUERY", True),  # answer -> its query's template
-        ("GOT", True),  # question -> its answer's template
-        ("USED", False),  # decision <- the answer that used it
-        ("PRODUCED", True),  # decision -> the query it produced
-        ("HAS_DECISION", False),  # decision <- its question
-        ("ANSWERED_BY", True),  # step -> its answer
-        ("COMPILED_TO", False),  # query <- its question
-    ):
-        for source, target in by_type[kind]:
-            known, unknown = (target, source) if forward else (source, target)
-            if unknown not in out and known in out:
-                out[unknown] = out[known]
-    return out
-
-
-def aggregate(
-    drawn: Mapping[str, dict[str, Any]], edges: Sequence[Mapping[str, Any]]
-) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    """Group a large graph: templates and schema elements stay, everything else becomes one
-    node per (kind, template it leads to) with a member count and a sample of members."""
-    templates = sorted(
-        (n for n in drawn.values() if n["label"] == "Template"),
-        key=lambda n: (-n.get("uses", 0), n["id"]),
-    )
-    kept = {n["id"] for n in templates[:KEEP_TEMPLATES]}
-    schema = [n for n in drawn.values() if n["label"] == "SchemaElement"]
-    if len(schema) > MAX_SCHEMA:
-        kept |= {n["id"] for n in schema if n.get("used") or n.get("used_inside")}
-    else:
-        kept |= {n["id"] for n in schema}
-    anchors = _anchors(drawn, edges)
-    place: dict[str, str] = {}
-    groups: dict[str, dict[str, Any]] = {}
-    for key, node in drawn.items():
-        if key in kept:
-            place[key] = key
-            continue
-        if node["label"] in ("Template", "SchemaElement"):
-            anchor = "other"
-        else:
-            anchor = anchors.get(key, NO_TEMPLATE)
-            anchor = anchor if anchor in kept else NO_TEMPLATE
-        group_id = f"group:{node['label']}:{anchor}"
-        group = groups.setdefault(
-            group_id,
-            {"id": group_id, "label": node["label"], "at": node.get("at") or "",
-             "group": {"count": 0, "sample": [], "template": anchor}},
-        )  # fmt: skip
-        group["group"]["count"] += 1
-        group["at"] = min(group["at"], node.get("at") or "") if group["at"] else node.get("at")
-        if len(group["group"]["sample"]) < SAMPLE:
-            group["group"]["sample"].append({"id": key, "name": node["name"]})
-        place[key] = group_id
-    for group in groups.values():
-        word = group["label"].lower() + ("s" if group["group"]["count"] != 1 else "")
-        group["name"] = f"{group['group']['count']:,} {word}"
-    shown = {key: dict(node) for key, node in drawn.items() if key in kept}
-    for node in shown.values():
-        if node.get("owner") not in shown:
-            node.pop("owner", None)
-    shown.update(groups)
-    bundled: Counter[tuple[str, str, str]] = Counter()
-    for e in edges:
-        source, target = place[e["s"]], place[e["t"]]
-        if source != target:
-            bundled[(source, target, e["type"])] += 1
-    return shown, [{"s": s, "t": t, "type": kind, "n": n} for (s, t, kind), n in bundled.items()]
 
 
 # ---------------------------------------------------------------------------- ask timeline
@@ -387,12 +153,12 @@ def _models(by: str) -> str:
 def evidence_sentence(kind: str, by: str, note: str = "") -> str:
     """One piece of evidence about a stored query, in plain language."""
     if kind == "agreement":
-        return (f"Approved because two independently written queries returned the same result "
+        return (f"Kept because two independently written queries returned the same result "
                 f"({_models(by)}).")  # fmt: skip
     if kind == "caller":
         return "The calling agent chose this reading when the question was ambiguous."
     if kind == "approval":
-        return f"Approved by {by or 'a named approver'}."
+        return f"Confirmed by {by or 'a named person'}."
     if kind == "checked":
         return "A later reuse passed the result check."
     if kind == "check_failed":
@@ -419,7 +185,7 @@ def why(found: Mapping[str, Any], answer_id: str) -> dict[str, Any]:
     elif status == "ambiguous":
         says.append(
             "The two writers read this question differently, so both readings were returned "
-            "and the caller was asked to choose. Nothing was approved."
+            "and the caller was asked to choose. Nothing was kept yet."
         )
     elif record["path"] == "registry":
         says.append(
@@ -440,9 +206,13 @@ def why(found: Mapping[str, Any], answer_id: str) -> dict[str, Any]:
     says += [evidence_sentence(e["kind"], e["by"] or "", e["note"] or "")
              for e in record["evidence"]]  # fmt: skip
     if record["template"]:
-        says.append(f"The stored query has answered {record['template_answers']} question(s).")
+        n = record["template_answers"]
+        says.append(f"The stored query has answered {n} question{'' if n == 1 else 's'}.")
     if judged:
-        says.append(f"{judged} model judgment(s) chose the stored query or filled its values.")
+        says.append(
+            f"{judged} judgment{'' if judged == 1 else 's'} by a small decision model "
+            f"{'was' if judged == 1 else 'were'} recorded on the way."
+        )
     for d in decisions:
         if d["method"] == "human":
             says.append(f"A person set {d['slot']} to “{d['choice']}”; that outranks the model.")
@@ -458,7 +228,7 @@ def why(found: Mapping[str, Any], answer_id: str) -> dict[str, Any]:
     if record["replaces"]:
         says.append("It replaces an earlier answer, which is kept.")
     for plan in record["plans"]:
-        says.append(f"Step {plan['step']} of the compound question “{plan['question']}”.")
+        says.append(f"Step {plan['step']} of the multi-step question “{plan['question']}”.")
     gone = [e["name"] for e in record["schema_elements"] if not e["present"]]
     if gone:
         says.append(f"The graph no longer has {', '.join(gone)}: this query is not served now.")
@@ -473,6 +243,7 @@ def why(found: Mapping[str, Any], answer_id: str) -> dict[str, Any]:
     return {
         "record": {**record, "params": json.loads(params) if params else {}},
         "sentences": says,
+        "readings": list(found.get("readings", [])),
         "ids": {key: value for key, value in context.items()},
         "highlight": list(dict.fromkeys(ids)),
     }
@@ -532,12 +303,104 @@ def plan(found: Mapping[str, Any], plan_id: str) -> dict[str, Any]:
     }
 
 
-def properties(p: Mapping[str, Any], limit: int = 1500) -> dict[str, Any]:
-    """A node's properties for display: long text cut, with its full length kept."""
-    out: dict[str, Any] = {}
-    for key in sorted(p):
-        value = p[key]
-        if isinstance(value, str) and len(value) > limit:
-            value = value[:limit] + f"… ({len(p[key]):,} characters in all)"
-        out[key] = value
-    return out
+def disagreement(events: Sequence[Mapping[str, Any]]) -> tuple[int | None, int | None]:
+    """The first question the two writers read differently and that was later settled: its
+    position and the position of the answer that settled it. (None, None) when there is none."""
+    for i, event in enumerate(events):
+        if event["path"] != "ambiguous":
+            continue
+        for j in range(i + 1, len(events)):
+            if events[j]["path"] == "resolved" and events[j]["question"] == event["question"]:
+                return i, j
+    return None, None
+
+
+def story(
+    events: Sequence[Mapping[str, Any]],
+    kept: Sequence[str],
+    fields: Sequence[Mapping[str, Any]],
+    change: Mapping[str, Any] | None,
+    settled_as: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Which parts of this store tell the story, chosen by structure and never by text: the
+    first question two writers answered (`first`, a position in `events`), the stored query it
+    was kept as, the first later question served from that stored query (`again`), and a field
+    that stored query reads (the one a recorded schema change removed, when there is one).
+    Also the first settled disagreement (`disagreed`, `settled`) and, given the stored query
+    the settled reading was kept as, the first later question it served (`same`)."""
+    disagreed, settled = disagreement(events)
+    same = None
+    if settled is not None and settled_as:
+        same = next(
+            (i for i, e in enumerate(events)
+             if i > settled and e["path"] == "registry"
+             and e["template"] == ref("Template", settled_as[0])),
+            None,
+        )  # fmt: skip
+    first = next(
+        (i for i, e in enumerate(events) if e["path"] == "writers" and e["status"] == "answered"),
+        None,
+    )
+    stored = kept[0] if kept and first is not None else ""
+    again = None
+    if stored:
+        again = next(
+            (i for i, e in enumerate(events)
+             if i > first and e["path"] == "registry" and e["template"] == ref("Template", stored)),
+            None,
+        )  # fmt: skip
+    read = [f for f in fields if stored in f["templates"]] or list(fields)
+    gone = {r["from"] for r in (change or {}).get("renamed", [])}
+    gone |= set((change or {}).get("removed", []))
+    chosen = (
+        [f for f in read if f["name"] in gone]
+        or [f for f in read if f["kind"] == "property"]
+        or read
+    )
+    field = chosen[0]["name"] if chosen else ""
+    return {
+        "first": first,
+        "again": again,
+        "disagreed": disagreed,
+        "settled": settled,
+        "same": same,
+        "stored": stored,
+        "field": field,
+        "change": change if change and field in gone else None,
+    }
+
+
+def change(key: str, label: str, record: Mapping[str, Any]) -> dict[str, Any] | None:
+    """A store's drift record as the story's "then the schema changed" beat; None when that
+    store recorded no removed element."""
+    if not record["retired"]:
+        return None
+    renamed = [
+        {"from": e["name"], "to": new["name"], "overlap": new["overlap"]}
+        for e in record["retired"]
+        for new in e["renamed_to"]
+    ]
+    moved = {r["from"] for r in renamed}
+    return {
+        "store": key,
+        "label": label,
+        "renamed": renamed,
+        "removed": [e["name"] for e in record["retired"] if e["name"] not in moved],
+        "added": [e["name"] for e in record["added"]],
+        "stopped": [
+            {"template": e["template"], "question": e["question"], "answers": e["answers"],
+             "note": e["note"] or ""}
+            for e in record["demoted"]
+        ],
+    }  # fmt: skip
+
+
+def memory_map(counts: Mapping[str, int], shape: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The memory store's own shape: nodes per label and relationships per (label, type,
+    label)."""
+    return {
+        "kinds": [{"label": label, "count": n} for label, n in counts.items()],
+        "links": [dict(row) for row in shape],
+        "nodes": sum(counts.values()),
+        "relationships": sum(row["n"] for row in shape),
+    }
