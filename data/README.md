@@ -12,6 +12,8 @@ dataset, and any resemblance to real entities is coincidence.
 | `company-small.jsonl.gz` | portable dump of the small-scale graph (5,098 nodes, 9,250 relationships), with index and constraint statements and verification hashes | about 0.15 MB |
 | `questions.jsonl` | 451 answerable questions with gold read-only Cypher, 75 shapes, plus 32 unanswerable ones (`answerable: false`) | about 0.33 MB |
 | `SCHEMA.md` | labels, properties and relationship types | |
+| `demo/script.json` | the questions of the nine-step demo (`shuttle demo run`) | under 1 kB |
+| `demo/decisions.jsonl`, `demo/generations.jsonl`, `demo/manifest.json` | the recorded demo run: 16 decision-model calls, 4 writer calls, and the result of every step | about 33 kB |
 
 `.rl` stores (`data/company.rl`) are built locally and git-ignored, as are results and any other
 generated files.
@@ -33,6 +35,33 @@ uv run shuttle store dump data/company.rl --out data/company-small.jsonl.gz --na
 The same seed and scale always give the same graph (checked in `tests/test_demo.py`). "Now" is
 fixed at 2026-12-01; the generator never reads the clock.
 
+## The recorded demo run
+
+`demo/` holds what replay mode needs: each model call the scenario made, with its original
+cost, latency and token usage, and a manifest with the models, the settings and the facts each
+step produced. Replay runs the pipeline again on a new memory store, serves every model call
+from these files and compares each step with the manifest. It holds model output about the
+synthetic graph only: no key, no personal data.
+
+How the shipped recording was made (2026-12-09):
+
+```sh
+uv run shuttle demo record --cached-writers
+```
+
+- The 16 decision calls (`google/gemini-decision-1`, OpenRouter) were made by that run.
+- The 4 writer calls are real `claude-opus-5-5` and `claude-haiku-5-5` responses to the same
+  prompts, byte for byte, recorded earlier the same day by `scripts/stream.py` and served from
+  its response cache. `--cached-writers` makes no Anthropic call: a writer prompt the cache
+  lacks leaves its step marked "not recorded" rather than filled in. Their cost and latency are
+  those of the original calls (which read the prompt cache).
+
+To record everything afresh with your own keys (a few cents; calls are cached in
+`~/.cache/shuttle-demo`, spend cap $0.50): `uv run shuttle demo record`. Record again after
+any change to a prompt, a decision state or `demo/script.json`; `tests/test_demo_run.py`
+replays the shipped recording and fails otherwise.
+
 ## Licence
 
-Same as the repository.
+Apache-2.0, the same as the repository (see `../LICENSE`). The data is synthetic and may be
+used under that licence.

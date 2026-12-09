@@ -252,6 +252,38 @@ class CachedGenerations(LocalEmbedding):
         )
 
 
+class Metered(LocalEmbedding):
+    """Counts what passes through: calls by verb, their cost and the time the models took
+    (as each result reports it, so a recorded call counts its original latency). `take()`
+    returns the totals since the last `take()`."""
+
+    def __init__(self, inner: Provider):
+        self._inner = inner
+        self.name = inner.name
+        self._totals = {"decide": 0, "generate": 0, "cost_usd": 0.0, "model_s": 0.0}
+
+    def decide(self, state: str, questions: tuple[DecisionQuestion, ...]) -> DecisionResult:
+        result = self._inner.decide(state, questions)
+        if any(a.method not in (Method.REPLAY, Method.LOCAL) for a in result.answers):
+            self._totals["decide"] += 1
+        self._totals["cost_usd"] += result.cost_usd
+        self._totals["model_s"] += result.latency_s
+        return result
+
+    def generate(self, prompt: Prompt, schema: Mapping[str, Any]) -> GenerationResult:
+        result = self._inner.generate(prompt, schema)
+        if result.method is not Method.REPLAY:
+            self._totals["generate"] += 1
+        self._totals["cost_usd"] += result.cost_usd
+        self._totals["model_s"] += result.latency_s
+        return result
+
+    def take(self) -> dict[str, Any]:
+        totals = self._totals
+        self._totals = {"decide": 0, "generate": 0, "cost_usd": 0.0, "model_s": 0.0}
+        return totals
+
+
 def _result(entry: Mapping[str, Any]) -> DecisionResult:
     answers = tuple(
         DecisionAnswer(

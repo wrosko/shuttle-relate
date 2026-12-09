@@ -39,6 +39,17 @@ class QuotaError(ProviderError):
         super().__init__(f"{text} ({detail})" if detail else text)
 
 
+class NotRecordedError(QuotaError):
+    """A recorded run was asked for a model call its recording does not hold. Like a quota
+    error it says nothing about the question, so it is raised to the caller, never turned
+    into a refusal."""
+
+    def __init__(self, what: str):
+        self.what = what
+        super().__init__("the recording", f"it holds no {what}")
+        self.args = (f"not recorded: the recording holds no {what}",)
+
+
 class ReplayMissError(ProviderError):
     """Replay mode was asked for a judgment the ledger does not hold."""
 

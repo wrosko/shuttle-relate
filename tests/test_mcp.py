@@ -21,7 +21,19 @@ FILMS_2 = (
     "MATCH (p:Person {name: $name})-[:ACTED_IN]->(m:Movie) "
     "RETURN m.title AS title, m.released AS released ORDER BY released LIMIT 1"
 )  # one row: a different result, not only different columns
-TOOLS = {"ask", "resolve", "explain", "correct", "schema", "templates"}
+TOOLS = {
+    "ask",
+    "resolve",
+    "explain",
+    "correct",
+    "schema",
+    "templates",
+    "ask_compound",
+    "why",
+    "impact",
+    "drift",
+    "plan",
+}
 
 
 def out(cypher, reading="I read this as a test.", **params):
@@ -87,7 +99,7 @@ async def call(client, name, **arguments):
     return result.structured_content
 
 
-def test_six_tools_each_with_a_description(movies_path, ledger):
+def test_eleven_tools_each_with_a_description(movies_path, ledger):
     async def test(client):
         return (await client.list_tools()).tools
 
@@ -228,6 +240,102 @@ def test_templates_list_and_impact(movies_path, ledger):
     ],
 )
 def test_unknown_ids_are_one_line_tool_errors(movies_path, ledger, tool, arguments):
+    async def test(client):
+        return await client.call_tool(tool, arguments)
+
+    result = session(movies_path, ledger, FakeProvider(), test)
+    assert result.is_error
+    (block,) = result.content
+    assert "nope" in block.text and "\n" not in block.text.strip()
+    assert "Traceback" not in block.text
+
+
+def single_lookup():
+    """The compound router says "one lookup", so the plan is one step through `ask`."""
+    inner = decisions()
+
+    def decide(state, question):
+        return 0.1 if question.id == "compound" else inner(state, question)
+
+    writer = writers(
+        out(DIRECTED_1, "I read this as the people who directed the movie.", title="The Matrix"),
+        out(DIRECTED_2, t="The Matrix"),
+    )
+    return FakeProvider(decide, writer)
+
+
+def test_ask_compound_then_plan_shows_it(movies_path, ledger):
+    async def test(client):
+        bundle = await call(client, "ask_compound", question=DIRECTOR)
+        shown = await call(client, "plan", plan_id=bundle["plan_id"])
+        listed = await call(client, "plan")
+        return bundle, shown, listed
+
+    bundle, shown, listed = session(movies_path, ledger, single_lookup(), test)
+    assert bundle["complete"] and bundle["plan_id"]
+    assert {"steps", "trust", "model_calls", "cost_usd"} <= set(bundle)
+    (step,) = bundle["steps"]
+    assert step["status"] == "answered" and step["rows"] == [["Lana Wachowski"]]
+    assert shown["plan_id"] == bundle["plan_id"]
+    assert [s["answer"] for s in shown["steps"]] == [step["answer_id"]]
+    (item,) = listed["plans"]
+    assert item["plan_id"] == bundle["plan_id"] and item["steps"] == 1 and item["question"]
+    assert {"at", "kind", "method", "status"} <= set(item)
+
+
+def test_why_lists_decisions_template_and_evidence(movies_path, ledger):
+    async def first(client):
+        return await call(client, "ask", question=DIRECTOR)
+
+    written = session(movies_path, ledger, agreeing(), first)
+
+    async def reuse(client):
+        answer = await call(client, "ask", question="Who was the director of The Matrix?")
+        return await call(client, "why", answer_id=answer["answer_id"])
+
+    script = decisions(template=written["template_id"], param_title="The Matrix")
+    trail = session(movies_path, ledger, FakeProvider(script), reuse)
+    assert trail["query"] == DIRECTED_1 and trail["decisions"]
+    assert trail["template"] == written["template_id"]
+    assert trail["evidence"] and trail["schema_elements"]
+    assert {"plans", "replaces", "replaced_by"} <= set(trail)
+
+
+def test_impact_lists_the_templates_an_element_reaches(movies_path, ledger):
+    async def test(client):
+        first = await call(client, "ask", question=DIRECTOR)
+        hit = await call(client, "impact", element="DIRECTED")
+        miss = await call(client, "impact", element="ACTED_IN")
+        return first, hit, miss
+
+    first, hit, miss = session(movies_path, ledger, agreeing(), test)
+    assert hit["element"] == "DIRECTED" and hit["templates"] == [first["template_id"]]
+    assert hit["detail"] and hit["detail"][0]["template"] == first["template_id"]
+    assert miss["templates"] == [] and miss["answers"] == []
+
+
+def test_drift_is_a_dry_run_unless_applied(movies_path, ledger):
+    async def test(client):
+        first = await call(client, "drift")
+        second = await call(client, "drift")  # nothing was written, so still no snapshot
+        applied = await call(client, "drift", apply=True)
+        after = await call(client, "drift")
+        return first, second, applied, after
+
+    first, second, applied, after = session(movies_path, ledger, FakeProvider(), test)
+    assert first["baseline"] and first["dry_run"] and first["snapshot_id"] == ""
+    assert second["baseline"] and second["dry_run"]
+    assert applied["baseline"] and not applied["dry_run"] and applied["snapshot_id"]
+    assert not after["baseline"] and after["changed"] is False and after["demoted"] == []
+    assert after["compared_with"] == applied["snapshot_id"]
+
+
+@pytest.mark.parametrize(
+    "tool, arguments", [("why", {"answer_id": "nope"}), ("plan", {"plan_id": "nope"})]
+)
+def test_unknown_ids_in_provenance_tools_are_one_line_tool_errors(
+    movies_path, ledger, tool, arguments
+):
     async def test(client):
         return await client.call_tool(tool, arguments)
 

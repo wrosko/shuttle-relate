@@ -1,0 +1,27 @@
+{
+  "graph": "company",
+  "first": "What is the current headcount per role in Data Pipeline?",
+  "paraphrase": "Break down the active Support Tier 1 team by role.",
+  "ambiguous": {
+    "question": "Who has no live subscription at the moment?",
+    "choose": "1"
+  },
+  "unanswerable": "What is the salary of Tara Sablewick?",
+  "compound": {
+    "question": "Compare the headcount per role of the Identity team and the Billing Systems team.",
+    "why_step": 1
+  },
+  "drift": {
+    "label": "Employee",
+    "from": "role",
+    "to": "job_title",
+    "rewrite": false
+  },
+  "correct": {
+    "step": 2,
+    "slot": "param-team",
+    "choice": "Customer Success",
+    "by": "demo-user",
+    "note": "the agent meant the Customer Success team"
+  }
+}

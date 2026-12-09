@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from shuttle import cli_plans
+from shuttle import cli_demo, cli_plans
 from shuttle.config import Settings, load_settings
 from shuttle.contracts import Ambiguous, Answer, QuerySource, Refusal, TemplateRecord
 from shuttle.errors import ConfigError, ShuttleError
@@ -48,8 +48,18 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="shuttle", description="Graph questions for agents.")
-    commands = parser.add_subparsers(dest="command", required=True)
+    parser = argparse.ArgumentParser(
+        prog="shuttle",
+        description="Plain-language questions over a Relate graph, for AI agents: answered from "
+        "stored query templates or freshly written queries, or refused. Every judgment is kept "
+        "in one Relate memory store and reused.",
+        epilog="Start here (offline, no key):  shuttle demo setup  &&  shuttle demo run\n"
+        "Check your setup:               shuttle doctor\n"
+        "Serve the tools to an agent:    shuttle mcp --store data/company.rl --ledger LEDGER.rl\n"
+        "Every command that writes takes --dry-run. Errors are one line.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     def add(parent: Any, name: str, run: Any, text: str, *, store: bool, dry_run: bool) -> Any:
         command = parent.add_parser(name, help=text)
@@ -82,7 +92,9 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--note", default="")
     command.add_argument("--json", action="store_true", help="print the outcome as JSON")
 
-    command = add(commands, "explain", _explain, "the decision trail", store=False, dry_run=False)
+    command = add(
+        commands, "explain", _explain, "the decision trail of an answer", store=False, dry_run=False
+    )
     command.add_argument("answer_id")
 
     command = add(commands, "correct", _correct, "correct a decision", store=True, dry_run=True)
@@ -93,7 +105,14 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--order", help="rungs to try when recompiling")
     command.add_argument("--no-recompile", action="store_true")
 
-    command = add(commands, "replay", _replay, "re-run the ledger", store=True, dry_run=False)
+    command = add(
+        commands,
+        "replay",
+        _replay,
+        "re-run the ledger: zero model calls",
+        store=True,
+        dry_run=False,
+    )
     command.add_argument("--order", help="replay with this rung order in place of the recorded one")
 
     templates = commands.add_parser("templates", help="the template registry")
@@ -117,8 +136,10 @@ def _parser() -> argparse.ArgumentParser:
                   dry_run=False)  # fmt: skip
     command.add_argument("element", help="a label, a relationship type, or Owner.property")
 
-    demo = commands.add_parser("demo", help="synthetic demo data (fictional company graph)")
-    demo_commands = demo.add_subparsers(dest="demo_command", required=True)
+    demo = commands.add_parser(
+        "demo", help="the demo: set up the synthetic company graph, run it, record it"
+    )
+    demo_commands = demo.add_subparsers(dest="demo_command", required=True, metavar="COMMAND")
     command = demo_commands.add_parser("generate", help="generate the company graph into a store")
     command.set_defaults(run=_demo_generate)
     command.add_argument("--scale", choices=_scales(), default="small")
@@ -141,6 +162,8 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--store", help="store to write (default: <data>/company.rl)")
     command.add_argument("--force", action="store_true", help="replace an existing store")
     command.add_argument("--dry-run", action="store_true", help="parse and checksum only")
+
+    cli_demo.register(demo_commands, commands)
 
     store = commands.add_parser("store", help="portable dump and load of Relate stores")
     store_commands = store.add_subparsers(dest="store_command", required=True)
@@ -417,9 +440,10 @@ def _demo_setup(args: argparse.Namespace) -> None:
     if result.store is None:
         print("dry run: nothing written")
         return
-    print("\nNext, try (a key is needed unless you use replay mode, see README):")
+    print("\nNext (offline, no key):  uv run shuttle demo run")
     question = result.question or "How many customers are active?"
-    print(f'  uv run shuttle ask --store {result.store} "{question}"')
+    print("With your keys in .env (see README):")
+    print(f'  uv run shuttle ask --store {result.store} --ledger data/ledger.rl "{question}"')
 
 
 def _store_dump(args: argparse.Namespace) -> None:

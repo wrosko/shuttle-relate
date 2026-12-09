@@ -15,7 +15,7 @@ from shuttle.contracts import (
     Method,
     Prompt,
 )
-from shuttle.errors import ReplayMissError
+from shuttle.errors import NotRecordedError, ReplayMissError
 from shuttle.providers.base import check_questions
 from shuttle.providers.embedding import LocalEmbedding
 
@@ -76,3 +76,27 @@ class ReplayProvider(LocalEmbedding):
             stop_reason="end_turn" if data is not None else "refusal",
             method=Method.REPLAY,
         )
+
+
+class RecordedOnly(LocalEmbedding):
+    """The backend behind a recorded run: it has no model, so every request that reaches it
+    is one the recording does not hold. Put it under `CachedDecisions` / `CachedGenerations`
+    opened on the recording's files; they serve each recorded call with its original cost,
+    latency and method, and anything else lands here and raises NotRecordedError. `model`
+    must be the model the recording was made with (it is part of the cache key)."""
+
+    name = "recording"
+
+    def __init__(self, model: str):
+        self.model = model
+        self.misses: list[str] = []
+
+    def decide(self, state: str, questions: tuple[DecisionQuestion, ...]) -> DecisionResult:
+        what = "decision for " + ", ".join(q.id for q in questions)
+        self.misses.append(what)
+        raise NotRecordedError(what)
+
+    def generate(self, prompt: Prompt, schema: Mapping[str, Any]) -> GenerationResult:
+        what = f"generation by {prompt.model or self.model}"
+        self.misses.append(what)
+        raise NotRecordedError(what)

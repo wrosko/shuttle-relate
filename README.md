@@ -1,13 +1,245 @@
 # shuttle
 
-A graph query tool for agents, built on [Relate](https://relatedb.ai). An agent asks a
-plain-language question of a Relate graph and gets an answer, or a clear refusal, in one call.
-Each judgment made along the way is stored in the graph and reused.
+shuttle is a query tool that a company's AI agents call, over MCP, to ask plain-language
+questions of a [Relate](https://relatedb.ai) graph: one call returns rows with the reading and
+a trust level, or two readings to choose from, or a refusal that says what is missing. It is
+for teams whose agents ask the same kinds of questions again and again and must not be handed
+a guessed answer. Every expensive judgment (a written query, a choice between readings, a
+correction) is paid for once, kept in one Relate memory store, and reused cheaply.
 
-Work in progress for the Relate by Neo4j Hackathon. Setup, run modes (live with your own API
-keys, or replay with none) and measured results will be documented here as they land.
+Three words used throughout: a **template** is a stored, parameterised query with the question
+it answers, and the **registry** is the set of them; the **memory store** (called the ledger
+in the code and commands) is the one Relate file that holds templates, decisions, answers,
+evidence and plans; **trust** is `high`, `medium` or `low`, computed from that evidence each
+time an answer is served.
 
-Python is managed with [uv](https://docs.astral.sh/uv/) only.
+An entry for the Relate by Neo4j Hackathon. Python is managed with
+[uv](https://docs.astral.sh/uv/) only.
+
+## Quick start (offline, no key)
+
+```sh
+uv sync
+uv run shuttle demo setup     # builds data/company.rl from the committed dump and verifies it
+uv run shuttle demo run       # the nine-step demo, replayed from a recorded run
+```
+
+`demo run` takes about a second, makes no network call and needs no key. It runs the real
+pipeline on a synthetic company graph (5,098 nodes) against a new, empty memory store, with
+every model call served from a recording in `data/demo/` (33 kB: 16 decision-model calls and
+4 writer calls with their original cost and latency). Each step is compared with the recorded
+result; a difference, or a call the recording lacks, is printed and the command exits
+non-zero. `uv run shuttle doctor` says which keys are present (never their values), whether
+the demo store exists and whether the recording is complete.
+
+What the nine steps show:
+
+| Step | What happens |
+| --- | --- |
+| 1 | A first-time question. No stored query fits, so two independent writers each write one; the results match, so the answer is served at trust `medium` and the query is stored as a template. |
+| 2 | A paraphrase with another value. Served from the stored template: no writer call. Cost and model time are printed side by side with step 1. |
+| 3 | An ambiguous question. The writers read it differently; both readings come back; the calling agent picks one with `resolve`; asked again, it is served from the registry at trust `high`. |
+| 4 | A question the graph cannot answer. Refused before any writer is paid, with the reason. |
+| 5 | A compound question. Split into a plan whose steps are answered from the stored template; asked again it makes no model call. |
+| 6 | `why` for one answer: its decisions, template, evidence, schema elements and plans, from one path query. |
+| 7 | A property is renamed on a copy of the graph. `drift` detects it, infers the rename from sampled values, demotes the template that used it, and the earlier question is refused instead of served stale. |
+| 8 | One decision is corrected. A path query finds the two past answers that rested on it; both are recomputed with no model call. Nothing is deleted. |
+| 9 | Totals for first asks against repeats, and a replay of the whole memory store with zero model calls. |
+
+In the recorded run the three first asks took 13 model calls, $0.0122 and 13.5 s of model
+time; the same three asked again took 4 calls, $0.0003 and 1.2 s (n = 1 run, three question
+pairs chosen for the demo: an illustration, not a benchmark; reproduce with
+`uv run shuttle demo run`; the whole run is 20 model calls, $0.0129). `--json` prints the run as one JSON object; `--workdir DIR` keeps
+the memory store so you can look at it (`uv run shuttle plan list --ledger DIR/memory.rl`).
+A shot list for a two-minute recording is in [docs/demo-script.md](docs/demo-script.md).
+
+## Run it live with your own keys
+
+```sh
+cp .env.example .env          # then fill in the two keys
+uv run shuttle doctor         # both keys should read "set"
+uv run shuttle demo run --mode live
+```
+
+| What | Provider | Model id | Key (in `.env` at the repository root) |
+| --- | --- | --- | --- |
+| Decisions: which template, which parameter values, can the graph answer this, does the result answer the question, how a compound question splits | OpenRouter Decisions API | `google/gemini-decision-1` | `OPENROUTER_API_KEY` |
+| Query writers, called only when no stored template answers | Anthropic API | `claude-opus-5-5` and, independently, `claude-haiku-5-5` | `ANTHROPIC_API_KEY` |
+
+shuttle finds `.env` from any working directory (`SHUTTLE_ENV_FILE` points at a file elsewhere;
+`~/.shuttle/.env` also works). Live mode prints the resolved configuration first; missing
+keys are one line that names the variables. The recorded run's 20 model calls cost $0.0129 in
+total (n = 1; its writer calls read the prompt cache, so a first live run also pays one cache
+write of about 7,400 tokens per writer model). Cost and duration of a cold live run:
+`TODO(measure)` with `uv run shuttle demo run --mode live`. Live output differs from the
+recording wherever a model answers differently; the step that expects an ambiguous question
+fails plainly if the writers happen to agree.
+
+`uv run shuttle demo record` runs the scenario live and rewrites `data/demo/`. Calls go
+through an on-disk cache outside the repository (`~/.cache/shuttle-demo`, spend cap $0.50), so
+recording again is free for calls already made. A step whose model calls fail is written to
+the manifest as not recorded, and replay then prints "not recorded yet" for it. The writer
+responses in the shipped recording are real `claude-opus-5-5` and `claude-haiku-5-5` outputs
+from the measurement run described below, served from its response cache to byte-identical
+prompts; see [data/README.md](data/README.md).
+
+## Use it from an agent (MCP)
+
+```sh
+uv run shuttle mcp --store data/company.rl --ledger data/ledger.rl
+```
+
+serves eleven tools over stdio: `ask`, `ask_compound`, `resolve`, `explain`, `why`, `correct`,
+`schema`, `templates`, `impact`, `drift` (a dry run unless told to apply) and `plan`. For
+Claude Code, put this in `.mcp.json` at the repository root:
+
+```json
+{
+  "mcpServers": {
+    "shuttle": {
+      "command": "uv",
+      "args": ["run", "shuttle", "mcp", "--store", "data/company.rl", "--ledger", "data/ledger.rl"]
+    }
+  }
+}
+```
+
+The tool table, what the trust levels mean and a generic stdio configuration are in
+[docs/mcp.md](docs/mcp.md). The server needs the two keys above (or replay backends and a
+ledger that already holds the judgments).
+
+## How it works
+
+The ask path:
+
+```mermaid
+flowchart TD
+    Q[question from an agent] --> R{registry: does a stored<br/>template answer it?}
+    R -- "yes: decision model picks the template<br/>and fills parameters from the graph" --> RUN[check read-only, run]
+    R -- no --> G{can the schema<br/>answer it at all?}
+    G -- no --> REF[refusal: reason and what is missing]
+    G -- yes --> W[two independent writers<br/>each write a query]
+    W --> C{same rows?}
+    C -- yes --> T[store as template<br/>evidence: agreement] --> RUN
+    C -- no --> AMB[ambiguous: both readings returned]
+    AMB -- "agent calls resolve" --> T2[store as template<br/>evidence: caller choice] --> RUN
+    RUN --> A[answer: rows, reading, trust, query]
+```
+
+`ask_compound` first splits a question into sub-questions (one routing decision, one value
+decision), stores them as a plan graph, and sends each through the same path, so sub-answers
+are stored, explained and reused like any other.
+
+What the memory store holds (one Relate file; `why`, `impact`, "what to recompute" and the plan
+view are each one path query over it):
+
+```mermaid
+flowchart LR
+    Question -->|GOT| Answer
+    Answer -->|USED| Decision
+    Answer -->|FROM_QUERY| Query
+    Query -->|INSTANCE_OF| Template
+    Template -->|RESTS_ON| Decision
+    Template -->|USES| SchemaElement
+    Evidence -->|ABOUT| Template
+    Decision -->|SUPERSEDES| Decision
+    Answer -->|RECOMPILED_FROM| Answer
+    Plan -->|PLANS| Question
+    Plan -->|HAS_STEP| Step
+    Step -->|ANSWERED_BY| Answer
+    Step -->|DEPENDS_ON| Step
+    SchemaSnapshot -->|HAS| SchemaElement
+    SchemaElement -->|PROPERTY_OF| SchemaElement
+    SchemaElement -->|RENAMED_TO| SchemaElement
+```
+
+Trust is computed each time a template is served, from the `Evidence` nodes about it: `medium`
+when two writers agreed, `high` when the caller chose the reading (or after three reuses
+without contradiction), `low` when a contradiction, a correction or a schema change is newer
+than the confirmation. Templates below `medium` are not served. Details are under
+[How a question is answered](#how-a-question-is-answered).
+
+## How shuttle uses Relate
+
+Relate is used directly; all Cypher is in `src/shuttle/graph/`.
+
+| Relate feature | Where | Construct |
+| --- | --- | --- |
+| Full-text and vector search fused in one statement | `graph/retrieval.py` (`hybrid_shortlist`) | `SEARCH t IN (FULLTEXT INDEX tpl_text FOR $qtext LIMIT $k) SCORE AS s`, `SEARCH t IN (VECTOR INDEX tpl_vec FOR $qvec LIMIT $k) SCORE AS s` and a third full-text search over schema elements, combined by reciprocal rank in one query, with the servable filter applied before each `LIMIT` |
+| Quantified path patterns | `graph/provenance.py`, `graph/drift.py` | `-[:SUPERSEDES]->+` (correction chains), `<-[:PROPERTY_OF]-{0,1}` (a label reaches its properties' templates), `-[:RECOMPILED_FROM]->+`, `<-[:DEPENDS_ON]-+` (downstream plan steps), `SHORTEST 1` from an answer to a schema element, `{1,4}` for the trail as a subgraph |
+| `CALL (x) { ... }` subqueries | `graph/provenance.py` (`impact`, `recompute`), `graph/drift.py`, `graph/plans.py` | `CALL (e) { ... UNION ... }` joins the two ways an element reaches an answer; `CALL (owner, property) { ... }` samples values per property |
+| `COLLECT {}`, `COUNT {}`, `EXISTS {}` | `graph/provenance.py` (`why`), `graph/drift.py`, `graph/ledger.py`, `graph/plans.py` | one row per answer with collected decisions, evidence and schema elements; `COUNT { (t)<-[:INSTANCE_OF]-(:Query)<-[:FROM_QUERY]-(:Answer) }`; `WHERE NOT EXISTS { (:Answer)-[:RECOMPILED_FROM]->(a) }` |
+| Schema procedures | `graph/schema.py`, `graph/drift.py` | `db.schema.nodeTypeProperties()`, `db.schema.relTypeProperties()`, `db.schema.visualization()`, `db.labels()`, `db.relationshipTypes()`: the schema is read at run time, nothing is hard-coded |
+| Dynamic labels and properties | `graph/schema.py`, `graph/values.py`, `graph/drift.py`, `graph/demo_change.py` | `MATCH (x:$($label))`, `x[$property]`, `SET n[$new] = n[$old]`: names read from the graph or given by a caller travel as parameters, never as query text |
+| Read-only classification before any generated query runs | `graph/store.py` (`check_read_only`, `run_query`) | `conn.classify(query, params).query_type` must be `"r"`; a write or schema change is refused before execution |
+| Single-file stores | `graph/store.py`, `graph/ledger.py` | the data graph is one `.rl` file opened read-only; the memory store (ledger, registry, plans, evidence, schema snapshots) is another |
+| Portable dumps | `graph/dumpio.py` (`shuttle store dump` / `load`) | a gzip of JSON lines with index and constraint statements and id-independent content hashes; `demo setup` loads and verifies one |
+| Indexes | `graph/retrieval.py`, `graph/ledger.py` | `CREATE FULLTEXT INDEX ... IF NOT EXISTS`, `CREATE VECTOR INDEX ... OPTIONS {indexConfig: ...}` |
+
+## AI tools used
+
+| Tool | Role |
+| --- | --- |
+| `google/gemini-decision-1` (OpenRouter Decisions API) | Every runtime decision: template choice, parameter values, answerability, result check, compound routing. Returns options with probabilities, which are stored. |
+| `claude-opus-5-5` and `claude-haiku-5-5` (Anthropic API) | The two independent query writers; `claude-haiku-5-5` also writes sub-questions when routing fails and the optional prose summary of a compound answer. |
+| `minishlab/potion-base-8M` via `model2vec` (local, optional: `uv sync --extra embed`) | Embeddings for the hybrid shortlist of large registries; a hashed bag of words stands in without it. |
+| Claude Code | Used to write this repository's code, tests and documentation. |
+
+## Measured results
+
+Each number below comes from one run; nobody checked answers by hand; the detail, the
+definitions and the caveats are in the sections linked.
+
+| What | Result | n | Reproduce | Caveat |
+| --- | --- | --- | --- | --- |
+| Demo: first asks against repeats | 13 calls, $0.0122, 13.5 s model time against 4 calls, $0.0003, 1.2 s | 3 question pairs, 1 run | `uv run shuttle demo run` | questions chosen for the demo |
+| Registry, synthetic company graph, test split | 203 of 292 correct (69.5%), 0 silently wrong, 20 of 20 unanswerable refused, $0.00061 per question | 292 | `scripts/eval.py`, see [Measuring](#measuring) | templates are gold queries of other paraphrases |
+| Registry on questions of registered shapes | 92.7% correct | 219 | same | same |
+| Cold start with writers (empty registry) | 26 answered by writers, 12 from the registry, 6 ambiguous, 7 refused; exact 21.6%, lenient 47.1%, overlap 68.6%; $0.0045 per question | 51 | `scripts/stream.py`, see [The whole loop](#the-whole-loop-registry-writers-refusal) | the run stopped at 51 of 282 questions; the agreement rule was changed after seeing them |
+| Same questions asked again | cost per question $0.0005 (from $0.0045), median latency 0.6 s (from 4.5 s) | 23 | same | first 23 only |
+| Answerability decision | 31 of 32 unanswerable questions refused before a writer is called; about 8 of 451 answerable ones refused wrongly | 483 | same | threshold chosen on the dev split |
+| Compound questions | 40 of 40 routed to the gold templates; 85 of 92 gold lookups returned; second pass 0 model calls, $0 | 40 | `scripts/compound_eval.py`, see [Compound questions, measured](#compound-questions-measured) | registry seeded with gold queries; writers and proposer off |
+| Schema drift | 1 rename inferred (overlap 100%), 8 of 73 templates demoted, a high-trust question refused afterwards | 1 store, 2 changes (a property renamed, a label removed) | `uv run shuttle drift`, same section | one hand-made change |
+| Public graphs (movies, northwind, nba), registry only | 0 to 10% correct | 30 each | `scripts/eval.py`, see [Measuring](#measuring) | reuse is rare without recurring questions |
+
+Not measured yet:
+
+- Held-out paraphrases after a cold start with writers: `TODO(measure)` with
+  `uv run python scripts/stream.py --store company.rl --questions questions.jsonl --split test
+  --cache-dir ~/.cache/shuttle-stream --out-dir ~/shuttle-results/test`.
+- The cold-start figures on all 282 questions (only the first 51 ran): `TODO(measure)`, same
+  command.
+- Sub-questions written by the proposer and writers on compound questions: `TODO(measure)`
+  by adding `--proposer --writer --generate-cache ~/.cache/shuttle-eval/compound-generations.jsonl`
+  to the `scripts/compound_eval.py` command under
+  [Compound questions, measured](#compound-questions-measured).
+- A query rewritten by the writers after a schema change: `TODO(measure)` by setting
+  `"rewrite": true` under `drift` in `data/demo/script.json` and running
+  `uv run shuttle demo record`.
+- Cost and duration of a cold live demo run: `TODO(measure)` with
+  `uv run shuttle demo run --mode live`.
+
+## Limitations
+
+- Two writers agreeing approves a shared reading, not a correct one. Both can make the same
+  mistake; the reading is returned with every answer so the caller can check it, and the
+  scores above show how often agreement and the gold query differ.
+- Paying once is the aim, not a guarantee: in the measured second pass 3 of 23 repeated
+  questions still went to the writers and 2 were still ambiguous.
+- Reuse depends on questions that recur. On public benchmark questions with no paraphrases the
+  registry rarely applies.
+- A stored template keeps the reading written for its first question, so a reused answer's
+  reading names the original values (the parameters shown are the ones used).
+- One `.rl` file admits one open connection, used from the thread that opened it: one process
+  per memory store, one call at a time.
+- The demo data is synthetic; the evaluation sets are generated paraphrases, not real users'
+  questions.
+- The decision model is non-deterministic across runs; every reported number is a single run.
+
+## Licence
+
+Licensed under Apache-2.0, the licence Relate uses; see
+[LICENSE](LICENSE). The demo data is synthetic and under the same licence.
 
 ## Developing
 
@@ -19,15 +251,12 @@ uv run ruff check . && uv run ruff format --check . && uv run pytest
 
 Tests use a scripted `FakeProvider` and stores in temporary directories: no network, no key.
 An opt-in live check calls each model once or twice (well under one cent):
-`SHUTTLE_LIVE=1 uv run pytest tests/test_live.py -s`.
-
-Keys go in `.env` (copy `.env.example`). OpenRouter's Decisions API
-(`google/gemini-decision-1`) makes the decisions (template choice, parameter values,
-answerability, result checks). Anthropic writes a query when no stored template answers a
-question: `claude-opus-5-5` and, independently, `claude-haiku-5-5` (both settings). Setting
-both backends to `replay` serves recorded decisions from a ledger store and needs no key. A
-provider that is out of budget (usage limit, no credit) raises a one-line `QuotaError` naming
-it; it is never retried in a loop and never recorded as a refusal.
+`SHUTTLE_LIVE=1 uv run pytest tests/test_live.py -s`. Setting both backends to `replay`
+(`SHUTTLE_DECIDE_BACKEND=replay SHUTTLE_GENERATE_BACKEND=replay`) serves recorded decisions
+from a ledger store and needs no key. A provider that is out of budget raises a one-line
+`QuotaError` naming it; it is never retried in a loop and never recorded as a refusal. After a
+change to a prompt, a decision state or `data/demo/script.json`, record the demo again
+(`uv run shuttle demo record`): `tests/test_demo_run.py` replays the shipped recording.
 
 ## Demo data
 
@@ -155,6 +384,9 @@ not correct; latency is median / p95 seconds). The evaluation data is not in thi
 | northwind (text2cypher) | registry,grammar | 30 | 10 | 3 (10.0%) | 6 | 7 (23.3%) | 66.7% | 6.7% | $0.00039 | 0.65 / 2.56 |
 | nba (CypherBench) | registry | 30 | 3 | 2 (6.7%) | 2 | 1 (3.3%) | 90.0% | 10.0% | $0.00015 | 0.28 / 0.57 |
 | nba (CypherBench) | registry,grammar | 30 | 13 | 11 (36.7%) | 12 | 2 (6.7%) | 56.7% | 10.0% | $0.00048 | 0.80 / 2.73 |
+
+The table above was measured with the earlier registry defaults ("before" in the
+before-and-after table further down, which has the current ones).
 
 How to read it:
 
@@ -356,7 +588,7 @@ Not measured: the proposer (sub-questions written by the generative model), the 
 sub-questions with no template, and the prose synthesis. They are covered by tests with a
 scripted provider only.
 
-Layout:
+## Layout
 
 - `src/shuttle/contracts.py`: the frozen dataclasses every layer exchanges.
 - `src/shuttle/config.py`, `cli.py`, `errors.py`: settings, the command line, typed errors.
@@ -369,6 +601,9 @@ Layout:
 - `src/shuttle/trust.py`, `compare.py`, `present.py`: the trust rule, result comparison, and
   outcomes as JSON.
 - `src/shuttle/mcp_server.py`, `docs/mcp.md`: the MCP server and how to connect an agent.
+- `src/shuttle/demo/`: the synthetic data generator, `scenario.py` (the nine demo steps) and
+  `recording.py` (replay, live, record); `cli_demo.py`: `demo run`, `demo record`, `doctor`.
+- `data/demo/`: the demo script and the recorded run.
 - `src/shuttle/grammar/`: the optional slot grammar (plan, pure compiler, decision rounds).
 - `src/shuttle/plan/`: compound questions (decompose, run, replay, scoring); `cli_plans.py`:
   their commands. `src/shuttle/retrieve.py`: the optional hybrid shortlist.
