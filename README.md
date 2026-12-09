@@ -168,8 +168,9 @@ statements you can paste into a Relate shell are in
   12 of 30 exactly right. No real users' questions were tested.
 - Every number is a single run of a non-deterministic pipeline. No person checked answers.
 - Two writers agreeing means a shared reading, not a correct one.
-- The MCP `ask` tool does not take a caller name; who asked is recorded by `run`, `remember`,
-  `resolve`, the demo and the explorer.
+- Who asked is recorded when the caller passes `caller` (every asking tool, `run`, `remember`,
+  `resolve`) or, for `ask*`, when the MCP client names itself at initialize; otherwise it is
+  not recorded.
 - One `.rl` file admits one open connection: one process per memory store. The second store
   is SQLite only.
 

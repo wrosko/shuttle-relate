@@ -7,17 +7,19 @@ protocol only; diagnostics go to stderr.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 from collections.abc import Sequence
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from shuttle import teach as teaching
 from shuttle.contracts import DecisionRecord
 from shuttle.errors import ShuttleError
 from shuttle.graph import Ledger, TemplateStore, drift, provenance
+from shuttle.graph import teach as memory
 from shuttle.graph.meanings import MeaningStore
 from shuttle.graph.plans import PlanStore
 from shuttle.meanings.describe import describe
@@ -101,7 +103,9 @@ ASK = (
     "`refused` (`reason`, `detail`, `missing` = what the graph lacks). Check that `reading` is "
     "what the user meant. Treat `trust: low` as unconfirmed and say so. For a question with "
     "several parts use `ask_compound`. On `ambiguous`, pick the candidate whose reading matches "
-    "the intent and call `resolve` with its `choice`. Keep `answer_id` for `explain`. " + TRUST
+    "the intent and call `resolve` with its `choice`. Keep `answer_id` for `explain`. "
+    + TRUST
+    + " Optional `caller`: your id."
 )
 RESOLVE = (
     "Choose between the candidate readings of an ambiguous `ask`. `choice` is the candidate "
@@ -148,7 +152,7 @@ ASK_COMPOUND = (
     "`reading`, `columns`, `rows`, `trust`, `answer_id`, `depends_on`), `complete` (false if a "
     "step was ambiguous or refused), `trust` (of the whole), `model_calls`, `cost_usd`. Read "
     "each step's `reading`. `synthesize=true` adds one model call for a prose `answer`; "
-    "otherwise reason over the steps yourself. " + TRUST
+    "otherwise reason over the steps yourself. " + TRUST + " Optional `caller`: your id."
 )
 WHY = (
     "Everything one answer rests on, from `answer_id`: the question, query, params, reading, "
@@ -214,7 +218,8 @@ ASK_DEEP = (
     "Like `ask`, but when memory has no stored query two independent LLM writers write one, "
     "and it is approved when their results agree (several seconds, and the dearest path). Use "
     "it when you cannot write the query yourself or want an independent derivation. Returns "
-    "what `ask` returns outside teach mode: `answered`, `ambiguous` or `refused`."
+    "what `ask` returns outside teach mode: `answered`, `ambiguous` or `refused`. "
+    "Optional `caller`: your id."
 )
 
 
@@ -234,6 +239,31 @@ def _plain(value: Any) -> Any:
 
 def _one_line(error: BaseException) -> str:
     return " ".join(str(error).split()) or type(error).__name__
+
+
+SDK_CLIENT_NAME = "mcp"  # what the MCP SDK sends when a client sets no name: names nobody
+
+
+def _client_name(ctx: Context | None) -> str:
+    """The client's name from `initialize` (`client_info.name`); "" when not given or only
+    the SDK's default."""
+    try:
+        name = ctx.session.client_params.client_info.name or ""  # type: ignore[union-attr]
+    except AttributeError:
+        return ""
+    return "" if name == SDK_CLIENT_NAME else name
+
+
+def _answer_ids(result: dict[str, Any]) -> list[str]:
+    """The answer ids in a tool result: its own (`ask`) and its steps' (`ask_compound`)."""
+    steps = result.get("steps")
+    ids = [result.get("answer_id", "")]
+    ids += (
+        [s.get("answer_id", "") for s in steps if isinstance(s, dict)]
+        if isinstance(steps, list)
+        else []
+    )
+    return [i for i in dict.fromkeys(ids) if isinstance(i, str) and i]
 
 
 def _decision(record: DecisionRecord) -> dict[str, Any]:
@@ -280,6 +310,16 @@ def build_server(
     # where the graph and ledger connections were opened (Relate connections are thread-affine).
     # One call at a time is also what a single ledger wants.
 
+    def asked_as(caller: str, ctx: Context | None, result: dict[str, Any]) -> None:
+        """Record who this answer went to, as `run` does: the `caller` argument, else the
+        client's name given at initialize, else nothing. Attribution only; never fails an ask."""
+        who = caller.strip() or _client_name(ctx).strip()
+        if not who:
+            return
+        for answer_id in _answer_ids(result):
+            with contextlib.suppress(ShuttleError):
+                memory.link_asker(ledger.conn, answer_id, who)
+
     def guarded(run: Any) -> dict[str, Any]:
         try:
             return run()
@@ -290,7 +330,14 @@ def build_server(
     ask_text = ASK + (ASK_TEACH if teaches else "") + (TARGET if others else "")
 
     @server.tool(name="ask", description=ask_text)
-    async def ask(question: str, target: str = "") -> dict[str, Any]:
+    async def ask(
+        question: str, target: str = "", caller: str = "", ctx: Context | None = None
+    ) -> dict[str, Any]:
+        result = await _ask(question, target)
+        asked_as(caller, ctx, result)
+        return result
+
+    async def _ask(question: str, target: str) -> dict[str, Any]:
         if teaches and (target == graph.name or not (target or others)):
 
             def taught() -> dict[str, Any]:
@@ -414,8 +461,17 @@ def build_server(
 
     @server.tool(name="ask_compound", description=ASK_COMPOUND + (TARGET if others else ""))
     async def ask_compound_tool(
-        question: str, synthesize: bool = False, target: str = ""
+        question: str,
+        synthesize: bool = False,
+        target: str = "",
+        caller: str = "",
+        ctx: Context | None = None,
     ) -> dict[str, Any]:
+        result = await _ask_compound(question, synthesize, target)
+        asked_as(caller, ctx, result)
+        return result
+
+    async def _ask_compound(question: str, synthesize: bool, target: str) -> dict[str, Any]:
         compound = CompoundSettings(ask=settings, synthesize=synthesize)
         if others and not target:  # plan across every store
 
@@ -546,9 +602,13 @@ def build_server(
             )
 
         @server.tool(name="ask_deep", description=ASK_DEEP)
-        async def ask_deep(question: str) -> dict[str, Any]:
-            return guarded(
+        async def ask_deep(
+            question: str, caller: str = "", ctx: Context | None = None
+        ) -> dict[str, Any]:
+            result = guarded(
                 lambda: outcome_dict(pipeline_ask(question, graph, ledger, provider, settings))
             )
+            asked_as(caller, ctx, result)
+            return result
 
     return server

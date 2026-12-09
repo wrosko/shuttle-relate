@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 from mcp import Client
+from mcp.types import Implementation
 
 from shuttle.mcp_server import build_server
 from shuttle.misspath import WriterSettings
@@ -358,3 +359,53 @@ def test_unknown_ids_in_provenance_tools_are_one_line_tool_errors(
     (block,) = result.content
     assert "nope" in block.text and "\n" not in block.text.strip()
     assert "Traceback" not in block.text
+
+
+def asked_by(ledger, answer_id):
+    """Who the explorer's data function says was given this answer."""
+    from shuttle.graph import explore
+
+    return list(explore.why(ledger.conn, answer_id)["context"]["asked_by"])
+
+
+def test_ask_records_the_caller_and_why_returns_it(movies_path, ledger):
+    from shuttle.explorer import views
+    from shuttle.graph import explore
+
+    async def test(client):
+        return await call(client, "ask", question=DIRECTOR, caller="alice")
+
+    answer = session(movies_path, ledger, agreeing(), test)
+    assert asked_by(ledger, answer["answer_id"]) == ["alice"]
+    found = explore.why(ledger.conn, answer["answer_id"])
+    assert views.why(found, answer["answer_id"])["asked_by"] == "alice"
+
+
+def test_ask_without_a_caller_records_no_asker(movies_path, ledger):
+    async def test(client):
+        return await call(client, "ask", question=DIRECTOR)
+
+    answer = session(movies_path, ledger, agreeing(), test)
+    assert asked_by(ledger, answer["answer_id"]) == []
+
+
+def test_ask_compound_records_the_caller_on_each_step(movies_path, ledger):
+    async def test(client):
+        return await call(client, "ask_compound", question=DIRECTOR, caller="bob")
+
+    bundle = session(movies_path, ledger, agreeing(), test)
+    ids = [s["answer_id"] for s in bundle["steps"] if s["answer_id"]]
+    assert ids and all(asked_by(ledger, i) == ["bob"] for i in ids)
+
+
+def test_client_name_is_the_default_caller(movies_path, ledger):
+    graph = open_graph(movies_path)
+
+    async def run():
+        server = build_server(graph, ledger, agreeing(), SETTINGS)
+        info = Implementation(name="sales-bot", version="1")
+        async with Client(server, client_info=info) as client:
+            return await call(client, "ask", question=DIRECTOR)
+
+    answer = asyncio.run(run())
+    assert asked_by(ledger, answer["answer_id"]) == ["sales-bot"]

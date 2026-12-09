@@ -19,7 +19,7 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING
 
-from shuttle.compare import agreeing_rows
+from shuttle.compare import agreeing_rows, ties_at_limit
 from shuttle.contracts import (
     LOW,
     MEDIUM,
@@ -138,6 +138,25 @@ def write(context: RungContext, settings: WriterSettings) -> Written | Declined:
             approver=f"agreement:{pair}",
             trust=MEDIUM,
             reasons=(f"two independently written queries returned {same} ({pair})",),
+        )
+    assert primary.query is not None and second.query is not None
+    if not primary.empty and ties_at_limit(
+        primary.query.text,
+        primary.rows,
+        second.query.text,
+        second.rows,
+        projection=settings.agree_on_projection,
+    ):  # the same reading; only the choice among rows tied at the LIMIT differs
+        return Written(
+            (primary, second),
+            agreed=True,
+            approver=f"agreement:{pair}",
+            trust=MEDIUM,
+            reasons=(
+                f"two independently written queries returned the same result ({pair}), "
+                "except that rows tied on the sort key at the LIMIT were broken arbitrarily: "
+                "which of the tied rows are shown is not determined",
+            ),
         )
     if settings.on_disagree == AMBIGUOUS:
         return Written((primary, second), ambiguous=True)

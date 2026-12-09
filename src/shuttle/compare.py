@@ -9,7 +9,9 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import re
 from collections import Counter
+from dataclasses import dataclass
 from typing import Any
 
 from shuttle.contracts import QueryRows
@@ -178,3 +180,157 @@ def rows_digest(rows: QueryRows) -> str:
     counted = sorted(Counter(_rows(rows)).items())
     text = json.dumps([len(rows.columns), counted, rows.truncated], ensure_ascii=False)
     return hashlib.sha256(text.encode()).hexdigest()[:24]
+
+
+# --------------------------------------------------------------------------- ties at a LIMIT
+#
+# `... ORDER BY k LIMIT n` over rows that tie on k at the cut returns an arbitrary choice among
+# the tied rows, so two writers with the same reading can return results that differ only in
+# which tied rows made it. `ties_at_limit` recognises exactly that case from the query texts.
+
+_WORD = re.compile(r"[A-Za-z_]+")
+
+
+def _top_level(text: str) -> str:
+    """The text with string literals blanked and everything inside brackets blanked, so a
+    keyword search sees only the outermost clauses."""
+    out, depth, quote = [], 0, ""
+    for ch in text:
+        if quote:
+            if ch == quote:
+                quote = ""
+            out.append(" ")
+        elif ch in "'\"`":
+            quote = ch
+            out.append(" ")
+        elif ch in "([{":
+            depth += 1
+            out.append(" ")
+        elif ch in ")]}":
+            depth = max(depth - 1, 0)
+            out.append(" ")
+        else:
+            out.append(ch if depth == 0 else " ")
+    return "".join(out)
+
+
+def _split_items(text: str, blanked: str) -> list[str]:
+    """`text` split at the commas that sit outside brackets (`blanked` is `_top_level(text)`)."""
+    items, start = [], 0
+    for i, ch in enumerate(blanked):
+        if ch == ",":
+            items.append(text[start:i])
+            start = i + 1
+    items.append(text[start:])
+    return [item.strip() for item in items if item.strip()]
+
+
+def _norm(expression: str) -> str:
+    return " ".join(expression.replace("`", "").split()).casefold()
+
+
+@dataclass(frozen=True)
+class _Ordering:
+    keys: tuple[str, ...]  # the ORDER BY expressions, normalised
+    descending: tuple[bool, ...]
+    outputs: dict[str, str]  # normalised select expression -> normalised output name
+
+
+_TAIL = re.compile(r"\bLIMIT\s+(?:\d+|[$:]\w+)\s*;?\s*$", re.IGNORECASE)
+
+
+def _ordering(query: str) -> _Ordering | None:
+    """The final ORDER BY of a query that ends in a LIMIT, or None when it cannot be told."""
+    text = query.strip()
+    if not _TAIL.search(text):
+        return None
+    flat = _top_level(text)
+    found = [m for m in re.finditer(r"\bORDER\s+BY\b", flat, re.IGNORECASE)]
+    selects = [m for m in re.finditer(r"\b(?:RETURN|SELECT)\b", flat, re.IGNORECASE)]
+    if not found or not selects or found[-1].start() < selects[-1].start():
+        return None  # no ORDER BY after the final RETURN / SELECT (it sorts an earlier stage)
+    order = found[-1]
+    limit = _TAIL.search(flat)
+    assert limit is not None
+    clause = text[order.end() : limit.start()]
+    clause_flat = flat[order.end() : limit.start()]
+    skip = re.search(r"\b(?:SKIP|OFFSET)\b", clause_flat, re.IGNORECASE)
+    if skip:
+        return None  # a window that does not start at the top: not the plain top-n case
+    keys, descending = [], []
+    for item in _split_items(clause, clause_flat):
+        match = re.match(r"(.*?)(?:\s+(ASC|ASCENDING|DESC|DESCENDING))?$", item, re.I | re.S)
+        assert match is not None
+        keys.append(_norm(match.group(1)))
+        descending.append((match.group(2) or "").upper().startswith("DESC"))
+    if not keys or "" in keys:
+        return None
+    start = selects[-1].end()
+    stop = order.start()
+    from_ = re.search(r"\bFROM\b", flat[start:stop], re.IGNORECASE)
+    if from_:  # SQL: the select list ends at FROM
+        stop = start + from_.start()
+    listed = text[start:stop]
+    outputs: dict[str, str] = {}
+    for item in _split_items(listed, flat[start:stop]):
+        item = re.sub(r"^\s*DISTINCT\b", "", item, flags=re.IGNORECASE)
+        alias = re.match(r"(.*)\s+AS\s+(\S+)$", item, re.IGNORECASE | re.S)
+        expression, name = (alias.group(1), alias.group(2)) if alias else (item, item)
+        outputs[_norm(expression)] = _norm(name)
+    return _Ordering(tuple(keys), tuple(descending), outputs)
+
+
+def _sort_columns(ordering: _Ordering, columns: tuple[str, ...]) -> tuple[int, ...] | None:
+    """The result column each sort key is, or None when any is not a returned column."""
+    names = [_norm(c) for c in columns]
+    found = []
+    for key in ordering.keys:
+        name = ordering.outputs.get(key, key)
+        if name not in names and "." in name:
+            name = name.rsplit(".", 1)[1]  # SQL names an unaliased `t.col` just `col`
+        if names.count(name) != 1:
+            return None
+        found.append(names.index(name))
+    return tuple(found)
+
+
+def ties_at_limit(
+    query_a: str, a: QueryRows, query_b: str, b: QueryRows, *, projection: bool = True
+) -> bool:
+    """Two results that differ only in which rows tied at the LIMIT made the cut.
+
+    True when both queries end in an ORDER BY ... LIMIT whose sort keys are returned columns
+    (the keys they share: one writer may add a tie-breaker the other lacks),
+    both results have the same number of rows, the last row of each has the same sort values
+    (the boundary), the rows strictly before the boundary agree on the shared columns, and every
+    row that holds the boundary value sits at the end of its result. The rows before the
+    boundary must agree as `agreeing_rows` says (`projection` as there). False whenever any of that
+    cannot be established: the caller then compares the results as it always did."""
+    order_a, order_b = _ordering(query_a), _ordering(query_b)
+    if order_a is None or order_b is None:
+        return False
+    shared = min(len(order_a.keys), len(order_b.keys))  # one writer may add a tie-breaker
+    if order_a.descending[:shared] != order_b.descending[:shared]:
+        return False
+    order_a = _Ordering(order_a.keys[:shared], order_a.descending[:shared], order_a.outputs)
+    order_b = _Ordering(order_b.keys[:shared], order_b.descending[:shared], order_b.outputs)
+    if len(a.rows) != len(b.rows) or not a.rows or a.truncated or b.truncated:
+        return False
+    at_a, at_b = _sort_columns(order_a, a.columns), _sort_columns(order_b, b.columns)
+    if at_a is None or at_b is None:
+        return False
+
+    def split(rows: QueryRows, at: tuple[int, ...]) -> tuple[tuple[Any, ...], QueryRows] | None:
+        keys = [tuple(_value(row[i]) for i in at) for row in rows.rows]
+        boundary = keys[-1]
+        held = [i for i, key in enumerate(keys) if key == boundary]
+        if held != list(range(len(keys) - len(held), len(keys))):
+            return None  # the result is not ordered by those keys
+        above = QueryRows(rows.columns, rows.rows[: len(keys) - len(held)])
+        return boundary, above
+
+    left, right = split(a, at_a), split(b, at_b)
+    same_width = len(a.columns) == len(b.columns)
+    if left is None or right is None or left[0] != right[0]:
+        return False
+    return agreeing_rows(left[1], right[1], projection=projection and not same_width)

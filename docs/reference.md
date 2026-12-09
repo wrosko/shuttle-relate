@@ -21,7 +21,9 @@ runs. The order is a setting (`SHUTTLE_ORDER`, or `--order`); the default is
    two writers each return a query, its parameters and a one-sentence reading of the question.
    Each query must be read-only, name only schema elements that exist, and run within the
    timeout; a writer gets one repair turn after an error or an empty result. If both results
-   hold the same rows (columns in any order; one may show extra columns) the answer is served
+   hold the same rows (columns in any order; one may show extra columns; or both queries end in
+   `ORDER BY ... LIMIT n` and differ only in which rows tied on the sort key at the cut, which the
+   trust reasons then say was arbitrary) the answer is served
    and the query is registered as a template, literals turned into parameters. If they differ
    the outcome is `ambiguous`: both readings with a preview of their rows, and the caller picks
    one with `resolve`. A writer is paid once per prompt: asking again reads the memory store.

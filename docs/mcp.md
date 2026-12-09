@@ -15,10 +15,14 @@ variables; the read-only tools (`schema`, `templates`, `explain`, `why`, `impact
 
 ## Tools
 
+The asking tools (`ask`, `ask_compound`, `ask_deep`) take an optional `caller`, your id, recorded
+with the answer like the other tools do (the explorer shows it as "asked as ..."). Left empty,
+the MCP client's own name from `initialize` is used when it gave one; otherwise nobody is recorded.
+
 | Tool | Arguments | Returns | Use it when |
 | --- | --- | --- | --- |
-| `ask` | `question` (verbatim, as the user asked it) | `answered` (rows, `reading`, `trust`, `path`, `reused`, `query`, `params`, `answer_id`), `ambiguous` (`candidates`) or `refused` (`reason`, `detail`, `missing`) | You have a question about the data. Pass it exactly as asked: do not rephrase, add columns or split it; shuttle resolves names and readings itself. Check that `reading` is what the user meant. |
-| `ask_compound` | `question`, `synthesize` (default false) | `plan_id`, `steps` (each answered like `ask`), `complete`, `trust`, `model_calls`, `cost_usd` | The question has several parts: a comparison, an "and" question, or a second lookup about what the first found. Also verbatim. |
+| `ask` | `question` (verbatim, as the user asked it), `caller` (optional id) | `answered` (rows, `reading`, `trust`, `path`, `reused`, `query`, `params`, `answer_id`), `ambiguous` (`candidates`) or `refused` (`reason`, `detail`, `missing`) | You have a question about the data. Pass it exactly as asked: do not rephrase, add columns or split it; shuttle resolves names and readings itself. Check that `reading` is what the user meant. |
+| `ask_compound` | `question`, `synthesize` (default false), `caller` (optional id) | `plan_id`, `steps` (each answered like `ask`), `complete`, `trust`, `model_calls`, `cost_usd` | The question has several parts: a comparison, an "and" question, or a second lookup about what the first found. Also verbatim. |
 | `resolve` | `answer_id`, `choice` ("1", "2" or "none"), `note`, `caller` (optional id) | The same object as `ask` | `ask` returned `ambiguous`: pick the candidate that matches your intent. |
 | `explain` | `answer_id` | Question, status, path, trust, reading, query, template, and every decision in order | An answer looks wrong, or you need a decision id. |
 | `why` | `answer_id` | Decisions with corrections, template, evidence, schema elements used, plans, `replaces` / `replaced_by` | You need everything an answer rests on. |
@@ -57,10 +61,10 @@ routed asks, asks of another store and `ask_compound` still use the writers.
 
 | Tool | Arguments | Returns | Use it when |
 | --- | --- | --- | --- |
-| `ask` | `question` | As above, plus `not_in_memory`: `schema` (the labels the question is about, in full), `elsewhere` (every other label and relationship, names only), `join_paths` (how those labels connect, as patterns), `values` (where names and codes in the question are stored), `examples` (stored queries for nearby questions) and `next`. An answer from memory may carry `related`: stored questions that use the same fields. | Always first. |
+| `ask` | `question`, `caller` | As above, plus `not_in_memory`: `schema` (the labels the question is about, in full), `elsewhere` (every other label and relationship, names only), `join_paths` (how those labels connect, as patterns), `values` (where names and codes in the question are stored), `examples` (stored queries for nearby questions) and `next`. An answer from memory may carry `related`: stored questions that use the same fields. | Always first. |
 | `run` | `query`, `params`, `question`, `caller` | `ran` (`columns`, `rows` (at most 50), `row_count`, `answer_id`) or `error` (`reason`, `detail`) | `ask` returned `not_in_memory` and you wrote a query. With `question` the run is recorded; without it nothing is written. |
 | `remember` | `answer_id`, `caller` | `remembered` (`template_id`, `served`, `trust`, `trust_reasons`, `verified`, `detail`) or `not_stored` (`detail`) | The rows of a `run` are the answer you are giving. Call it once, for that run only. |
-| `ask_deep` | `question` | What `ask` returns under `writers` | You cannot write the query, or want an independent derivation. |
+| `ask_deep` | `question`, `caller` | What `ask` returns under `writers` | You cannot write the query, or want an independent derivation. |
 
 What happens to a query an agent teaches:
 

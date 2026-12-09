@@ -857,3 +857,25 @@ def test_the_reworded_second_writer_sees_the_examples_in_the_reverse_order(
     first, second = seen[:2]
     assert first.index("question A?") < first.index("question B?")
     assert second.index("question B?") < second.index("question A?")
+
+
+def test_writers_that_differ_only_in_which_tied_rows_made_the_limit_agree(movies, ledger):
+    first = (
+        "MATCH (p:Person)-[r:ACTED_IN]->(m:Movie) "
+        "RETURN m.title AS title, r.billing AS billing ORDER BY billing LIMIT 1"
+    )  # two films tie at billing 1: which one is returned is not determined
+    from shuttle.contracts import CompiledQuery, QuerySource
+    from shuttle.graph.store import run_query
+
+    seen = run_query(movies.handle, CompiledQuery(first, {}, movies.schema.target,
+                                                  QuerySource.GENERATED), timeout_s=5,
+                     row_cap=10)  # fmt: skip
+    other = (
+        "DESC" if seen.rows[0][0] == "Speed" else "ASC"
+    )  # the other writer breaks the tie the other way
+    second = first.replace("ORDER BY billing", f"ORDER BY billing, title {other}")
+    provider = FakeProvider(decisions(), writers(out(first), out(second)))
+    outcome = ask(FILMS, movies, ledger, provider)
+    assert isinstance(outcome, Answer) and outcome.trust == MEDIUM
+    assert outcome.rows.rows == seen.rows  # the first writer's rows are served
+    assert "tied" in outcome.trust_reasons[0] and "arbitrarily" in outcome.trust_reasons[0]
