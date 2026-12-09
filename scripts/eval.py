@@ -24,6 +24,7 @@ from shuttle.errors import ShuttleError
 from shuttle.evaluation import (
     evaluate,
     load_items,
+    pad_registry,
     plan,
     recorded_generator,
     seed_registry,
@@ -75,6 +76,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--shortlist-above", type=int,
                         help="hybrid shortlist above this many templates (0: off)")  # fmt: skip
     parser.add_argument("--shortlist-top", type=int, help="templates the hybrid shortlist keeps")
+    parser.add_argument("--shortlist-order", choices=("registry", "fused"), default="registry",
+                        help="order of the shortlisted templates in the match state")  # fmt: skip
+    parser.add_argument(
+        "--pad-to", type=int, help="add schema-derived distractor templates up to this size"
+    )
     parser.add_argument("--dry-run", action="store_true", help="plan only: no calls, no writes")
     args = parser.parse_args(argv)
     try:
@@ -98,7 +104,9 @@ def _run(args: argparse.Namespace) -> int:
     )  # fmt: skip
     ask_settings = AskSettings(
         retrieval=_override(
-            RetrievalSettings(), above=args.shortlist_above, top=args.shortlist_top
+            RetrievalSettings(registry_order=args.shortlist_order == "registry"),
+            above=args.shortlist_above,
+            top=args.shortlist_top,
         ),  # fmt: skip
         order=tuple(part.strip() for part in args.order.split(",") if part.strip()),
         registry=_override(
@@ -141,6 +149,9 @@ def _run(args: argparse.Namespace) -> int:
         cached = CachedDecisions(provider.decider, args.cache, max_spend_usd=args.max_spend)
         provider.decider = cached
     run = seed_registry(graph, ledger, chosen.register, literals=args.literals)
+    if args.pad_to:
+        padded = pad_registry(graph, ledger, args.pad_to)
+        print(f"registry padded with {padded} distractor templates")
     generator = recorded_generator(args.generator) if args.generator else None
     run = evaluate(graph, ledger, provider, chosen.evaluate, ask_settings, run=run,
                    generator=generator, gold_row_cap=args.row_cap)  # fmt: skip

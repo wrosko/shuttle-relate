@@ -390,6 +390,9 @@ class Meter:
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         return self.inner.embed(texts)  # type: ignore[attr-defined]
 
+    def embed_query(self, texts: Sequence[str]) -> list[list[float]]:
+        return (getattr(self.inner, "embed_query", None) or self.inner.embed)(texts)
+
 
 def recorded_generator(path: str | Path) -> Generator:
     """A stand-in miss path: serves queries recorded in a JSON-lines file with `question`,
@@ -536,6 +539,32 @@ def seed_registry(graph: Graph, ledger: Ledger, items: Sequence[Item], *, litera
         run.registered += 1
         run.templates[item.shape] = record.id
     return run
+
+
+def pad_registry(graph: Graph, ledger: Ledger, size: int, *, seed: int = 11) -> int:
+    """Register distractor templates written from the schema alone
+    (`shuttle.graph.search_eval.schema_distractors`, approver "distractor") until the graph's
+    registry holds `size` templates or the distractors run out. Returns how many were added."""
+    from shuttle.graph.search_eval import schema_distractors
+
+    store = TemplateStore(ledger.conn)
+    present = {t.id for t in store.list(graph.name)}
+    candidates = schema_distractors(graph.schema)
+    random.Random(seed).shuffle(candidates)
+    added: set[str] = set()
+    for question, cypher, params in candidates:
+        if len(present | added) >= size:
+            break
+        try:
+            record = register_template(
+                store, graph.conn, graph.schema, question, cypher, params,
+                proposed_by="distractor", approved_by="distractor",
+            )  # fmt: skip
+        except ShuttleError:
+            continue
+        if record.id not in present:
+            added.add(record.id)
+    return len(added)
 
 
 @dataclass(frozen=True)

@@ -666,3 +666,216 @@ became silently wrong, but it drops the right template often enough to lose 12 t
 in 120 (they are refused instead). That is far outside "within a point", so the default stays
 at 150 (`SHUTTLE_SHORTLIST_ABOVE`). Before this change the evaluation harness's meter hid the
 embedder from the shortlist, so no earlier measurement in this file exercised it either.
+
+
+## Template search with real embedding models (2026-12-09)
+
+The section above used the hashed bag-of-words embedder. This one repeats the question with
+real models: `minishlab/potion-base-8M` (model2vec, 256-d, no torch) and
+`google/embeddinggemma-2` (sentence-transformers, its text tower, Apache-2.0, not gated on
+Hugging Face; 768-d native, Matryoshka truncation to 512, 256 or 128). EmbeddingGemma 2 is
+the newest EmbeddingGemma published; there is no text-only repository, so the download is the
+1.4 GB multimodal checkpoint and shuttle loads only the text tower
+(`config_kwargs={"vision_config": None, "audio_config": None}`, sentence-transformers >= 6.1).
+Prompts: questions get `task: search result | query: `, stored texts `title: none | text: `
+(the model card's retrieval pair; on the dev split it beat the query prefix on both sides for
+the vector arm alone).
+
+### Retrieval, offline (no decision calls)
+
+`scripts/retrieval_eval.py`: per query shape of `data/questions.jsonl` (75 answerable shapes)
+the first question's gold query is an approved template, the next one or two questions are
+recorded as wordings that led to it (133 wordings; used only by the `phrasings` text), and the
+remaining questions are the queries. Shapes are split dev/test (35/65, seed 7); prompt choice,
+dimension and fusion weights were looked at on dev (69 queries) and are reported on test (174
+queries). Registries beyond 75 are padded with distractor templates written from the schema
+alone (`shuttle.graph.search_eval.schema_distractors`: a property of one named node, counts
+per value, nodes with a value, highest and lowest, totals per group, neighbours along a
+relationship), registered and approved like the gold ones; they share the gold templates'
+nouns but are not paraphrases of them. The generator runs out at 448 (company) and 438
+(twin) templates, short of the 500 asked for. Recall@k is the share of queries whose gold
+template is in the top k; MRR is over the top 30 (the arm `LIMIT` and fused length on the ask
+path). Hybrid is the one Cypher statement (`hybrid_shortlist`, or with the `phrasings` text
+`teach.search_templates`), default weights (full-text 1, vector 1, graph 0.5, wordings 1).
+Texts: `question` = the canonical question (and description, empty for gold templates);
+`phrasings` = that, plus each recorded wording as its own `:Question` node linked
+`PHRASING_OF` and searched by its own full-text and vector index; `fields` = the question plus
+the names and meanings (schema notes) of the fields the template uses.
+
+Company graph, test split, n = 174 queries (one question = 0.6 points):
+
+| Templates | Embedder | Text | Full-text r@5 / 8 / 15, MRR | Vector | Graph | Hybrid (one statement) | Search ms | Build s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 75 | embeddinggemma-2@256 | question | 88 / 91 / 92, 0.72 | 94 / 98 / 99, 0.83 | 82 / 85 / 91, 0.63 | **94 / 97 / 99, 0.83** | 0.7 | 0.54 |
+| 75 | embeddinggemma-2@256 | phrasings | 94 / 97 / 97, 0.83 | 98 / 99 / 99, 0.91 | 82 / 85 / 91, 0.63 | **97 / 97 / 98, 0.90** | 1.2 | 0.97 |
+| 75 | embeddinggemma-2@256 | fields | 91 / 94 / 97, 0.72 | 96 / 98 / 100, 0.83 | 82 / 85 / 91, 0.63 | **94 / 97 / 99, 0.83** | 0.7 | 1.25 |
+| 75 | embeddinggemma-2@768 | question | 88 / 91 / 92, 0.72 | 98 / 98 / 99, 0.84 | 82 / 85 / 91, 0.63 | **93 / 96 / 99, 0.83** | 0.7 | 0.53 |
+| 75 | embeddinggemma-2@768 | phrasings | 94 / 97 / 97, 0.83 | 98 / 100 / 100, 0.92 | 82 / 85 / 91, 0.63 | **97 / 97 / 99, 0.90** | 1.3 | 0.98 |
+| 75 | embeddinggemma-2@768 | fields | 91 / 94 / 97, 0.72 | 96 / 99 / 99, 0.85 | 82 / 85 / 91, 0.63 | **94 / 97 / 99, 0.84** | 0.7 | 1.37 |
+| 75 | hash-bow@256 | question | 88 / 91 / 92, 0.72 | 76 / 79 / 84, 0.65 | 82 / 85 / 91, 0.63 | **87 / 91 / 96, 0.74** | 0.6 | 0.05 |
+| 75 | hash-bow@256 | phrasings | 94 / 97 / 97, 0.83 | 82 / 88 / 92, 0.69 | 82 / 85 / 91, 0.63 | **92 / 94 / 97, 0.82** | 1.1 | 0.04 |
+| 75 | hash-bow@256 | fields | 91 / 94 / 97, 0.72 | 75 / 78 / 87, 0.62 | 82 / 85 / 91, 0.63 | **89 / 91 / 97, 0.74** | 0.6 | 0.03 |
+| 75 | potion-base-8M@256 | question | 88 / 91 / 92, 0.72 | 88 / 91 / 97, 0.75 | 82 / 85 / 91, 0.63 | **91 / 95 / 98, 0.76** | 0.6 | 0.03 |
+| 75 | potion-base-8M@256 | phrasings | 94 / 97 / 97, 0.83 | 94 / 97 / 98, 0.81 | 82 / 85 / 91, 0.63 | **97 / 98 / 98, 0.88** | 1.1 | 0.03 |
+| 75 | potion-base-8M@256 | fields | 91 / 94 / 97, 0.72 | 83 / 90 / 96, 0.69 | 82 / 85 / 91, 0.63 | **94 / 95 / 98, 0.81** | 0.6 | 0.02 |
+| 150 | embeddinggemma-2@256 | question | 83 / 89 / 91, 0.68 | 90 / 96 / 98, 0.79 | 76 / 80 / 88, 0.60 | **92 / 95 / 98, 0.78** | 0.8 | 0.88 |
+| 150 | embeddinggemma-2@256 | phrasings | 92 / 95 / 97, 0.83 | 98 / 98 / 99, 0.90 | 76 / 80 / 88, 0.60 | **97 / 98 / 98, 0.89** | 1.3 | 1.3 |
+| 150 | embeddinggemma-2@256 | fields | 87 / 91 / 97, 0.68 | 92 / 95 / 98, 0.76 | 76 / 80 / 88, 0.60 | **93 / 97 / 98, 0.77** | 0.8 | 1.75 |
+| 150 | embeddinggemma-2@768 | question | 83 / 89 / 91, 0.68 | 94 / 96 / 98, 0.80 | 76 / 80 / 88, 0.60 | **91 / 94 / 98, 0.79** | 0.8 | 0.88 |
+| 150 | embeddinggemma-2@768 | phrasings | 92 / 95 / 97, 0.83 | 98 / 99 / 100, 0.92 | 76 / 80 / 88, 0.60 | **97 / 98 / 99, 0.88** | 1.4 | 1.34 |
+| 150 | embeddinggemma-2@768 | fields | 87 / 91 / 97, 0.68 | 92 / 96 / 99, 0.80 | 76 / 80 / 88, 0.60 | **92 / 97 / 98, 0.79** | 0.8 | 1.76 |
+| 150 | hash-bow@256 | question | 83 / 89 / 91, 0.68 | 68 / 73 / 80, 0.58 | 76 / 80 / 88, 0.60 | **81 / 86 / 90, 0.68** | 0.6 | 0.04 |
+| 150 | hash-bow@256 | phrasings | 92 / 95 / 97, 0.83 | 84 / 88 / 96, 0.71 | 76 / 80 / 88, 0.60 | **91 / 92 / 97, 0.79** | 1.1 | 0.05 |
+| 150 | hash-bow@256 | fields | 87 / 91 / 97, 0.68 | 67 / 74 / 82, 0.55 | 76 / 80 / 88, 0.60 | **82 / 89 / 94, 0.68** | 0.6 | 0.05 |
+| 150 | potion-base-8M@256 | question | 83 / 89 / 91, 0.68 | 86 / 90 / 95, 0.71 | 76 / 80 / 88, 0.60 | **88 / 94 / 98, 0.73** | 0.6 | 0.03 |
+| 150 | potion-base-8M@256 | phrasings | 92 / 95 / 97, 0.83 | 92 / 96 / 97, 0.81 | 76 / 80 / 88, 0.60 | **95 / 97 / 98, 0.88** | 1.1 | 0.04 |
+| 150 | potion-base-8M@256 | fields | 87 / 91 / 97, 0.68 | 76 / 86 / 94, 0.60 | 76 / 80 / 88, 0.60 | **90 / 94 / 97, 0.75** | 0.6 | 0.04 |
+| 448 | embeddinggemma-2@256 | question | 78 / 83 / 88, 0.64 | 86 / 88 / 93, 0.70 | 67 / 72 / 82, 0.52 | **87 / 90 / 94, 0.74** | 0.9 | 2.07 |
+| 448 | embeddinggemma-2@256 | phrasings | 92 / 95 / 98, 0.82 | 97 / 99 / 99, 0.89 | 67 / 72 / 82, 0.52 | **97 / 98 / 99, 0.88** | 1.5 | 2.52 |
+| 448 | embeddinggemma-2@256 | fields | 78 / 84 / 88, 0.61 | 83 / 87 / 93, 0.69 | 67 / 72 / 82, 0.52 | **87 / 92 / 95, 0.71** | 0.9 | 3.66 |
+| 448 | embeddinggemma-2@768 | question | 78 / 83 / 88, 0.64 | 88 / 91 / 94, 0.74 | 67 / 72 / 82, 0.52 | **84 / 90 / 94, 0.73** | 1.0 | 2.11 |
+| 448 | embeddinggemma-2@768 | phrasings | 92 / 95 / 98, 0.82 | 98 / 99 / 100, 0.92 | 67 / 72 / 82, 0.52 | **97 / 98 / 99, 0.88** | 1.6 | 2.58 |
+| 448 | embeddinggemma-2@768 | fields | 78 / 84 / 88, 0.61 | 83 / 88 / 93, 0.75 | 67 / 72 / 82, 0.52 | **88 / 91 / 95, 0.70** | 1.0 | 3.68 |
+| 448 | hash-bow@256 | question | 78 / 83 / 88, 0.64 | 61 / 67 / 71, 0.54 | 67 / 72 / 82, 0.52 | **75 / 79 / 88, 0.63** | 0.7 | 0.1 |
+| 448 | hash-bow@256 | phrasings | 92 / 95 / 98, 0.82 | 89 / 95 / 98, 0.72 | 67 / 72 / 82, 0.52 | **93 / 96 / 98, 0.81** | 1.2 | 0.12 |
+| 448 | hash-bow@256 | fields | 78 / 84 / 88, 0.61 | 57 / 63 / 69, 0.46 | 67 / 72 / 82, 0.52 | **74 / 80 / 88, 0.62** | 0.7 | 0.12 |
+| 448 | potion-base-8M@256 | question | 78 / 83 / 88, 0.64 | 80 / 86 / 92, 0.66 | 67 / 72 / 82, 0.52 | **82 / 90 / 94, 0.70** | 0.7 | 0.08 |
+| 448 | potion-base-8M@256 | phrasings | 92 / 95 / 98, 0.82 | 93 / 95 / 98, 0.80 | 67 / 72 / 82, 0.52 | **95 / 97 / 98, 0.86** | 1.2 | 0.1 |
+| 448 | potion-base-8M@256 | fields | 78 / 84 / 88, 0.61 | 66 / 74 / 81, 0.50 | 67 / 72 / 82, 0.52 | **85 / 90 / 92, 0.67** | 0.7 | 0.09 |
+
+Cryptic twin (`shuttle demo cryptic`: same graph and questions, terse legacy names and coded
+values, no field meanings, so `fields` adds only cryptic names), test split, n = 174:
+
+| Templates | Embedder | Text | Full-text r@5 / 8 / 15, MRR | Vector | Graph | Hybrid (one statement) | Search ms | Build s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 75 | embeddinggemma-2@256 | question | 83 / 90 / 91, 0.70 | 92 / 96 / 98, 0.78 | 34 / 43 / 48, 0.20 | **88 / 92 / 97, 0.67** | 0.6 | 0.57 |
+| 75 | embeddinggemma-2@256 | phrasings | 92 / 95 / 95, 0.83 | 97 / 98 / 99, 0.88 | 34 / 43 / 48, 0.20 | **94 / 97 / 99, 0.81** | 1.2 | 1.17 |
+| 75 | embeddinggemma-2@256 | fields | 82 / 88 / 91, 0.70 | 92 / 95 / 99, 0.80 | 34 / 43 / 48, 0.20 | **89 / 92 / 98, 0.68** | 0.6 | 1.18 |
+| 75 | hash-bow@256 | question | 83 / 90 / 91, 0.70 | 70 / 78 / 83, 0.59 | 34 / 43 / 48, 0.20 | **81 / 88 / 91, 0.60** | 0.6 | 0.04 |
+| 75 | hash-bow@256 | phrasings | 92 / 95 / 95, 0.83 | 82 / 87 / 92, 0.66 | 34 / 43 / 48, 0.20 | **90 / 92 / 97, 0.75** | 1.1 | 0.04 |
+| 75 | hash-bow@256 | fields | 82 / 88 / 91, 0.70 | 62 / 68 / 75, 0.49 | 34 / 43 / 48, 0.20 | **76 / 83 / 91, 0.58** | 0.6 | 0.03 |
+| 75 | potion-base-8M@256 | question | 83 / 90 / 91, 0.70 | 74 / 79 / 86, 0.57 | 34 / 43 / 48, 0.20 | **80 / 89 / 94, 0.60** | 0.5 | 0.02 |
+| 75 | potion-base-8M@256 | phrasings | 92 / 95 / 95, 0.83 | 86 / 90 / 95, 0.70 | 34 / 43 / 48, 0.20 | **93 / 96 / 98, 0.75** | 1.1 | 0.03 |
+| 75 | potion-base-8M@256 | fields | 82 / 88 / 91, 0.70 | 53 / 59 / 71, 0.35 | 34 / 43 / 48, 0.20 | **72 / 79 / 92, 0.51** | 0.5 | 0.02 |
+| 150 | embeddinggemma-2@256 | question | 86 / 90 / 91, 0.71 | 91 / 96 / 97, 0.77 | 26 / 36 / 46, 0.16 | **90 / 93 / 97, 0.69** | 0.7 | 0.89 |
+| 150 | embeddinggemma-2@256 | phrasings | 92 / 95 / 95, 0.83 | 96 / 98 / 100, 0.88 | 26 / 36 / 46, 0.16 | **94 / 97 / 99, 0.83** | 1.2 | 1.35 |
+| 150 | embeddinggemma-2@256 | fields | 86 / 88 / 91, 0.71 | 92 / 95 / 99, 0.79 | 26 / 36 / 46, 0.16 | **91 / 94 / 97, 0.69** | 0.7 | 1.42 |
+| 150 | hash-bow@256 | question | 86 / 90 / 91, 0.71 | 68 / 74 / 78, 0.57 | 26 / 36 / 46, 0.16 | **78 / 86 / 89, 0.60** | 0.6 | 0.04 |
+| 150 | hash-bow@256 | phrasings | 92 / 95 / 95, 0.83 | 83 / 87 / 95, 0.66 | 26 / 36 / 46, 0.16 | **89 / 91 / 97, 0.74** | 1.1 | 0.06 |
+| 150 | hash-bow@256 | fields | 86 / 88 / 91, 0.71 | 53 / 63 / 68, 0.44 | 26 / 36 / 46, 0.16 | **74 / 80 / 90, 0.58** | 0.6 | 0.05 |
+| 150 | potion-base-8M@256 | question | 86 / 90 / 91, 0.71 | 74 / 79 / 86, 0.56 | 26 / 36 / 46, 0.16 | **79 / 90 / 94, 0.61** | 0.6 | 0.04 |
+| 150 | potion-base-8M@256 | phrasings | 92 / 95 / 95, 0.83 | 85 / 90 / 94, 0.69 | 26 / 36 / 46, 0.16 | **93 / 96 / 97, 0.77** | 1.1 | 0.05 |
+| 150 | potion-base-8M@256 | fields | 86 / 88 / 91, 0.71 | 48 / 52 / 64, 0.31 | 26 / 36 / 46, 0.16 | **70 / 80 / 90, 0.51** | 0.6 | 0.04 |
+| 438 | embeddinggemma-2@256 | question | 83 / 88 / 91, 0.69 | 88 / 94 / 97, 0.75 | 17 / 25 / 39, 0.09 | **88 / 94 / 96, 0.70** | 0.8 | 2.2 |
+| 438 | embeddinggemma-2@256 | phrasings | 93 / 95 / 95, 0.81 | 96 / 97 / 99, 0.88 | 17 / 25 / 39, 0.09 | **94 / 97 / 98, 0.86** | 1.4 | 2.62 |
+| 438 | embeddinggemma-2@256 | fields | 84 / 86 / 91, 0.69 | 91 / 92 / 98, 0.78 | 17 / 25 / 39, 0.09 | **87 / 93 / 96, 0.70** | 0.8 | 3.05 |
+| 438 | hash-bow@256 | question | 83 / 88 / 91, 0.69 | 65 / 71 / 76, 0.56 | 17 / 25 / 39, 0.09 | **76 / 84 / 90, 0.59** | 0.7 | 0.11 |
+| 438 | hash-bow@256 | phrasings | 93 / 95 / 95, 0.81 | 86 / 90 / 97, 0.70 | 17 / 25 / 39, 0.09 | **89 / 93 / 96, 0.77** | 1.2 | 0.12 |
+| 438 | hash-bow@256 | fields | 84 / 86 / 91, 0.69 | 45 / 52 / 60, 0.39 | 17 / 25 / 39, 0.09 | **70 / 79 / 88, 0.57** | 0.7 | 0.11 |
+| 438 | potion-base-8M@256 | question | 83 / 88 / 91, 0.69 | 70 / 77 / 83, 0.54 | 17 / 25 / 39, 0.09 | **78 / 88 / 94, 0.61** | 0.7 | 0.09 |
+| 438 | potion-base-8M@256 | phrasings | 93 / 95 / 95, 0.81 | 83 / 87 / 95, 0.69 | 17 / 25 / 39, 0.09 | **92 / 95 / 97, 0.78** | 1.2 | 0.1 |
+| 438 | potion-base-8M@256 | fields | 84 / 86 / 91, 0.69 | 39 / 46 / 51, 0.26 | 17 / 25 / 39, 0.09 | **68 / 75 / 86, 0.52** | 0.7 | 0.09 |
+
+Timing and memory on this laptop (Apple M4 Pro, MPS), one model loaded at a time: query
+embedding median 20 ms for EmbeddingGemma 2, under 0.1 ms for potion-base-8M and the hash
+embedder; the hybrid statement itself 0.6 to 1.6 ms; embedding the registry 0.5 s (75
+templates) to 2.1 s (448) with EmbeddingGemma and under 0.1 s with the others. Load time
+4.5 to 5 s for EmbeddingGemma with weights cached (31 s the first time, including the
+download) and 0.4 s for potion; resident memory +1.1 GB for EmbeddingGemma and +0.12 GB for
+potion. 768 dimensions recall the same as 256 within a question or two, so 256 is used for
+every embedder (one vector index dimension for all of them).
+
+What this shows:
+
+- **With a real model the hybrid finds the gold template almost always.** At 448 templates
+  recall@15 is 94% for both models against 88% for the hash embedder; at 150, 98% against 90%.
+  Every arm degrades with size (full-text 92% to 88% at k=15, the vector arm with a model 97
+  to 99% down to 92 to 93%); fused, a model keeps the hybrid at 94% or better.
+- **Recorded wordings help most** (97 to 98% recall@8 at every size with either model, 92 to
+  96% with the hash embedder): a question resembles the questions people asked more than the
+  template's single canonical wording. On the main ask path no wordings are recorded today
+  (teach mode records them), so the main path uses the `question` text.
+- **Field names and meanings do not help** on these questions (within a question or two either
+  way on the company graph, worse with potion on the twin): stored questions are already in
+  the users' words. `index_templates(text="fields")` exists but is not the default.
+- **The schema-graph arm is weak on badly named schemas** (39 to 48% recall@15 on the twin)
+  and pulls the fused list down a little there; the full-text arm over questions stays strong
+  because the questions are in plain language.
+- **EmbeddingGemma beats potion only on the twin's question text** (97% against 94% at k=15),
+  not by enough to need torch on the default path.
+
+### End to end, with decision calls
+
+`scripts/eval.py --register per-shape --sample 120 --order registry` (seed 7: 60 gold
+templates, 15 shapes held out, 12 unanswerable questions), decisions
+`google/gemini-decision-1` through a disk cache, one run per row; "padded" adds schema
+distractors with `--pad-to 150`. Correct counts right answers and right refusals (the summary's
+`accuracy_correct`); "silently wrong" is an answer served wrong. Cost is the decision spend per
+question (the match call and any parameter calls).
+
+| Templates | Decision state | Embedder | Correct | Silently wrong | Refused (of them low confidence) | Cost per question | Median latency |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 60 | every template | - | 95 | 0 | 37 (7) | $0.00104 | 0.65 s |
+| 60 | shortlist 15, fused order | embeddinggemma-2@256 * | 80 | 0 | 52 (17) | $0.00040 | 0.62 s |
+| 60 | shortlist 8, fused order | embeddinggemma-2@256 * | 78 | 0 | 54 (17) | $0.00030 | 0.61 s |
+| 60 | shortlist 15, registry order | embeddinggemma-2@256 * | 88 | 0 | 44 (10) | $0.00040 | 0.65 s |
+| 60 | shortlist 8, registry order | embeddinggemma-2@256 | 83 | 0 | 49 (13) | $0.00030 | 0.66 s |
+| 60 | shortlist 15, registry order | potion-base-8M@256 | 86 | 0 | 46 (10) | $0.00040 | 0.61 s |
+| 150 (padded) | every template | - | 83 | 0 | 49 (16) | $0.00203 | 0.73 s |
+| 150 (padded) | shortlist 15, registry order | embeddinggemma-2@256 | 80 | 0 | 52 (13) | $0.00038 | 0.67 s |
+| 150 (padded) | shortlist 8, registry order | embeddinggemma-2@256 | 79 | 0 | 53 (10) | $0.00029 | 0.67 s |
+| 150 (padded) | shortlist 15, registry order | potion-base-8M@256 | **85** | 0 | 47 (9) | **$0.00038** | 0.65 s |
+
+\* stored texts embedded with the query prefix (the default before the dev-split check).
+
+What this shows:
+
+- **The shortlist no longer loses the right template; the decision model loses confidence.**
+  Of the 15 questions the every-template state answered and the fused shortlist of 15 did not,
+  13 were a template picked below the 0.90 floor (p = 0.45 to 0.90) or failing the result
+  check, and 2 were "no template". With registry order 7 were lost; the gold template was in
+  the shortlist at rank 1 to 5 for 6 of them (each picked below the floor, p = 0.57 to 0.87) and
+  at rank 26 for one. This corrects the
+  conclusion of the previous section, which read the losses as retrieval misses.
+- **Order matters.** Handing the decision model the shortlisted templates in registry order
+  rather than best-first recovered 8 (top 15) and 5 (top 8) of the lost questions. This is now
+  the default (`RetrievalSettings.registry_order`; teach mode keeps the fused order it was
+  measured with).
+- **At 60 templates the shortlist still costs 7 to 9 correct answers** for 60% less spend.
+  At 150 templates the every-template state itself drops to 83 and costs twice as much, and
+  the potion shortlist of 15 matches it (85 against 83) at a fifth of the cost, with nothing
+  silently wrong. EmbeddingGemma's shortlist got 80 there; its retrieval is no worse, so the
+  spread between the two shortlist rows (5 questions) is the decision model's run-to-run
+  variation more than the embedder's.
+
+**Adoption rule** (correct within one point of every-template, silently wrong not higher):
+fails at 60 templates (best 88 against 95), passes at 150 with potion-base-8M, top 15,
+registry order (85 against 83; 0 against 0). So the shortlist stays off below
+`SHUTTLE_SHORTLIST_ABOVE` = 150 and now keeps 15 templates (was 30, never measured end to end)
+in registry order above it. Vectors are therefore not used on the ask path for registries of
+150 or fewer templates; above that they come from potion-base-8M when the `embed` extra is
+installed (else the hash embedder). What would let the shortlist run lower: a match rule that
+does not depend on how many alternatives the state shows (the losses are confidence, not
+recall), or a second look at the full state when the shortlisted match is under the floor.
+One run per row; a second run of the same configuration was not made.
+
+Spend for this section: OpenRouter $0.67 (decisions, cache total); no Anthropic call.
+
+```sh
+# offline recall (no key): company and cryptic twin
+uv sync --extra embed --extra gemma
+uv run shuttle demo cryptic --out ~/.cache/shuttle-embed/twin
+uv run python scripts/retrieval_eval.py --store data/company.rl --questions data/questions.jsonl \
+    --work ~/.cache/shuttle-embed/company --embedders hash,model2vec,embeddinggemma \
+    --gemma-dims 256,768 --gemma-docs document --sizes natural,150,500 --split test
+uv run python scripts/retrieval_eval.py --store ~/.cache/shuttle-embed/twin/erp.rl \
+    --questions ~/.cache/shuttle-embed/twin/questions.jsonl --work ~/.cache/shuttle-embed/twin \
+    --embedders hash,model2vec,embeddinggemma --gemma-docs document --split test
+# end to end (OpenRouter key): every template, then a shortlist of 15 (repeat with --pad-to 150)
+uv run python scripts/eval.py --store data/company.rl --questions data/questions.jsonl \
+    --register per-shape --sample 120 --order registry --shortlist-above 0 \
+    --cache ~/.cache/shuttle-embed/decisions.jsonl
+SHUTTLE_EMBEDDER=model2vec uv run python scripts/eval.py --store data/company.rl \
+    --questions data/questions.jsonl --register per-shape --sample 120 --order registry \
+    --shortlist-above 25 --shortlist-top 15 --cache ~/.cache/shuttle-embed/decisions.jsonl
+```

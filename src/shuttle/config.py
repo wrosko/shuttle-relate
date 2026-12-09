@@ -46,7 +46,11 @@ DEFAULTS = {
     # keeps it; no writer model), writers (two LLM writers, approved by agreement) or cheap
     # (writers, the cheap pair). `shuttle ask` is for people: writers unless --miss teach.
     "SHUTTLE_MISS": "teach",
+    # the local embedder of the template search: auto (model2vec when the `embed` extra is
+    # installed, else hash) | hash | model2vec | embeddinggemma (the `gemma` extra)
+    "SHUTTLE_EMBEDDER": "auto",
 }
+EMBEDDERS = ("auto", "hash", "model2vec", "embeddinggemma")
 MISS_MODES = ("teach", "writers", "cheap")
 WRITER_MODES = ("agreement", "single", "off")
 ON_DISAGREE = ("ambiguous", "serve_primary")
@@ -73,6 +77,7 @@ class Settings:
     min_trust: str = "medium"  # the registry serves templates at or above this level
     shortlist_above: int = 150  # the hybrid (full-text + vector + graph) shortlist runs above
     miss: str = "teach"  # teach | writers ("cheap" resolves to writers with the cheap pair)
+    embedder: str = "auto"  # auto | hash | model2vec | embeddinggemma (providers.embedding)
     _secrets: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
 
     def has_key(self, env_var: str) -> bool:
@@ -121,9 +126,28 @@ class Settings:
             f"miss      {self.miss}  (SHUTTLE_MISS, for `shuttle mcp`: teach = the calling agent "
             "writes the query and memory keeps it; writers = two LLM writers; cheap = the cheap "
             "pair. `shuttle ask` uses the writers unless --miss teach)",
+            f"embedder  {self.embedder}: {_embedder_state(self.embedder)}  (SHUTTLE_EMBEDDER; "
+            "vectors are used on the ask path only when the shortlist runs)",
             f"env file  {self.env_file or '(none found)'}",
         ]
         return "\n".join(lines)
+
+
+def _embedder_state(choice: str) -> str:
+    """What the choice resolves to, from what is installed (nothing is loaded)."""
+    from importlib.util import find_spec
+
+    has_model2vec = find_spec("model2vec") is not None
+    has_gemma = find_spec("sentence_transformers") is not None
+    if choice == "hash" or (choice == "auto" and not has_model2vec):
+        return "hash-bow@256, a hashed bag of words (matches spelling, not meaning)"
+    if choice in ("auto", "model2vec"):
+        if has_model2vec:
+            return "potion-base-8M@256 (model2vec)"
+        return "model2vec is not installed (uv sync --extra embed): the hash embedder stands in"
+    if has_gemma:
+        return "embeddinggemma-2@256 (sentence-transformers)"
+    return "sentence-transformers is not installed (uv sync --extra gemma): hash stands in"
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
@@ -214,6 +238,11 @@ def load_settings(environ: Mapping[str, str] | None = None, cwd: Path | None = N
     ):
         if values[name] not in allowed:
             raise ConfigError(f"{name} must be one of {', '.join(allowed)}; got {values[name]!r}")
+    if values["SHUTTLE_EMBEDDER"] not in EMBEDDERS:
+        raise ConfigError(
+            f"SHUTTLE_EMBEDDER must be one of {', '.join(EMBEDDERS)}; "
+            f"got {values['SHUTTLE_EMBEDDER']!r}"
+        )
     miss = values["SHUTTLE_MISS"]
     if miss not in MISS_MODES:
         raise ConfigError(f"SHUTTLE_MISS must be one of {', '.join(MISS_MODES)}; got {miss!r}")
@@ -260,5 +289,6 @@ def load_settings(environ: Mapping[str, str] | None = None, cwd: Path | None = N
         min_trust=values["SHUTTLE_MIN_TRUST"],
         shortlist_above=_non_negative_int(values, "SHUTTLE_SHORTLIST_ABOVE"),
         miss=miss,
+        embedder=values["SHUTTLE_EMBEDDER"],
         _secrets={v: values[v] for v in KEY_VARS.values() if values.get(v)},
     )

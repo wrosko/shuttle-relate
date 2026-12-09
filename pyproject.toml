@@ -20,6 +20,11 @@ shuttle = "shuttle:main"
 embed = [
     "model2vec>=0.12.1",
 ]
+gemma = [
+    "pillow>=12",
+    "sentence-transformers>=6.1.0",
+    "torchvision>=0.29",
+]
 
 [build-system]
 requires = ["uv_build>=0.11.25,<0.12.0"]

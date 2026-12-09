@@ -99,10 +99,13 @@ For large registries a hybrid shortlist runs before the template decision
 (`src/shuttle/graph/retrieval.py`): one Cypher statement that fuses a full-text `SEARCH`, a
 vector `SEARCH` and a schema-graph source by reciprocal rank, with the servable filter applied
 before each `LIMIT`. On the ask path it is used only above `SHUTTLE_SHORTLIST_ABOVE` templates
-(default 150); below that the decision model sees
-every template, which measured best. Embeddings are local and optional:
-`uv sync --extra embed` installs `model2vec` (`minishlab/potion-base-8M`, 256 dimensions);
-without it a deterministic hashed bag of words stands in. `shuttle templates search TEXT` runs the
+(default 150); below that the decision model sees every template, which measured best. Above
+it the shortlist keeps 15 templates, listed in registry order. Embeddings are local and
+optional (`SHUTTLE_EMBEDDER`): `uv sync --extra embed` installs `model2vec`
+(`minishlab/potion-base-8M`, 256 dimensions, the `auto` default when installed);
+`uv sync --extra gemma` installs sentence-transformers for `google/embeddinggemma-2` (text
+tower, truncated to 256); without either a deterministic hashed bag of words stands in.
+`shuttle embed [--rebuild] [--dry-run]` (re)embeds the memory store. `shuttle templates search TEXT` runs the
 shortlist at any size, read-only, and prints each hit's score and which arms found it
 (`--index` builds the derived indexes first).
 

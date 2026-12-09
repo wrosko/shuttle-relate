@@ -205,13 +205,29 @@ def test_shortlist_is_the_input_at_or_below_the_threshold(ledger, registry):
 
 def test_shortlist_above_the_threshold_is_a_filtered_ordered_subset(ledger, registry):
     templates = records(registry)
-    settings = RetrievalSettings(above=3, top=4)
+    settings = RetrievalSettings(above=3, top=4, registry_order=False)
     out = shortlist_templates(
         "Which invoices are overdue?", templates, ledger.conn, FakeProvider(), settings,
         writable=True,
     )  # fmt: skip
     assert 0 < len(out) <= 4 and out[0].id == "invoices"
     assert {t.id for t in out} < {t.id for t in templates}
+
+
+def test_by_default_the_shortlist_keeps_registry_order(ledger, registry):
+    templates = records(registry)
+    fused = shortlist_templates(
+        "Which invoices are overdue?", templates, ledger.conn, FakeProvider(),
+        RetrievalSettings(above=3, top=4, registry_order=False), writable=True,
+    )  # fmt: skip
+    kept = shortlist_templates(
+        "Which invoices are overdue?", templates, ledger.conn, FakeProvider(),
+        RetrievalSettings(above=3, top=4), writable=True,
+    )  # fmt: skip
+    assert {t.id for t in kept} == {t.id for t in fused}
+    position = {t.id: i for i, t in enumerate(templates)}
+    assert [position[t.id] for t in kept] == sorted(position[t.id] for t in kept)
+    assert RetrievalSettings().top == 15
 
 
 def test_read_only_store_never_indexed_returns_the_input(ledger, registry):
@@ -234,8 +250,8 @@ def test_vector_branch_is_skipped_for_a_different_embedding_model(ledger, regist
             raise AssertionError("must not embed with a model the index was not built with")
 
     out = shortlist_templates(
-        "overdue invoices", templates, ledger.conn, Other(), RetrievalSettings(above=3),
-        writable=False,
+        "overdue invoices", templates, ledger.conn, Other(),
+        RetrievalSettings(above=3, registry_order=False), writable=False,
     )  # fmt: skip
     assert out and out[0].id == "invoices"
 

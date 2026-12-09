@@ -101,12 +101,22 @@ _MODELS = (
     "MATCH (t:Template) WHERE t.embedding_model IS NOT NULL "
     "RETURN DISTINCT t.embedding_model AS model ORDER BY model"
 )
-_STALE_TEMPLATES = """
+# What a template's search text can be built from: its question and description, and the
+# names and current meanings of the schema elements it uses (`text="fields"`).
+_TEMPLATE_SOURCES = """
 MATCH (t:Template)
-WHERE t.search_text IS NULL OR t.embedding_model IS NULL OR t.embedding_model <> $model
-RETURN t.id AS id, t.canonical AS canonical, t.description AS description
+RETURN t.id AS id, t.canonical AS canonical, t.description AS description,
+       t.search_text AS text, t.embedding_model AS model,
+       COLLECT {
+         MATCH (t)-[:USES]->(e:SchemaElement)
+         RETURN [e.name, coalesce(e.description, ''),
+                 coalesce(COLLECT { MATCH (e)<-[:MEANING_OF]-(m:Meaning {current: true})
+                                    WHERE m.value = '' RETURN m.text }[0], '')]
+         ORDER BY e.name
+       } AS fields
 ORDER BY t.at, t.id
 """
+TEXT_MODES = ("question", "fields")
 _SET_TEMPLATES = """
 UNWIND $rows AS r
 MATCH (t:Template {id: r.id})
@@ -206,6 +216,19 @@ def template_text(canonical: str, description: str | None) -> str:
     return " ".join(f"{canonical or ''} {description or ''}".split())
 
 
+def fields_text(
+    canonical: str, description: str | None, fields: Sequence[Sequence[str]] = ()
+) -> str:
+    """The question and description, then each used element's name in words and its meaning
+    (a current field meaning if one is recorded, else the schema description)."""
+    parts = [template_text(canonical, description)]
+    for name, description_, meaning in fields:
+        words = humanize(name)
+        said = meaning or description_
+        parts.append(f"{words}: {' '.join(str(said).split())}." if said else f"{words}.")
+    return " ".join(parts)
+
+
 def _run(conn: Connection, statement: str, params: dict[str, Any] | None = None) -> list[Any]:
     try:
         return conn.execute(statement, params or {}).data()
@@ -236,32 +259,57 @@ def index_state(conn: Connection) -> dict[str, Any]:
     }
 
 
+def stale_templates(
+    conn: Connection, embedding_model: str, text: str = "question", *, force: bool = False
+) -> list[tuple[str, str]]:
+    """(template id, search text) of the templates whose stored text or vector is missing,
+    out of date, or made by another embedding model (every template with `force`). A read."""
+    if text not in TEXT_MODES:
+        raise RegistryError(f"template search text must be one of {', '.join(TEXT_MODES)}")
+    stale = []
+    for row in _run(conn, _TEMPLATE_SOURCES):
+        if text == "fields":
+            built = fields_text(row["canonical"], row["description"], row["fields"])
+        else:
+            built = template_text(row["canonical"], row["description"])
+        if force or row["text"] != built or row["model"] != embedding_model:
+            stale.append((row["id"], built))
+    return stale
+
+
 def index_templates(
     conn: Connection,
     embed: Callable[[Sequence[str]], Sequence[Sequence[float]]],
     embedding_model: str,
     dims: int = DEFAULT_DIMS,
+    text: str = "question",
+    *,
+    force: bool = False,
 ) -> int:
     """Index templates lacking search text or built with another embedding model, and give
-    every schema element its search text. Returns how many templates were (re)indexed."""
-    stale = _run(conn, _STALE_TEMPLATES, {"model": embedding_model})
+    every schema element its search text. Returns how many templates were (re)indexed.
+
+    `text="fields"` builds each template's text from its question plus the names and meanings
+    of the fields it uses. A template whose text has changed is re-embedded; `force`
+    re-embeds every template."""
+    stale = stale_templates(conn, embedding_model, text, force=force)
     count = 0
     if stale:
-        texts = [template_text(r["canonical"], r["description"]) for r in stale]
+        texts = [built for _, built in stale]
         vectors = embed(texts)
         if len(vectors) != len(stale) or any(len(v) != dims for v in vectors):
             raise RegistryError(f"the embedder must return {dims}-dimensional vectors")
         rows = [
-            {"id": r["id"], "text": text, "e": [float(x) for x in vector]}
-            for r, text, vector in zip(stale, texts, vectors, strict=True)
+            {"id": template_id, "text": built, "e": [float(x) for x in vector]}
+            for (template_id, built), vector in zip(stale, vectors, strict=True)
         ]
         _run(conn, _SET_TEMPLATES, {"rows": rows, "dims": dims, "model": embedding_model})
         count = len(rows)
     changed = []
     for row in _run(conn, _ELEMENTS):
-        text = element_text(row["name"] or "", row["vals"], row["description"])
-        if text != row["text"]:
-            changed.append({"key": row["key"], "text": text})
+        etext = element_text(row["name"] or "", row["vals"], row["description"])
+        if etext != row["text"]:
+            changed.append({"key": row["key"], "text": etext})
     if changed:
         _run(conn, _SET_ELEMENTS, {"rows": changed})
     return count

@@ -312,15 +312,34 @@ are not served. The full rule, every command and the Python entry points are in
 the hybrid shortlist (full-text, vector and schema-graph arms fused by reciprocal rank in one
 Cypher statement) at any registry size and prints each hit with its fused score and the arms
 that found it. It is read-only; the search indexes are derived data, so the first run on a
-registry says so and `--index` builds them (the one write). With the `embed` extra it embeds
-with `model2vec`; without it the vector arm uses a hashed bag of words, which matches spelling
-rather than meaning, and the output says so. If the embedder differs from the one that made
-the stored vectors the vector arm is skipped and the output lists the arms that ran.
+registry says so and `--index` builds them (the one write). If the embedder differs from the
+one that made the stored vectors the vector arm is skipped and the output lists the arms that
+ran. `uv run shuttle embed [--rebuild] [--dry-run]` (re)embeds the memory store's templates and
+recorded wordings with the configured embedder; a change of embedder re-embeds rather than
+mixing vector spaces (every vector carries `model@dimensions`).
 
-On the ask path vectors are not used by default. The decision model sees every servable
-template, and the hybrid shortlist (and with it the vector arm) only runs once the registry
-holds more than `SHUTTLE_SHORTLIST_ABOVE` templates (default 150; `0` turns it off; shown in
-`shuttle config show`). The committed demo registry has 2 templates, so it never runs there.
+Embedders (`SHUTTLE_EMBEDDER`, shown in `shuttle config show`; all 256-dimensional, one vector
+index):
+
+| `SHUTTLE_EMBEDDER` | Model | Install | On disk |
+| --- | --- | --- | --- |
+| `auto` (default) | potion-base-8M when the `embed` extra is installed, else `hash` | - | - |
+| `hash` | a hashed bag of words and trigrams: matches spelling, not meaning | nothing | 0 |
+| `model2vec` | `minishlab/potion-base-8M` (static embeddings, no torch) | `uv sync --extra embed` | +58 MB packages, 30 MB weights |
+| `embeddinggemma` | `google/embeddinggemma-2` text tower, Matryoshka-truncated to 256 (Apache-2.0, not gated) | `uv sync --extra gemma` | +870 MB packages (torch), 1.4 GB weights, +1.1 GB RAM |
+
+The base install is 79 MB. Weights download once from Hugging Face on first use; a chosen
+model that is not installed prints one line and falls back to `hash`.
+
+On the ask path vectors are not used by default: the decision model sees every servable
+template until the registry holds more than `SHUTTLE_SHORTLIST_ABOVE` templates (default 150;
+`0` turns the shortlist off). Above that the shortlist keeps 15 templates, handed to the
+decision model in registry order. Measured: at 60 templates a shortlist costs 7 to 9 correct
+answers in 120 whatever the embedder (the decision model is less sure with fewer alternatives
+in view; retrieval finds the right template 98 to 99% of the time); at 150 templates a
+potion-base-8M shortlist of 15 got 85 right against 83 for every template, at a fifth of the
+cost, nothing silently wrong ([docs/measurements.md](docs/measurements.md#template-search-with-real-embedding-models-2026-12-09)).
+The committed demo registry has 2 templates, so it never runs there.
 
 ## Field meanings and definitions
 
@@ -488,6 +507,7 @@ graphs are not in this repository.
 | --- | --- | --- | --- | --- |
 | Demo: first asks against repeats | 13 calls, $0.0135, 13.6 s of model time against 3 calls, $0.00023, 0.9 s | 3 question pairs, 1 run | `uv run shuttle demo run` | questions chosen for the demo |
 | Live demo from a fresh clone | every step ok, 23 model calls, $0.0211, 24 s | 1 run | `uv run shuttle demo run --mode live` | prompt cache warm; cold, the same calls cost $0.0599 |
+| Template shortlist with a real embedder | recall@15 of the one-statement hybrid 94 to 98% (potion-base-8M or EmbeddingGemma 2) against 88 to 90% (hashed) at 150 to 448 templates; end to end at 150 templates a shortlist of 15 got 85 right against 83 for every template at $0.00038 against $0.00203, none silently wrong; at 60 it lost 7 to 9 | 174 queries offline; 120 questions end to end, 1 run each | `scripts/retrieval_eval.py`, `scripts/eval.py --pad-to 150` | padded with schema-derived distractors; synthetic data |
 | Cold start with writers, empty registry, company test split | 221 of 282 right (78.4%) on the required-columns scorer, 233 (82.6%) if a caller picks the first reading of an ambiguous question; exact 26.6%, overlap 86.5%; 20 of 20 unanswerable refused; $0.0040 per question, median 1.3 s | 282 | `scripts/stream.py` | the rule that two results agree when they differ only in columns shown was set after seeing 51 of these questions |
 | Learning curve of that run | registry hits 0% in questions 1-25, 56% in 76-100, 80% in 176-200; cost per question $0.0077 falling to $0.0022 | 282 | same | new shapes keep arriving, so the share drops again at the end |
 | Same questions asked again | 226 of 282 right (80.1%); 244 from the registry, 6 to the writers; $0.00031 per question, median 0.02 s | 282 | same | 39 answers scored wrong at medium trust are served again |
@@ -531,7 +551,8 @@ from single runs; see [docs/measurements.md](docs/measurements.md#teach-mode).
 | --- | --- |
 | `google/gemini-decision-1` (OpenRouter Decisions API) | Every runtime decision: template choice, parameter values, answerability, result check, store choice, compound routing. It returns options with probabilities, which are stored. |
 | `claude-opus-5-5` and `claude-haiku-5-5` (Anthropic API) | The two independent query writers. `claude-haiku-5-5` also writes sub-questions when routing fails, and the optional prose summary of a compound answer. |
-| `minishlab/potion-base-8M` via `model2vec` (local, optional: `uv sync --extra embed`) | Embeddings for the hybrid shortlist of large registries. A hashed bag of words stands in without it. |
+| `minishlab/potion-base-8M` via `model2vec` (local, optional: `uv sync --extra embed`) | Embeddings for the hybrid shortlist of large registries (the default when installed). A hashed bag of words stands in without it. |
+| `google/embeddinggemma-2` via `sentence-transformers` (local, optional: `uv sync --extra gemma`, `SHUTTLE_EMBEDDER=embeddinggemma`) | The heavier embedder for the same search; measured no better end to end. |
 | Claude Code | Used to write this repository's code, tests and documentation. |
 
 ## Limitations

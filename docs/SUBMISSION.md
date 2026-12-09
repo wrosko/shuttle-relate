@@ -75,7 +75,7 @@ explorer shows the memory graph.
 - `claude-opus-5-5` and `claude-haiku-5-5` (Anthropic API): the two independent query
   writers; `claude-haiku-5-5` also writes sub-questions when routing fails.
 - `minishlab/potion-base-8M` via `model2vec` (local, optional): embeddings for large
-  registries.
+  registries; `google/embeddinggemma-2` via sentence-transformers as a heavier option.
 - Claude Code: used to write the code, tests and documentation.
 
 ## What is next

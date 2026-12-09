@@ -86,6 +86,10 @@ MATCH (q:Question)-[:PHRASING_OF]->(:Template)
 WHERE q.embedding_model IS NULL OR q.embedding_model <> $model
 RETURN DISTINCT q.id AS id, q.text AS text ORDER BY id
 """
+_ALL_PHRASINGS = """
+MATCH (q:Question)-[:PHRASING_OF]->(:Template)
+RETURN DISTINCT q.id AS id, q.text AS text ORDER BY id
+"""
 _SET_PHRASINGS = """
 UNWIND $rows AS r
 MATCH (q:Question {id: r.id})
@@ -311,9 +315,12 @@ def index_phrasings(
     embed: Callable[[Sequence[str]], Sequence[Sequence[float]]],
     embedding_model: str,
     dims: int = DEFAULT_DIMS,
+    *,
+    force: bool = False,
 ) -> int:
-    """Embed the wordings linked to a template that have no vector from this model yet."""
-    stale = _run(conn, _STALE_PHRASINGS, {"model": embedding_model})
+    """Embed the wordings linked to a template that have no vector from this model yet (every
+    one with `force`)."""
+    stale = stale_phrasings(conn, embedding_model, force=force)
     if not stale:
         return 0
     vectors = embed([r["text"] for r in stale])
@@ -325,6 +332,15 @@ def index_phrasings(
     ]
     _run(conn, _SET_PHRASINGS, {"rows": rows, "dims": dims, "model": embedding_model})
     return len(rows)
+
+
+def stale_phrasings(
+    conn: Connection, embedding_model: str, *, force: bool = False
+) -> list[dict[str, Any]]:
+    """The wordings (id, text) without a vector from this model (all of them with `force`)."""
+    if force:
+        return _run(conn, _ALL_PHRASINGS)
+    return _run(conn, _STALE_PHRASINGS, {"model": embedding_model})
 
 
 def phrasing_state(conn: Connection) -> dict[str, Any]:

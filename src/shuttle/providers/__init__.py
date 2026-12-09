@@ -15,7 +15,7 @@ from shuttle.contracts import (
 )
 from shuttle.errors import ConfigError, MissingKeyError, ProviderError
 from shuttle.providers.base import Provider
-from shuttle.providers.embedding import LocalEmbedding
+from shuttle.providers.embedding import LocalEmbedding, configure
 from shuttle.providers.fake import FakeProvider
 from shuttle.providers.replay import ReplayProvider
 
@@ -95,6 +95,7 @@ def build_provider(
     a live generate backend is built only when first called; `lazy_decide` does the same for a
     live decide backend.
     """
+    configure(settings.embedder)
     shared: dict[str, Provider] = {}
 
     def backend(name: str, model: str) -> Provider:

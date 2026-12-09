@@ -126,6 +126,9 @@ class _Counting:
     def embed(self, texts: Sequence[str]) -> tuple[tuple[float, ...], ...]:
         return self._inner.embed(texts)
 
+    def embed_query(self, texts: Sequence[str]) -> tuple[tuple[float, ...], ...]:
+        return (getattr(self._inner, "embed_query", None) or self._inner.embed)(texts)
+
     def decide(self, state: str, questions: tuple[DecisionQuestion, ...]) -> DecisionResult:
         result = self._inner.decide(state, questions)
         if any(a.method not in (Method.REPLAY, Method.LOCAL) for a in result.answers):

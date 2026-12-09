@@ -154,6 +154,7 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--by", required=True, help="who or what wrote the template")
     command.add_argument("--approved-by", default="", help="approve it now, as this approver")
     cli_templates.add_search(sub, add)
+    cli_templates.add_embed(commands, add)
     command = add(sub, "approve", _templates_approve, "record a person's approval of a template",
                   store=False, dry_run=True)  # fmt: skip
     command.add_argument("template_id", help="the template's id (from `templates list`)")

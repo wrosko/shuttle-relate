@@ -18,12 +18,13 @@ from shuttle.graph import TemplateStore, retrieval
 from shuttle.graph import teach as memory
 from shuttle.graph.store import Connection
 from shuttle.providers.base import Provider
+from shuttle.providers.embedding import embed_question
 
 
 @dataclass(frozen=True)
 class RetrievalSettings:
     above: int = 150  # use the shortlist only when the graph has more templates; 0 disables
-    top: int = 30
+    top: int = 15  # measured at 60 and 150 templates (docs/measurements.md); was 30
     k: int = 30
     ke: int = 8
     c: int = 60
@@ -33,6 +34,9 @@ class RetrievalSettings:
     # also search every wording that led to a template (`shuttle.graph.teach`); teach mode
     phrasings: bool = False
     w_phrasing: float = 1.0
+    # hand the shortlist on in registry order rather than fused-score order: with the
+    # shortlist in the match state, fused order lost 8 of 120 questions (docs/measurements.md)
+    registry_order: bool = True
 
 
 def shortlist_templates(
@@ -59,7 +63,7 @@ def shortlist_templates(
             return templates
         qvec = None
         if state["vector"] and state["embedding_model"] == model:
-            qvec = provider.embed([question])[0]
+            qvec = embed_question(provider, question)
         graph = templates[0].template.graph
         if settings.phrasings:
             ranked = _with_phrasings(question, graph, conn, provider, settings, qvec, writable)
@@ -73,6 +77,9 @@ def shortlist_templates(
         return templates
     by_id = {t.id: t for t in templates}
     chosen = tuple(by_id[i] for i, _ in ranked if i in by_id)
+    if settings.registry_order:  # the decision state lists them as the registry does
+        keep = {t.id for t in chosen}
+        chosen = tuple(t for t in templates if t.id in keep)
     return chosen or templates
 
 
@@ -133,7 +140,7 @@ def search_templates(
             f"the embedder is {model}; run with --index to re-embed"
         )
     else:
-        qvec = embedder.embed([question])[0]
+        qvec = embed_question(embedder, question)
         if model.startswith("hash"):
             notes.append(
                 f"embedder {model} is a hashed bag of words and trigrams: its vector arm matches "
@@ -180,3 +187,34 @@ def _with_phrasings(
         w_bm25=settings.w_bm25, w_vec=settings.w_vec, w_graph=settings.w_graph,
         w_phrasing=settings.w_phrasing,
     )  # fmt: skip
+
+
+@dataclass(frozen=True)
+class EmbedReport:
+    embedder: str
+    templates: int  # templates in the memory store
+    templates_embedded: int  # (re)embedded now, or that would be with --dry-run
+    phrasings_embedded: int  # recorded wordings (re)embedded, or that would be
+    dry_run: bool = False
+
+
+def embed_memory(
+    conn: Connection, embedder: Any, *, rebuild: bool = False, dry_run: bool = False
+) -> EmbedReport:
+    """(Re)embed the memory store's search texts with `embedder`: every template's text and
+    every recorded wording that led to one, plus the derived `:Servable` label. Only what is
+    missing or was made by another embedder, unless `rebuild`. With `dry_run` it only counts
+    (and `embedder` may be a bare name: nothing is loaded or written)."""
+    name = embedder if isinstance(embedder, str) else embedder.name
+    total = len(TemplateStore(conn, read_only=True).list(None))
+    if dry_run:
+        stale = retrieval.stale_templates(conn, name, force=rebuild)
+        phrasings = memory.stale_phrasings(conn, name, force=rebuild)
+        return EmbedReport(name, total, len(stale), len(phrasings), dry_run=True)
+    dims = getattr(embedder, "dims", retrieval.DEFAULT_DIMS)
+    retrieval.ensure_indexes(conn, dims)
+    count = retrieval.index_templates(conn, embedder.embed, name, dims, force=rebuild)
+    retrieval.refresh_servable(conn, POSITIVE_EVIDENCE, NEGATIVE_EVIDENCE)
+    memory.ensure_indexes(conn, dims)
+    phrased = memory.index_phrasings(conn, embedder.embed, name, dims, force=rebuild)
+    return EmbedReport(name, total, count, phrased)
