@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from shuttle import cli_demo, cli_plans
+from shuttle import cli_demo, cli_plans, cli_ui
 from shuttle.config import Settings, load_settings
 from shuttle.contracts import Ambiguous, Answer, QuerySource, Refusal, TemplateRecord
 from shuttle.errors import ConfigError, ShuttleError
@@ -187,6 +187,7 @@ def _parser() -> argparse.ArgumentParser:
     add(commands, "mcp", _mcp, "serve the tools to an AI agent over MCP (stdio)", store=True,
         dry_run=False)  # fmt: skip
     cli_plans.register(commands, add)
+    cli_ui.register(commands)
     return parser
 
 

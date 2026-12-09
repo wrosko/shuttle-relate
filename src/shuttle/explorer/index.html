@@ -1,0 +1,1132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>shuttle explorer</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f5f5f2; --surface: #ffffff; --raised: #fafaf8; --line: #dcdcd6; --line-2: #c4c4bc;
+  --text: #191919; --text-2: #5c5c5c; --accent: #1b64be; --focus: #1b64be;
+  --plan: #257de0; --step: #f47230; --question: #00b894; --answer: #f2a600;
+  --decision: #ee7fac; --query: #008a17; --template: #6a4ce2; --evidence: #ec4647;
+  --schema: #7b7b7b;
+  --written: #f47230; --memory: #257de0; --refused: #7b7b7b;
+  --kw: #6a4ce2; --param: #b4500f; --str: #00703c; --lab: #1b64be; --num: #8a5a00;
+  --hl: #191919; --shadow: 0 1px 2px rgba(0,0,0,.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #121212; --surface: #191919; --raised: #202020; --line: #343434; --line-2: #4a4a4a;
+    --text: #efefef; --text-2: #a6a6a6; --accent: #84b9f3; --focus: #84b9f3;
+    --plan: #338ced; --step: #e76624; --question: #00a888; --answer: #d28e05;
+    --decision: #e24d8b; --query: #0aac23; --template: #9887ef; --evidence: #eb6263;
+    --schema: #9c9c9c;
+    --written: #e76624; --memory: #338ced; --refused: #9c9c9c;
+    --kw: #b6a9f5; --param: #f0a070; --str: #5fd08a; --lab: #84b9f3; --num: #e0b050;
+    --hl: #ffffff; --shadow: 0 1px 2px rgba(0,0,0,.5);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #121212; --surface: #191919; --raised: #202020; --line: #343434; --line-2: #4a4a4a;
+  --text: #efefef; --text-2: #a6a6a6; --accent: #84b9f3; --focus: #84b9f3;
+  --plan: #338ced; --step: #e76624; --question: #00a888; --answer: #d28e05;
+  --decision: #e24d8b; --query: #0aac23; --template: #9887ef; --evidence: #eb6263;
+  --schema: #9c9c9c;
+  --written: #e76624; --memory: #338ced; --refused: #9c9c9c;
+  --kw: #b6a9f5; --param: #f0a070; --str: #5fd08a; --lab: #84b9f3; --num: #e0b050;
+  --hl: #ffffff; --shadow: 0 1px 2px rgba(0,0,0,.5);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--page); color: var(--text);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  display: grid; grid-template-rows: auto auto 1fr; grid-template-columns: minmax(0, 1fr) 420px;
+}
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
+.skip { position: absolute; left: -999px; top: 4px; background: var(--surface); padding: 6px 10px; z-index: 20; }
+.skip:focus { left: 8px; }
+header {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--line);
+}
+h1 { font-size: 17px; margin: 0; letter-spacing: .01em; white-space: nowrap; }
+h1 span { font-weight: 400; color: var(--text-2); }
+h2 { font-size: 15px; margin: 0 0 6px; }
+h3 { font-size: 12px; margin: 16px 0 6px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-2); font-weight: 600; }
+p { margin: 0 0 8px; }
+button, select, input { font: inherit; color: inherit; }
+button, select {
+  background: var(--surface); border: 1px solid var(--line-2); border-radius: 6px;
+  padding: 4px 10px; cursor: pointer;
+}
+button:hover, select:hover { border-color: var(--text-2); }
+button[aria-pressed="true"] { background: var(--text); color: var(--surface); border-color: var(--text); }
+button[disabled] { opacity: .45; cursor: default; }
+a, .link { color: var(--accent); }
+.muted { color: var(--text-2); }
+.search { position: relative; flex: 1 1 260px; max-width: 460px; }
+.search input { width: 100%; padding: 6px 10px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--raised); }
+.results {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 10; margin: 0; padding: 4px;
+  list-style: none; background: var(--surface); border: 1px solid var(--line-2); border-radius: 8px;
+  box-shadow: 0 6px 24px rgba(0,0,0,.18); max-height: 60vh; overflow: auto;
+}
+.results button { display: flex; gap: 8px; align-items: baseline; width: 100%; border: 0; text-align: left; padding: 6px 8px; }
+.results button:hover, .results button:focus-visible { background: var(--raised); }
+.kind { font-size: 11px; color: var(--text-2); text-transform: uppercase; letter-spacing: .05em; flex: 0 0 auto; }
+nav { grid-column: 1 / -1; display: flex; gap: 2px; padding: 0 12px; background: var(--surface); border-bottom: 1px solid var(--line); }
+nav a { padding: 8px 14px; text-decoration: none; color: var(--text-2); border-bottom: 3px solid transparent; font-weight: 600; }
+nav a[aria-current="page"] { color: var(--text); border-bottom-color: var(--text); }
+main { min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+main > section { flex: 1 1 0; min-height: 0; overflow: auto; }
+aside { border-left: 1px solid var(--line); background: var(--surface); overflow: auto; padding: 14px 16px 40px; min-height: 0; }
+[hidden] { display: none !important; }
+#view-graph { display: flex; flex-direction: column; overflow: hidden; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.toolbar .gap { flex: 1; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px;
+  border: 1px solid var(--line-2); background: var(--surface); font-size: 12.5px; white-space: nowrap;
+}
+button.chip[aria-pressed="false"] { opacity: .5; text-decoration: line-through; }
+button.chip[aria-pressed="true"] { background: var(--surface); color: var(--text); border-color: var(--line-2); }
+.chip svg { flex: 0 0 auto; }
+.chip b { font-weight: 600; }
+.note { padding: 8px 12px; background: var(--raised); border-bottom: 1px solid var(--line); font-size: 13px; }
+.canvas { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; background: var(--surface); }
+#svg { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+#svg.dragging { cursor: grabbing; }
+.colhead { font-size: 11px; font-weight: 700; fill: var(--text-2); text-transform: uppercase; letter-spacing: .06em; }
+.colsub { font-size: 10px; fill: var(--text-2); }
+.edge { fill: none; stroke: var(--text-2); stroke-width: 1; opacity: .28; }
+.edge.dim { opacity: .05; }
+.edge.hl { stroke: var(--hl); stroke-width: 1.8; opacity: .85; }
+.node { cursor: pointer; }
+.node text { font-size: 11px; fill: var(--text); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
+.node .sub { fill: var(--text-2); }
+.node .shape { stroke: var(--surface); stroke-width: 1.5; }
+.node.hollow .shape { fill: var(--surface) !important; stroke-width: 1.6; }
+.node.gone .shape, .node.low .shape { stroke-dasharray: 3 2; }
+.node.low { opacity: .55; }
+.node.dim { opacity: .13; }
+.node:focus { outline: none; }
+.node .ring { fill: none; stroke: transparent; stroke-width: 2; }
+.node.fresh .ring { stroke: var(--hl); stroke-dasharray: 2 2; }
+.node.sel .ring, .node:focus-visible .ring { stroke: var(--hl); stroke-dasharray: none; }
+.node .mark { font-size: 9px; font-weight: 700; fill: var(--text); stroke: none; text-anchor: middle; pointer-events: none; }
+.Plan .shape { fill: var(--plan); } .Step .shape { fill: var(--step); }
+.Question .shape { fill: var(--question); } .Answer .shape { fill: var(--answer); }
+.Decision .shape { fill: var(--decision); } .Query .shape { fill: var(--query); }
+.Template .shape { fill: var(--template); } .Evidence .shape { fill: var(--evidence); }
+.SchemaElement .shape { fill: var(--schema); }
+.node.hollow.Plan .shape { stroke: var(--plan); } .node.hollow.Step .shape { stroke: var(--step); }
+.node.hollow.Question .shape { stroke: var(--question); } .node.hollow.Answer .shape { stroke: var(--answer); }
+.node.hollow.Decision .shape { stroke: var(--decision); } .node.hollow.Query .shape { stroke: var(--query); }
+.node.hollow.Template .shape { stroke: var(--template); } .node.hollow.Evidence .shape { stroke: var(--evidence); }
+.node.hollow.SchemaElement .shape { stroke: var(--schema); }
+.stepper { border-top: 1px solid var(--line); background: var(--surface); padding: 8px 12px; }
+.stepper .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.stepper pre { margin: 8px 0 0; max-height: 150px; overflow: auto; font-size: 12px; }
+pre, code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+pre { background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; }
+.kw { color: var(--kw); font-weight: 600; } .param { color: var(--param); } .str { color: var(--str); }
+.lab { color: var(--lab); } .cnum { color: var(--num); }
+.pad { padding: 16px 20px 48px; max-width: 1180px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin: 10px 0 16px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; box-shadow: var(--shadow); }
+.tile .big { font-size: 22px; font-weight: 650; letter-spacing: -.01em; }
+.tile .cap { font-size: 12px; color: var(--text-2); }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 0 0 12px; box-shadow: var(--shadow); }
+.card.demoted { border-style: dashed; border-color: var(--line-2); background: var(--raised); }
+.card.demoted strong a { color: var(--text-2); }
+table { border-collapse: collapse; width: 100%; background: var(--surface); }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-2); font-weight: 600; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+tr.stepRow td { color: var(--text-2); font-size: 13px; }
+tr.stepRow td:nth-child(2) { padding-left: 26px; }
+.bar { display: block; height: 6px; border-radius: 3px; margin-top: 3px; min-width: 0; margin-left: auto; }
+.bar.written { background: var(--written); } .bar.memory { background: var(--memory); } .bar.refused { background: var(--refused); }
+.cmp { display: grid; grid-template-columns: 230px minmax(60px, 1fr) 190px; gap: 10px; align-items: center; margin: 4px 0; }
+.cmp .bar { height: 10px; margin: 0; }
+.cmp .val { text-align: right; font-variant-numeric: tabular-nums; }
+.tag { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border: 1px solid var(--line-2); border-radius: 999px; font-size: 12px; white-space: nowrap; background: var(--raised); }
+.tag i { font-style: normal; font-weight: 700; }
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; margin: 0 0 8px; }
+.kv dt { color: var(--text-2); font-size: 12.5px; } .kv dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+ul.plain { list-style: none; margin: 0 0 8px; padding: 0; }
+ul.plain li { padding: 3px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+ul.plain li:last-child { border-bottom: 0; }
+ul.says { margin: 0 0 8px; padding-left: 18px; } ul.says li { margin-bottom: 4px; }
+.trail { list-style: none; margin: 0 0 8px 5px; padding: 0 0 0 14px; border-left: 2px solid var(--line-2); }
+.trail li { position: relative; padding: 0 0 10px 8px; }
+.trail li::before { content: ""; position: absolute; left: -22px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--evidence); border: 2px solid var(--surface); }
+.trail li.neg::before { background: var(--surface); border-color: var(--evidence); }
+.stats { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
+.stat { flex: 1 1 90px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: var(--raised); }
+.stat b { display: block; font-size: 20px; }
+.stat span { font-size: 12px; color: var(--text-2); }
+details { margin: 0 0 8px; } summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; }
+.err { color: var(--evidence); font-weight: 600; }
+.chartbox { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 16px; }
+.axis { stroke: var(--line-2); stroke-width: 1; } .gridl { stroke: var(--line); stroke-width: 1; }
+.tick { font-size: 10.5px; fill: var(--text-2); }
+.runline { fill: none; stroke: var(--text-2); stroke-width: 2; }
+.pt { stroke: var(--surface); stroke-width: 2; cursor: pointer; }
+.pt.written { fill: var(--written); } .pt.memory { fill: var(--memory); } .pt.refused { fill: var(--refused); }
+.tip { position: fixed; z-index: 30; pointer-events: none; background: var(--text); color: var(--surface); padding: 5px 8px; border-radius: 6px; font-size: 12px; max-width: 320px; }
+.dag text { font-size: 11px; fill: var(--text); } .dag .box { fill: var(--raised); stroke: var(--step); stroke-width: 1.5; }
+.dag .box.reused { stroke: var(--memory); stroke-width: 2.5; } .dag .dep { stroke: var(--text-2); stroke-width: 1.5; fill: none; }
+.dag .small { fill: var(--text-2); font-size: 10px; }
+@media (max-width: 980px) {
+  body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(60vh, 1fr) auto; }
+  aside { border-left: 0; border-top: 1px solid var(--line); }
+}
+@media (forced-colors: active) { .node .shape { stroke: CanvasText; } .edge { stroke: CanvasText; } }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <h1>shuttle <span>memory explorer</span></h1>
+  <label>Store <select id="store" aria-label="Memory store"></select></label>
+  <div class="search">
+    <input id="q" type="search" autocomplete="off" placeholder="Search questions, templates, schema elements"
+           aria-label="Search questions, templates and schema elements" aria-controls="results">
+    <ul id="results" class="results" hidden></ul>
+  </div>
+  <button id="theme" type="button" title="Switch between automatic, light and dark">Theme: auto</button>
+</header>
+<nav aria-label="Views">
+  <a href="#/graph" data-tab="graph">Memory graph</a>
+  <a href="#/timeline" data-tab="timeline">Ask timeline</a>
+  <a href="#/drift" data-tab="drift">Schema drift</a>
+</nav>
+<main id="main" tabindex="-1">
+  <section id="view-graph" aria-label="Memory graph">
+    <div class="toolbar" id="toolbar"></div>
+    <div class="note" id="note" hidden></div>
+    <div class="canvas" id="canvas">
+      <svg id="svg" preserveAspectRatio="xMinYMin meet" role="group" aria-label="The memory store drawn as a graph, one column per kind of node"></svg>
+    </div>
+    <div class="stepper" id="stepper" hidden></div>
+  </section>
+  <section id="view-timeline" aria-label="Ask timeline" hidden><div class="pad" id="timeline"></div></section>
+  <section id="view-drift" aria-label="Schema drift" hidden><div class="pad" id="drift"></div></section>
+</main>
+<aside id="panel" aria-label="Details" aria-live="polite"></aside>
+<div class="tip" id="tip" hidden></div>
+<script>
+"use strict";
+// Everything read from the store is data: it reaches the page only through text nodes and
+// attributes set with setAttribute. No markup is ever built from strings.
+const $ = (id) => document.getElementById(id);
+const SVGNS = "http://www.w3.org/2000/svg";
+function fill(el, attrs, kids) {
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, "");
+    else if (v !== false && v != null) el.setAttribute(k, String(v));
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const put = (el, ...kids) => { el.replaceChildren(); return fill(el, {}, kids); };
+const h = (tag, attrs, ...kids) => fill(document.createElement(tag), attrs, kids);
+const sv = (tag, attrs, ...kids) => fill(document.createElementNS(SVGNS, tag), attrs, kids);
+const cut = (text, n) => { text = String(text ?? ""); return text.length > n ? text.slice(0, n - 1) + "…" : text; };
+const usd = (v) => "$" + (v || 0).toFixed(v >= 0.1 ? 2 : 4);
+const secs = (v) => (v || 0).toFixed(v >= 10 ? 1 : 2) + " s";
+const plural = (n, word, many) => `${n.toLocaleString()} ${n === 1 ? word : many || word + "s"}`;
+const when = (at) => (at ? String(at).replace("T", " ").slice(0, 19) + " UTC" : "");
+
+// ------------------------------------------------------------------ vocabulary
+const KINDS = {
+  Plan: "A compound question split into steps",
+  Step: "One sub-question of a plan",
+  Question: "A question as an agent asked it",
+  Answer: "An outcome: rows, two readings, or a refusal",
+  Decision: "One model, caller or human judgment",
+  Query: "A query that was compiled or written",
+  Template: "A stored, parameterised query that is reused",
+  Evidence: "Why a template is trusted or not",
+  SchemaElement: "A label, relationship type or property of the data graph",
+};
+const COLS = [
+  { key: "Plan", title: "Plan", w: 58, chars: 0 },
+  { key: "Step", title: "Step", w: 62, chars: 7 },
+  { key: "Question", title: "Question", w: 236, chars: 35 },
+  { key: "Answer", title: "Answer", w: 136, chars: 19 },
+  { key: "Decision", title: "Decision", w: 72, chars: 0, lit: 11 },
+  { key: "Query", title: "Query", w: 64, chars: 0 },
+  { key: "Template", title: "Template + evidence", w: 252, chars: 36 },
+  { key: "Schema", title: "Schema", w: 152, chars: 21 },
+  { key: "Property", title: "Properties", w: 180, chars: 26 },
+];
+// Relationships that repeat what a shorter path already says; drawn only for a node that
+// would otherwise hang loose, or when "All relationships" is on.
+const SECONDARY = new Set(["HAS_DECISION", "COMPILED_TO", "APPROVED_FROM", "FROM_ANSWER", "ROUTED_TO", "PRODUCED"]);
+const TRUST = { high: ["▲", "trust high"], medium: ["●", "trust medium"], low: ["▼", "trust low"] };
+const PATHS = {
+  registry: ["↻", "registry", "served from a stored query"],
+  writers: ["✎", "writers", "two writers each wrote a query and agreed"],
+  ambiguous: ["?", "ambiguous", "the writers disagreed; both readings returned"],
+  refused: ["✕", "refused", "refused instead of guessed"],
+  compound: ["⑂", "compound", "split into a plan of sub-questions"],
+  resolved: ["☑", "resolved", "the caller chose a reading"],
+  recomputed: ["⟳", "recomputed", "re-derived after a correction"],
+};
+const GROUPS = { written: "a new query was written", memory: "answered from memory", refused: "refused" };
+
+function shape(node, r) {
+  const label = node.label, kind = node.kind;
+  if (label === "Question") return sv("circle", { class: "shape", r });
+  if (label === "Answer") return sv("rect", { class: "shape", x: -r, y: -r, width: 2 * r, height: 2 * r, rx: 3 });
+  if (label === "Decision") return sv("path", { class: "shape", d: `M0 ${-r - 1}L${r + 1} 0L0 ${r + 1}L${-r - 1} 0Z` });
+  if (label === "Query") { const a = r + 1, b = a / 2, c = a * 0.87; return sv("path", { class: "shape", d: `M${-a} 0L${-b} ${-c}L${b} ${-c}L${a} 0L${b} ${c}L${-b} ${c}Z` }); }
+  if (label === "Template") return sv("rect", { class: "shape", x: -r - 3, y: -r + 1, width: 2 * r + 6, height: 2 * r - 2, rx: r - 1 });
+  if (label === "Evidence") return sv("path", { class: "shape", d: `M0 ${-r}L${r} ${r - 1}L${-r} ${r - 1}Z` });
+  if (label === "Plan") { const p = []; for (let i = 0; i < 5; i++) { const t = -Math.PI / 2 + i * 2 * Math.PI / 5; p.push(`${((r + 1.5) * Math.cos(t)).toFixed(1)} ${((r + 1.5) * Math.sin(t)).toFixed(1)}`); } return sv("path", { class: "shape", d: "M" + p.join("L") + "Z" }); }
+  if (label === "Step") return sv("circle", { class: "shape", r: r - 1.5 });
+  if (kind === "relationship") return sv("path", { class: "shape", d: `M${-r} ${-r + 1}L${r} 0L${-r} ${r - 1}Z` });
+  if (kind === "property") return sv("circle", { class: "shape", r: r - 3 });
+  return sv("rect", { class: "shape", x: -r + 1, y: -r + 1, width: 2 * r - 2, height: 2 * r - 2 });
+}
+function glyph(node, size = 16) {
+  const g = sv("g", { class: `node ${node.label}${node.hollow ? " hollow" : ""}`, transform: `translate(${size / 2} ${size / 2})` }, shape(node, 6));
+  return sv("svg", { width: size, height: size, "aria-hidden": "true", focusable: "false", style: "vertical-align:-3px" }, g);
+}
+function trustTag(level) {
+  if (!level || !TRUST[level]) return null;
+  return h("span", { class: "tag", title: "Trust is computed from the evidence about the stored query" }, h("i", {}, TRUST[level][0]), TRUST[level][1]);
+}
+function pathTag(path) {
+  const p = PATHS[path];
+  return p ? h("span", { class: "tag", title: p[2] }, h("i", {}, p[0]), p[1]) : h("span", { class: "tag" }, path || "-");
+}
+
+// ------------------------------------------------------------------ state and routing
+const S = {
+  stores: [], demoSteps: [], store: "", graph: null, timeline: null, drift: null,
+  hidden: new Set(), expanded: new Set(), showUnused: true, allEdges: false,
+  sel: null, highlight: null, sub: null, view: null, step: null, replay: false, timer: null, route: null,
+};
+function parseHash() {
+  const raw = location.hash.replace(/^#\/?/, "");
+  const [path, query = ""] = raw.split("?");
+  const [view = "graph", ...rest] = path.split("/");
+  const params = new URLSearchParams(query);
+  return {
+    view: view || "graph", arg: rest.length ? decodeURIComponent(rest.join("/")) : "",
+    store: params.get("store") || "", step: params.has("step") ? Number(params.get("step")) : null,
+  };
+}
+function href(view, arg, extra) {
+  const params = new URLSearchParams();
+  const store = extra && "store" in extra ? extra.store : S.store;
+  const step = extra && "step" in extra ? extra.step : S.step;
+  if (store && S.stores.length && store !== S.stores[0].key) params.set("store", store);
+  if (step != null && S.replay) params.set("step", String(step));
+  const query = params.toString();
+  return `#/${view}${arg ? "/" + encodeURIComponent(arg) : ""}${query ? "?" + query : ""}`;
+}
+function hrefFor(ref) {
+  const i = ref.indexOf(":"), label = ref.slice(0, i), id = ref.slice(i + 1);
+  if (label === "Answer") return href("why", id);
+  if (label === "SchemaElement") return href("impact", id);
+  if (label === "Template") return href("template", id);
+  if (label === "Plan") return href("plan", id);
+  return href("node", ref);
+}
+const go = (target) => { if (location.hash === target) route(); else location.hash = target; };
+const linkTo = (ref, text, title) => h("a", { href: hrefFor(ref), title }, text);
+async function api(path, params) {
+  const query = new URLSearchParams({ store: S.store, ...(params || {}) });
+  const response = await fetch(`/api/${path}?${query}`, { headers: { Accept: "application/json" } });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || response.statusText);
+  return body;
+}
+
+async function route() {
+  const r = parseHash();
+  S.route = r;
+  const store = r.store || (S.stores[0] && S.stores[0].key) || "";
+  if (store !== S.store || !S.graph) {
+    S.store = store; S.graph = null; S.timeline = null; S.drift = null; S.view = null;
+    $("store").value = store;
+    try { S.graph = await api("graph"); } catch (error) { return fail(error); }
+  }
+  S.step = r.step;
+  if (S.step != null) S.replay = true;
+  const tab = r.view === "timeline" || r.view === "drift" ? r.view : "graph";
+  for (const a of document.querySelectorAll("nav a")) {
+    a.setAttribute("href", href(a.dataset.tab));
+    if (a.dataset.tab === tab) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  }
+  for (const name of ["graph", "timeline", "drift"]) $("view-" + name).hidden = name !== tab;
+  S.sel = null; S.highlight = null; S.sub = null;
+  try {
+    if (r.view === "why") S.sel = { kind: "why", data: await api("why", { answer: r.arg }), ref: "Answer:" + r.arg };
+    else if (r.view === "impact") S.sel = { kind: "impact", data: await api("impact", { element: r.arg }), ref: "SchemaElement:" + r.arg };
+    else if (r.view === "template") S.sel = { kind: "template", data: await api("template", { id: r.arg }), ref: "Template:" + r.arg };
+    else if (r.view === "plan") S.sel = { kind: "plan", data: await api("plan", { id: r.arg }), ref: "Plan:" + r.arg };
+    else if (r.view === "node" && r.arg.startsWith("group:")) S.sel = { kind: "group", data: nodeById(r.arg), ref: r.arg };
+    else if (r.view === "node") S.sel = { kind: "node", data: await api("node", { id: r.arg }), ref: r.arg };
+    else if (r.view === "drift") S.drift = S.drift || await api("drift");
+    else if (r.view === "timeline") S.timeline = S.timeline || await api("timeline");
+  } catch (error) { return fail(error); }
+  if (S.sel && S.sel.data) {
+    S.highlight = S.sel.kind === "group" ? [S.sel.ref] : S.sel.data.highlight;
+    S.sub = S.sel.data.subgraph || null;
+  }
+  if (tab === "graph") drawGraph();
+  if (tab === "timeline") drawTimeline();
+  if (tab === "drift") drawDrift();
+  drawPanel();
+}
+function fail(error) {
+  $("panel").replaceChildren(h("h2", {}, "Could not show this"), h("p", { class: "err" }, error.message),
+    h("p", {}, h("a", { href: "#/graph" }, "Back to the memory graph")));
+}
+const nodeById = (id) => (S.graph ? S.graph.nodes.find((n) => n.id === id) : null);
+
+// ------------------------------------------------------------------ the graph view
+function steps() {
+  // The replay steps: the demo's own steps when the explorer ran it, else one per answer.
+  if (S.demoSteps.length) {
+    let list = S.demoSteps.map((s) => ({ title: s.title, lines: s.lines, at: s.at }));
+    if (S.store === "drift") list = list.slice(0, S.demoSteps.findIndex((s) => s.key === "drift") + 1);
+    return list;
+  }
+  const answers = S.graph.nodes.filter((n) => n.label === "Answer" && n.at && !n.group).sort((a, b) => a.at.localeCompare(b.at));
+  const first = answers.length ? S.graph.nodes.map((n) => n.at).filter((a) => a && a < answers[0].at && S.graph.nodes.some((n) => n.label === "SchemaElement" && n.at === a)).sort().pop() : "";
+  return [{ title: "Before any question: the schema snapshot", lines: [], at: first || "" },
+    ...answers.map((n, i) => ({ title: `Answer ${i + 1}: ${n.name}`, lines: [], at: n.at }))];
+}
+const graphData = () => (S.sub && S.graph.aggregated ? S.sub : S.graph);
+function layout() {
+  const data = graphData();
+  const byId = new Map(data.nodes.map((n) => [n.id, n]));
+  const colOf = (n) => (n.label === "Evidence" ? "Template" : n.label === "SchemaElement" ? (n.kind === "property" && byId.has(n.owner) ? "Property" : "Schema") : n.label);
+  const wanted = new Set(S.highlight || []);
+  const auto = new Set();
+  for (const id of wanted) { const n = byId.get(id); if (n && n.kind === "property" && n.owner) auto.add(n.owner); }
+  const open = (owner) => S.expanded.has(owner) || auto.has(owner);
+  const visible = new Map();
+  for (const n of data.nodes) {
+    if (S.hidden.has(n.label)) continue;
+    if (n.label === "SchemaElement") {
+      if (!S.showUnused && !(n.used || n.used_inside) && !wanted.has(n.id)) continue;
+      if (n.kind === "property" && byId.has(n.owner) && !open(n.owner)) continue;
+    }
+    visible.set(n.id, n);
+  }
+  const shown = (id) => {
+    if (visible.has(id)) return id;
+    const n = byId.get(id);
+    return n && n.kind === "property" && visible.has(n.owner) ? n.owner : null;
+  };
+  // relationships between what is drawn, a collapsed property standing in for its owner
+  const seen = new Map(), degree = new Map(), spare = [];
+  const bump = (id) => degree.set(id, (degree.get(id) || 0) + 1);
+  for (const e of data.edges) {
+    const s = shown(e.s), t = shown(e.t);
+    if (!s || !t || s === t) continue;
+    const key = `${s}|${t}|${e.type}`;
+    if (seen.has(key)) { seen.get(key).n += e.n || 1; continue; }
+    const edge = { s, t, type: e.type, n: e.n || 1, secondary: SECONDARY.has(e.type) || (e.type === "RESTS_ON" && e.s.startsWith("Plan:")) };
+    seen.set(key, edge);
+    if (edge.secondary && !S.allEdges) spare.push(edge); else { bump(s); bump(t); }
+  }
+  for (const edge of spare) { // keep a loose node attached by one of its secondary relationships
+    const loose = (id) => !degree.get(id) && visible.get(id).label !== "SchemaElement";
+    if (loose(edge.s) || loose(edge.t)) { edge.kept = true; bump(edge.s); bump(edge.t); }
+  }
+  const all = [...seen.values()];
+  const edges = all.filter((e) => !e.secondary || S.allEdges || e.kept);
+  const near = new Map();
+  for (const e of all) {
+    if (!near.has(e.s)) near.set(e.s, []);
+    if (!near.has(e.t)) near.set(e.t, []);
+    near.get(e.s).push(e.t); near.get(e.t).push(e.s);
+  }
+  const cols = COLS.map((c) => ({ ...c, nodes: [] }));
+  const colIndex = Object.fromEntries(cols.map((c, i) => [c.key, i]));
+  for (const n of visible.values()) cols[colIndex[colOf(n)]].nodes.push(n);
+  let x = 26;
+  for (const c of cols) { c.x = x; if (c.nodes.length) x += c.w; }
+  const width = x + 20, pos = new Map(), TOP = 46;
+  const rowH = (n) => (n.label === "Template" ? 26 : n.label === "Decision" || n.kind === "property" ? 16 : n.label === "Evidence" || n.label === "SchemaElement" ? 17 : 22);
+  const order = (a, b) => (a.at || "").localeCompare(b.at || "") || a.id.localeCompare(b.id);
+  const blocksOf = (c) => {
+    if (c.key === "Template") {
+      const kids = new Map();
+      for (const e of all) if (e.type === "ABOUT" && visible.get(e.t).label === "Template") { if (!kids.has(e.t)) kids.set(e.t, []); kids.get(e.t).push(visible.get(e.s)); }
+      const owned = new Set([...kids.values()].flat().map((n) => n.id));
+      return c.nodes.filter((n) => !owned.has(n.id)).sort(order).map((n) => ({ lead: n, nodes: [n, ...(kids.get(n.id) || []).sort(order)] }));
+    }
+    if (c.key === "Property") {
+      const groups = new Map();
+      for (const n of c.nodes) { if (!groups.has(n.owner)) groups.set(n.owner, []); groups.get(n.owner).push(n); }
+      return [...groups.entries()].map(([owner, nodes]) => ({ lead: nodes[0], anchor: owner, nodes: nodes.sort((a, b) => a.name.localeCompare(b.name)) }));
+    }
+    if (c.key === "Schema") {
+      const rank = (n) => (n.used || n.used_inside ? 0 : 1) + (n.kind === "relationship" ? 0.5 : 0);
+      return c.nodes.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)).map((n) => ({ lead: n, nodes: [n] }));
+    }
+    return c.nodes.sort(order).map((n) => ({ lead: n, nodes: [n] }));
+  };
+  const heights = cols.map((c) => (c.key === "Schema" || c.key === "Property" ? 0 : c.nodes.reduce((sum, n) => sum + rowH(n), 0)));
+  const anchor = heights.indexOf(Math.max(...heights));
+  const sequence = cols.map((_, i) => i).sort((a, b) => Math.abs(a - anchor) - Math.abs(b - anchor) || a - b);
+  let height = TOP;
+  for (const i of sequence) {
+    const c = cols[i];
+    if (!c.nodes.length) continue;
+    const blocks = blocksOf(c);
+    blocks.forEach((b, k) => {
+      b.ord = k; b.h = b.nodes.reduce((sum, n) => sum + rowH(n), 0);
+      const ys = (b.anchor ? [b.anchor] : near.get(b.lead.id) || []).map((id) => pos.get(id)).filter(Boolean).map((p) => p.y);
+      b.d = i === anchor || !ys.length ? null : ys.reduce((a, v) => a + v, 0) / ys.length;
+    });
+    const placed = blocks.filter((b) => b.d != null).sort((a, b) => a.d - b.d || a.ord - b.ord);
+    let cursor = TOP;
+    if (placed.length) {
+      cursor = -Infinity;
+      for (const b of placed) { b.y = Math.max(b.d - b.h / 2, cursor); cursor = b.y + b.h; }
+      const shift = placed.reduce((sum, b) => sum + (b.y + b.h / 2 - b.d), 0) / placed.length;
+      const lift = Math.max(TOP - (placed[0].y - shift), 0) - shift;
+      for (const b of placed) b.y += lift;
+      cursor = placed[placed.length - 1].y + placed[placed.length - 1].h;
+    }
+    for (const b of blocks.filter((b) => b.d == null)) { b.y = cursor; cursor += b.h; }
+    for (const b of blocks) {
+      let y = b.y;
+      b.nodes.forEach((n, k) => {
+        pos.set(n.id, { x: c.x + 10 + (c.key === "Template" && k > 0 ? 16 : 0), y: y + rowH(n) / 2, col: c });
+        y += rowH(n);
+      });
+    }
+    height = Math.max(height, cursor);
+  }
+  return { cols: cols.filter((c) => c.nodes.length), pos, edges, visible, near, shown, width, height: height + 24 };
+}
+
+function drawToolbar(view) {
+  const g = S.graph, bar = $("toolbar");
+  const legend = Object.keys(KINDS).map((label) => h("button", {
+    class: "chip", type: "button", "aria-pressed": String(!S.hidden.has(label)),
+    title: `${KINDS[label]}. Select to ${S.hidden.has(label) ? "show" : "hide"}.`,
+    onclick: () => { if (S.hidden.has(label)) S.hidden.delete(label); else S.hidden.add(label); S.view = null; drawGraph(); },
+  }, glyph({ label, hollow: label === "SchemaElement" }), label === "SchemaElement" ? "Schema element" : label, h("b", {}, (g.counts[label] || 0).toLocaleString())));
+  const other = Object.entries(g.counts).filter(([label]) => !(label in KINDS)).map(([label, n]) => `${n} ${label}`);
+  const toggle = (text, on, flip, title) => h("button", { type: "button", "aria-pressed": String(on), title, onclick: flip }, text);
+  const redraw = (change) => () => { change(); S.view = null; drawGraph(); };
+  put(bar,
+    legend,
+    other.length ? h("span", { class: "muted", title: "Bookkeeping nodes are counted but not drawn" }, `not drawn: ${other.join(", ")}`) : null,
+    h("span", { class: "gap" }),
+    toggle("Unused schema", S.showUnused, redraw(() => { S.showUnused = !S.showUnused; }), "Show schema elements no stored query uses"),
+    toggle("All relationships", S.allEdges, redraw(() => { S.allEdges = !S.allEdges; }), "Also draw relationships that repeat a shorter path (HAS_DECISION, COMPILED_TO, ...)"),
+    toggle("Replay", S.replay, () => { stop(); S.replay = !S.replay; S.step = S.replay ? 0 : null; go(href(S.route.view, S.route.arg)); }, "Step through the store's history and watch the graph grow"),
+    h("button", { type: "button", "aria-label": "Zoom out", onclick: () => zoom(1 / 1.25) }, "−"),
+    h("button", { type: "button", "aria-label": "Zoom in", onclick: () => zoom(1.25) }, "+"),
+    h("button", { type: "button", title: "Fit the graph to the width", onclick: () => { S.view = null; applyView(view); } }, "Fit"),
+  );
+}
+function applyView(L) {
+  const box = $("canvas").getBoundingClientRect();
+  if (!box.width) return;
+  if (S.view && S.view.width !== L.width) S.view = null; // the columns changed: fit again
+  if (!S.view) S.view = { x: 0, y: 0, scale: Math.max(Math.min(box.width / L.width, 1.35), 0.3), width: L.width };
+  const v = S.view;
+  $("svg").setAttribute("viewBox", `${v.x} ${v.y} ${box.width / v.scale} ${box.height / v.scale}`);
+}
+function zoom(factor) {
+  const box = $("canvas").getBoundingClientRect(), v = S.view;
+  const cx = v.x + box.width / v.scale / 2, cy = v.y + box.height / v.scale / 2;
+  v.scale = Math.min(Math.max(v.scale * factor, 0.15), 4);
+  v.x = cx - box.width / v.scale / 2; v.y = cy - box.height / v.scale / 2;
+  applyView(S.layout);
+}
+function drawGraph() {
+  if (!S.graph) return;
+  const L = layout();
+  S.layout = L;
+  drawToolbar(L);
+  const list = S.replay ? steps() : [];
+  if (S.replay) S.step = Math.min(Math.max(S.step ?? 0, 0), list.length - 1);
+  const now = S.replay ? list[S.step].at : null;
+  const before = S.replay && S.step > 0 ? list[S.step - 1].at : "";
+  const born = (n) => now == null || !n.at || n.at <= now;
+  const fresh = (n) => now != null && S.step > 0 && n.at && n.at > before && n.at <= now;
+  const note = $("note"), subNote = S.sub && S.graph.aggregated;
+  note.hidden = !(S.graph.note || subNote);
+  note.replaceChildren(subNote
+    ? h("span", {}, `Showing only what the selection touches (${plural(S.sub.nodes.length, "node")}${S.sub.truncated ? ", cut to fit" : ""}). `, h("a", { href: href("graph") }, "Back to the grouped overview"))
+    : S.graph.note);
+  // the highlighted set, with the queries and steps that join two highlighted nodes
+  let lit = null;
+  if (S.highlight) {
+    lit = new Set(S.highlight.map((id) => L.shown(id)).filter(Boolean));
+    for (const n of L.visible.values()) {
+      if (lit.has(n.id) || (n.label !== "Query" && n.label !== "Step")) continue;
+      const labels = new Set((L.near.get(n.id) || []).filter((id) => lit.has(id)).map((id) => L.visible.get(id).label));
+      if (labels.has("Answer") && (labels.has("Template") || labels.has("Plan"))) lit.add(n.id);
+    }
+  }
+  const selected = S.sel ? L.shown(S.sel.ref) : null;
+  const opened = new Set(L.cols.filter((c) => c.key === "Property").flatMap((c) => c.nodes.map((n) => n.owner)));
+  const heads = L.cols.map((c) => sv("g", {},
+    sv("text", { class: "colhead", x: c.x, y: 18 }, c.title),
+    sv("text", { class: "colsub", x: c.x, y: 31 }, c.key === "Property" ? "of the opened labels" : c.key === "Schema" ? `${c.nodes.length} labels and types` : c.nodes.length.toLocaleString())));
+  // what each node shows as text; a relationship leaves from the end of that text
+  const info = new Map();
+  for (const n of L.visible.values()) {
+    if (!born(n)) continue;
+    const p = L.pos.get(n.id);
+    const owner = n.label === "SchemaElement" && n.kind !== "property";
+    const r = n.label === "Template" ? 8 : n.label === "Decision" || n.label === "Evidence" || n.kind === "property" ? 5.5 : 6.5;
+    const showText = p.col.chars > 0 || (p.col.lit && ((lit && lit.has(n.id)) || fresh(n)));
+    let text = n.label === "Step" && n.ord != null ? `step ${n.ord}` : n.name;
+    if (n.label === "Template" && TRUST[n.trust]) text = `${TRUST[n.trust][0]} ${n.name}`;
+    if (owner) text += opened.has(n.id) ? " ▾" : " ▸";
+    text = showText ? cut(text, (p.col.chars || p.col.lit) + (owner ? 2 : 0)) : "";
+    info.set(n.id, { r, text, out: p.x + r + (text ? 9 + text.length * 5.9 : 2) });
+  }
+  const edgeEls = [];
+  for (const e of L.edges) {
+    const a = L.pos.get(e.s), b = L.pos.get(e.t), na = L.visible.get(e.s), nb = L.visible.get(e.t);
+    if (!born(na) || !born(nb)) continue;
+    let d;
+    if (a.col === b.col) {
+      const bend = Math.min(26 + Math.abs(a.y - b.y) * 0.25, 70);
+      d = `M${a.x - 8} ${a.y}C${a.x - bend} ${a.y} ${b.x - bend} ${b.y} ${b.x - 8} ${b.y}`;
+    } else {
+      const [l, r] = a.x < b.x ? [a, b] : [b, a];
+      const from = Math.min(info.get(a.x < b.x ? e.s : e.t).out, r.x - 24);
+      const bend = (from + r.x) / 2;
+      d = `M${from} ${l.y}C${bend} ${l.y} ${bend} ${r.y} ${r.x - 9} ${r.y}`;
+    }
+    const on = lit && lit.has(e.s) && lit.has(e.t);
+    const path = sv("path", { class: `edge${lit ? (on ? " hl" : " dim") : ""}`, d }, sv("title", {}, `${na.label} ${e.type} ${nb.label}${e.n > 1 ? ` (${e.n})` : ""}`));
+    if (on) edgeEls.push(path); else edgeEls.unshift(path);
+  }
+  const nodeEls = [];
+  for (const n of L.visible.values()) {
+    if (!born(n)) continue;
+    const p = L.pos.get(n.id);
+    const isLit = !lit || lit.has(n.id);
+    const hollow = (n.label === "Answer" && n.status !== "answered") || n.label === "SchemaElement" || n.group;
+    const classes = ["node", n.label];
+    if (hollow) classes.push("hollow");
+    if (!isLit) classes.push("dim");
+    if (n.id === selected) classes.push("sel");
+    if (n.trust === "low" && n.label === "Template") classes.push("low");
+    if (n.present === false) classes.push("gone", "low");
+    if (fresh(n)) classes.push("fresh");
+    const { r, text } = info.get(n.id);
+    const mark = n.group ? "+" : n.label === "Answer" ? (n.status === "refused" ? "×" : n.status === "ambiguous" ? "?" : "") : "";
+    const aria = `${n.label === "SchemaElement" ? "Schema " + (n.kind || "element") : n.label}: ${n.name}${n.label === "Template" && n.trust ? ", trust " + n.trust : ""}${n.present === false ? ", no longer in the graph" : ""}`;
+    const el = sv("g", {
+      class: classes.join(" "), transform: `translate(${p.x} ${p.y})`, tabindex: 0, role: "link", "aria-label": aria, "data-id": n.id,
+      onclick: () => { if (!S.moved) pick(n); },
+      onkeydown: (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); pick(n); } },
+      onfocus: () => reveal(p),
+    },
+      sv("title", {}, `${n.label}: ${n.name}`),
+      sv("circle", { class: "ring", r: r + 5 }),
+      shape(n, r),
+      mark ? sv("text", { class: "mark", y: 3 }, mark) : null,
+      text ? sv("text", { x: r + 7, y: 3.5, class: n.label === "Evidence" || n.kind === "property" ? "sub" : "" }, text) : null,
+    );
+    if (isLit) nodeEls.push(el); else nodeEls.unshift(el);
+  }
+  $("svg").replaceChildren(sv("g", {}, ...edgeEls), sv("g", {}, ...heads), sv("g", {}, ...nodeEls));
+  drawStepper(list);
+  applyView(L);
+}
+function pick(node) {
+  if (node.label === "SchemaElement" && node.kind !== "property" && !node.group) {
+    // a label or relationship type opens into its properties, and shows its impact
+    if (S.expanded.has(node.id)) S.expanded.delete(node.id); else S.expanded.add(node.id);
+  }
+  go(hrefFor(node.id));
+}
+function reveal(p) {
+  const box = $("canvas").getBoundingClientRect(), v = S.view;
+  if (!v) return;
+  const w = box.width / v.scale, hgt = box.height / v.scale;
+  if (p.x < v.x + 10 || p.x > v.x + w - 60 || p.y < v.y + 20 || p.y > v.y + hgt - 20) {
+    v.x = Math.max(p.x - w / 2, 0); v.y = Math.max(p.y - hgt / 2, 0);
+    applyView(S.layout);
+  }
+}
+function stop() { if (S.timer) { clearInterval(S.timer); S.timer = null; } }
+function drawStepper(list) {
+  const box = $("stepper");
+  box.hidden = !S.replay;
+  if (!S.replay) return;
+  const i = S.step, step = list[i];
+  const to = (k) => () => { S.step = k; go(href(S.route.view, S.route.arg)); };
+  const play = () => {
+    if (S.timer) { stop(); drawStepper(list); return; }
+    if (i >= list.length - 1) to(0)();
+    S.timer = setInterval(() => { if (S.step >= list.length - 1) { stop(); drawStepper(list); } else to(S.step + 1)(); }, 2200);
+    drawStepper(list);
+  };
+  put(box,
+    h("div", { class: "row" },
+      h("button", { type: "button", onclick: to(0), disabled: i === 0 }, "⏮ Start"),
+      h("button", { type: "button", onclick: to(i - 1), disabled: i === 0 }, "◀ Back"),
+      h("button", { type: "button", onclick: to(i + 1), disabled: i >= list.length - 1 }, "Next ▶"),
+      h("button", { type: "button", onclick: play, "aria-pressed": String(Boolean(S.timer)) }, S.timer ? "Pause" : "Play"),
+      h("strong", {}, `Step ${i + 1} of ${list.length}`), h("span", {}, step.title),
+      h("span", { class: "muted" }, "New nodes have a dashed ring. Read from the store as recorded: no model call.")),
+    step.lines.length ? h("pre", { tabindex: 0, "aria-label": "What this step printed" }, step.lines.join("\n")) : null,
+  );
+}
+function setupCanvas() {
+  const svg = $("svg");
+  let drag = null;
+  svg.addEventListener("pointerdown", (event) => { if (event.button === 0 && S.view) { drag = { x: event.clientX, y: event.clientY, vx: S.view.x, vy: S.view.y }; S.moved = false; } });
+  window.addEventListener("pointermove", (event) => {
+    if (!drag) return;
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 4) { S.moved = true; svg.classList.add("dragging"); }
+    if (!S.moved) return;
+    S.view.x = drag.vx - dx / S.view.scale; S.view.y = drag.vy - dy / S.view.scale;
+    applyView(S.layout);
+  });
+  window.addEventListener("pointerup", () => { drag = null; svg.classList.remove("dragging"); setTimeout(() => { S.moved = false; }, 0); });
+  svg.addEventListener("wheel", (event) => {
+    if (!S.view) return;
+    event.preventDefault();
+    if (event.ctrlKey || event.metaKey) zoom(event.deltaY < 0 ? 1.1 : 1 / 1.1);
+    else { S.view.x += event.deltaX / S.view.scale; S.view.y += event.deltaY / S.view.scale; applyView(S.layout); }
+  }, { passive: false });
+  new ResizeObserver(() => { if (S.layout && !$("view-graph").hidden) applyView(S.layout); }).observe($("canvas"));
+}
+
+// ------------------------------------------------------------------ small parts for the panel
+function cypher(text) {
+  const pre = h("pre", { tabindex: 0 });
+  const token = /(\/\/[^\n]*)|('(?:[^'\\]|\\.)*')|(\$[A-Za-z_][A-Za-z0-9_]*)|(:[A-Za-z_][A-Za-z0-9_]*(?:\|[A-Za-z_][A-Za-z0-9_]*)*)|\b(OPTIONAL MATCH|ORDER BY|MATCH|WHERE|RETURN|WITH|CALL|UNION|UNWIND|COLLECT|COUNT|EXISTS|SHORTEST|DISTINCT|LIMIT|CASE|WHEN|THEN|ELSE|END|AND|OR|NOT|IN|AS|IS|NULL|DESC|ASC|null|true|false)\b|\b(\d+(?:\.\d+)?)\b/g;
+  let last = 0, m;
+  text = String(text || "");
+  while ((m = token.exec(text))) {
+    if (m.index > last) pre.append(text.slice(last, m.index));
+    const cls = m[1] ? "muted" : m[2] ? "str" : m[3] ? "param" : m[4] ? "lab" : m[5] ? "kw" : "cnum";
+    pre.append(h("span", { class: cls }, m[0]));
+    last = token.lastIndex;
+  }
+  pre.append(text.slice(last));
+  return pre;
+}
+function pathQuery(data, what) {
+  return h("details", { open: true },
+    h("summary", {}, "The path query that produced this"),
+    h("p", { class: "muted" }, `One Cypher statement over the memory store (${what} in shuttle.graph.provenance), run read-only with ${JSON.stringify(data.parameters)}`),
+    cypher(data.cypher));
+}
+const kv = (pairs) => h("dl", { class: "kv" }, pairs.filter((p) => p && p[1] != null && p[1] !== "").map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
+const list = (items, cls = "plain") => h("ul", { class: cls }, items.map((item) => h("li", {}, item)));
+const heading = (node, title) => h("h2", {}, glyph(node), " ", title);
+function more(items, limit, render) {
+  const out = items.slice(0, limit).map(render);
+  if (items.length > limit) out.push(h("span", { class: "muted" }, `and ${(items.length - limit).toLocaleString()} more`));
+  return out;
+}
+const nameOf = (ref) => { const n = nodeById(ref); return n ? n.name : ref.split(":")[0].toLowerCase(); };
+
+function drawPanel() {
+  const panel = $("panel"), sel = S.sel;
+  if (!sel) { put(panel, overview()); return; }
+  const d = sel.data;
+  const parts = sel.kind === "why" ? whyPanel(d) : sel.kind === "impact" ? impactPanel(d) : sel.kind === "template" ? templatePanel(d)
+    : sel.kind === "plan" ? planPanel(d) : sel.kind === "group" ? groupPanel(d) : nodePanel(d);
+  put(panel, h("p", {}, h("a", { href: href("graph") }, "← Clear selection")), parts);
+  panel.scrollTop = 0;
+}
+function overview() {
+  const g = S.graph;
+  const answered = g.nodes.find((n) => n.label === "Answer" && n.reused) || g.nodes.find((n) => n.label === "Answer" && !n.group);
+  const property = g.nodes.find((n) => n.label === "SchemaElement" && n.kind === "property" && n.used);
+  const plans = g.nodes.filter((n) => n.label === "Plan" && !n.group);
+  return [
+    h("h2", {}, "The tool's memory is a graph"),
+    h("p", {}, "Every question, model judgment, query, answer and piece of evidence is a node in one Relate store. Trust, provenance and impact are paths through it."),
+    h("p", { class: "muted" }, `${g.total.toLocaleString()} nodes in this store. Columns read left to right: plans and their steps, questions, answers, the decisions and queries behind them, the stored query (template) each came from, and the schema elements it touches.`),
+    h("h3", {}, "Start here"),
+    list([
+      answered ? h("span", {}, h("a", { href: hrefFor(answered.id) }, "Why this answer?"), " Select any answer to light up what it rests on.") : null,
+      property ? h("span", {}, h("a", { href: hrefFor(property.id) }, `What depends on ${property.name}?`), " Select any schema element to see its reach.") : null,
+      h("span", {}, h("a", { href: href("timeline") }, "Ask timeline"), ": what each question cost, first time and again."),
+      h("span", {}, h("a", { href: href("drift") }, "Schema drift"), ": what changed in the graph and what was demoted."),
+    ].filter(Boolean)),
+    h("h3", {}, `Stored queries (${g.templates.length})`),
+    g.templates.length ? list(more(g.templates, 30, (t) => h("span", {}, trustTag(t.trust), " ", h("a", { href: hrefFor(t.id) }, t.question), h("span", { class: "muted" }, ` · used ${t.uses}×`))))
+      : h("p", { class: "muted" }, "None yet: nothing has been asked."),
+    plans.length ? h("h3", {}, `Plans (${plans.length})`) : null,
+    plans.length ? list(more(plans, 20, (p) => h("a", { href: hrefFor(p.id) }, `${p.name} · ${when(p.at)}`))) : null,
+    h("h3", {}, "Reading the graph"),
+    list(Object.entries(KINDS).map(([label, text]) => h("span", {}, glyph({ label, hollow: label === "SchemaElement" }), " ", h("strong", {}, label === "SchemaElement" ? "Schema element" : label), `: ${text}`))),
+    h("p", { class: "muted" }, "Hollow answer: refused (×) or ambiguous (?). Dashed and faded: a demoted stored query or a schema element that is gone. Schema labels (square) and relationship types (triangle) open into their properties when selected."),
+  ];
+}
+function whyPanel(d) {
+  const r = d.record;
+  const keyOf = (name) => d.ids.elements.concat(d.ids.owners).find((k) => k.endsWith("|" + name));
+  return [
+    heading({ label: "Answer", hollow: r.status !== "answered" }, "Why this answer"),
+    h("p", {}, h("strong", {}, `“${r.question}”`)),
+    h("p", {}, h("span", { class: "tag" }, r.status), " ", r.path ? pathTag(r.path === "writer" ? "writers" : r.path) : null, " ", trustTag(r.trust),
+      r.status === "answered" ? h("span", { class: "muted" }, ` ${plural(r.row_count, "row")} · ${when(r.at)}`) : null),
+    list(d.sentences, "says"),
+    r.reading ? [h("h3", {}, "Reading"), h("p", {}, r.reading)] : null,
+    r.decisions.length ? [h("h3", {}, `Decisions it rests on (${r.decisions.length})`),
+      list(r.decisions.map((x) => h("span", {}, linkTo("Decision:" + x.id, x.slot), ` = ${cut(x.choice, 60)}`,
+        h("span", { class: "muted" }, x.method === "model" ? (x.kind === "generate" ? ` · ${x.model}` : ` · p ${Number(x.probability).toFixed(2)} · ${x.model}`) : ` · by ${x.method}`),
+        x.corrected_to != null ? h("span", {}, ` → corrected to “${x.corrected_to}” by ${x.corrected_by || "a person"}`) : null)))] : null,
+    r.query ? [h("h3", {}, "Query that ran"), cypher(r.query), Object.keys(r.params).length ? kv(Object.entries(r.params).map(([k, v]) => ["$" + k, JSON.stringify(v)])) : null] : null,
+    r.template ? [h("h3", {}, "Stored query (template)"), h("p", {}, linkTo("Template:" + r.template, r.template_question), h("span", { class: "muted" }, ` · ${plural(r.template_answers, "answer")} served`))] : null,
+    r.evidence.length ? [h("h3", {}, "Evidence about it"), list(r.evidence.map((e) => `${e.kind} by ${e.by || "?"} · ${when(e.at)}`))] : null,
+    r.schema_elements.length ? [h("h3", {}, "Schema elements it uses"), h("p", {}, r.schema_elements.map((e, i) => [i ? ", " : "", keyOf(e.name) ? linkTo("SchemaElement:" + keyOf(e.name), e.name + (e.present ? "" : " (gone)")) : e.name]))] : null,
+    r.plans.length ? [h("h3", {}, "Used by"), list(r.plans.map((p) => h("span", {}, `step ${p.step} of `, linkTo("Plan:" + p.plan, p.question))))] : null,
+    r.replaced_by.length || r.replaces.length ? [h("h3", {}, "Versions (nothing is deleted)"), list([
+      ...r.replaces.map((id) => h("span", {}, "replaces ", linkTo("Answer:" + id, "an earlier answer"))),
+      ...r.replaced_by.map((id) => h("span", {}, "replaced by ", linkTo("Answer:" + id, "a newer answer")))])] : null,
+    pathQuery(d, "why"),
+    h("p", {}, h("a", { href: href("node", S.sel.ref) }, "All stored properties and relationships")),
+  ];
+}
+function impactPanel(d) {
+  const e = d.element;
+  return [
+    heading({ label: "SchemaElement", kind: e.kind, hollow: true }, `Impact of ${e.name}`),
+    h("p", {}, h("span", { class: "tag" }, e.kind), e.type ? [" ", h("span", { class: "tag" }, e.type)] : null, e.present ? null : [" ", h("span", { class: "tag" }, h("i", {}, "✕"), "no longer in the graph")]),
+    h("p", { class: "muted" }, `If ${e.name} were renamed or removed, this is what it would reach.`),
+    h("div", { class: "stats" },
+      h("div", { class: "stat" }, h("b", {}, d.templates.length), h("span", {}, "stored queries")),
+      h("div", { class: "stat" }, h("b", {}, d.answers.length), h("span", {}, "past answers")),
+      h("div", { class: "stat" }, h("b", {}, d.plans.length), h("span", {}, "plans"))),
+    d.detail.length ? [h("h3", {}, "Stored queries that depend on it"), list(d.detail.map((t) => h("span", {}, linkTo("Template:" + t.template, t.question), h("span", { class: "muted" }, ` through ${t.through}`))))] : h("p", {}, "No stored query uses it."),
+    d.answers.length ? [h("h3", {}, "Past answers"), list(more(d.answers, 12, (id) => linkTo("Answer:" + id, `${nameOf("Answer:" + id)} · ${id.slice(0, 8)}`)))] : null,
+    d.plans.length ? [h("h3", {}, "Plans"), list(more(d.plans, 12, (id) => linkTo("Plan:" + id, `${nameOf("Plan:" + id)} · ${id.slice(0, 8)}`)))] : null,
+    e.description ? [h("h3", {}, "About the element"), h("p", {}, e.description)] : null,
+    e.note ? h("p", {}, `Note: ${e.note}`) : null,
+    e.values && e.values.length ? [h("h3", {}, "Sampled values"), h("p", { class: "muted" }, cut(e.values.join(", "), 400))] : null,
+    e.properties.length ? [h("h3", {}, `Its properties (${e.properties.length})`), h("p", {}, e.properties.map((key, i) => [i ? ", " : "", linkTo("SchemaElement:" + key, key.split("|").pop().split(".").pop() + (e.used.includes(key) ? " ●" : ""))])), h("p", { class: "muted" }, "● used by a stored query")] : null,
+    pathQuery(d, "impact"),
+    h("p", {}, h("a", { href: href("node", S.sel.ref) }, "All stored properties and relationships")),
+  ];
+}
+function templatePanel(d) {
+  const positive = new Set(["approval", "agreement", "caller", "checked"]);
+  return [
+    heading({ label: "Template" }, "Stored query (template)"),
+    h("p", {}, h("strong", {}, `“${d.question}”`)),
+    h("p", {}, trustTag(d.trust), " ", h("span", { class: "tag" }, d.status), h("span", { class: "muted" }, ` written by ${d.written_by || "?"} · ${when(d.at)}`)),
+    d.trust_reasons.length ? h("p", { class: "muted" }, `Trust ${d.trust} because: ${d.trust_reasons.join("; ")}.`) : null,
+    d.trust === "low" ? h("p", {}, h("strong", {}, "Not served: "), "the registry serves stored queries at trust medium or higher.") : null,
+    h("div", { class: "stats" },
+      h("div", { class: "stat" }, h("b", {}, d.usage_count), h("span", {}, "queries compiled from it")),
+      h("div", { class: "stat" }, h("b", {}, d.served.length), h("span", {}, "answers served")),
+      h("div", { class: "stat" }, h("b", {}, d.reuse_count), h("span", {}, "checked reuses"))),
+    d.reading ? [h("h3", {}, "Reading (as first written)"), h("p", {}, d.reading)] : null,
+    h("h3", {}, "Parameterised Cypher"), cypher(d.cypher_text),
+    d.parameters.length ? [h("h3", {}, "Parameters"), h("table", {}, h("thead", {}, h("tr", {}, ["Name", "Type", "Compares", "Example", ""].map((t) => h("th", {}, t)))),
+      h("tbody", {}, d.parameters.map((p) => h("tr", {}, h("td", {}, h("code", {}, "$" + p.name)), h("td", {}, p.type), h("td", {}, `${p.owner}.${p.property} ${p.operator}`), h("td", {}, JSON.stringify(p.example)), h("td", {}, p.fixed ? "fixed" : "filled per question")))))] : null,
+    h("h3", {}, "Evidence trail"),
+    d.evidence.length ? h("ol", { class: "trail" }, d.evidence.map((e) => h("li", { class: positive.has(e.kind) ? "" : "neg" }, h("strong", {}, e.kind), h("span", { class: "muted" }, ` · ${when(e.at)}`), h("br"), e.says)))
+      : h("p", { class: "muted" }, "No evidence yet."),
+    h("p", { class: "muted" }, "Filled dot: evidence for. Hollow dot: evidence against. Trust is recomputed from this trail every time the query is served."),
+    h("h3", {}, `Questions it has served (${d.served.length})`),
+    d.served.length ? list(more(d.served, 15, (s) => h("span", {}, linkTo("Answer:" + s.answer, s.question), h("span", { class: "muted" }, ` · ${JSON.stringify(s.params)} · ${plural(s.row_count || 0, "row")}`)))) : h("p", { class: "muted" }, "None."),
+    h("h3", {}, "Schema elements it uses"),
+    h("p", {}, d.elements.map((e, i) => [i ? ", " : "", linkTo("SchemaElement:" + e.key, e.name + (e.present ? "" : " (gone)"))])),
+    d.rests_on.length ? [h("h3", {}, "Judgments it rests on"), list(d.rests_on.map((x) => h("span", {}, linkTo("Decision:" + x.id, x.kind === "generate" ? "query written" : x.slot), h("span", { class: "muted" }, ` · ${x.model || "no model"}`))))] : null,
+    h("p", {}, h("a", { href: href("node", S.sel.ref) }, "All stored properties and relationships")),
+  ];
+}
+function planDag(d) {
+  // layers by longest dependency chain: a step sits right of what it needs
+  const byOrd = new Map(d.steps.map((s) => [s.ord, s]));
+  const depth = (s, guard = 0) => (guard > 20 || !s.needs.length ? 0 : 1 + Math.max(...s.needs.map((n) => (byOrd.has(n.ord) ? depth(byOrd.get(n.ord), guard + 1) : 0))));
+  const layers = [];
+  for (const s of d.steps) { const k = depth(s); (layers[k] = layers[k] || []).push(s); }
+  for (let i = 0; i < layers.length; i++) layers[i] = layers[i] || [];
+  const W = 176, H = 50, GX = 34, GY = 12, at = new Map();
+  layers.forEach((layer, i) => layer.forEach((s, j) => at.set(s.ord, { x: 96 + i * (W + GX), y: 6 + j * (H + GY) })));
+  const height = 12 + Math.max(1, ...layers.map((l) => l.length)) * (H + GY);
+  const width = 96 + layers.length * (W + GX);
+  const svg = sv("svg", { class: "dag", viewBox: `0 0 ${width} ${height}`, width: "100%", style: `max-width:${width}px`, role: "img", "aria-label": `Plan with ${d.steps.length} steps; ${d.reused_steps} reused a stored query. The list below has the same content.` });
+  svg.append(sv("rect", { class: "box", x: 2, y: height / 2 - 20, width: 70, height: 40, rx: 6, style: "stroke: var(--plan)" }), sv("text", { x: 37, y: height / 2 + 4, "text-anchor": "middle" }, "question"));
+  for (const s of d.steps) {
+    const p = at.get(s.ord);
+    if (!s.needs.length) svg.append(sv("path", { class: "dep", d: `M72 ${height / 2}C84 ${height / 2} 84 ${p.y + H / 2} ${p.x} ${p.y + H / 2}` }));
+    for (const n of s.needs) { const q = at.get(n.ord); if (q) svg.append(sv("path", { class: "dep", d: `M${q.x + W} ${q.y + H / 2}C${q.x + W + 17} ${q.y + H / 2} ${p.x - 17} ${p.y + H / 2} ${p.x} ${p.y + H / 2}` }, sv("title", {}, `needs ${n.parameter} = ${n.value}`))); }
+  }
+  for (const s of d.steps) {
+    const p = at.get(s.ord);
+    svg.append(sv("g", {},
+      sv("title", {}, s.sub_question),
+      sv("rect", { class: "box" + (s.reused ? " reused" : ""), x: p.x, y: p.y, width: W, height: H, rx: 6 }),
+      sv("text", { x: p.x + 8, y: p.y + 16 }, cut(`${s.ord}. ${s.sub_question.replace(/^What is the /, "")}`, 29)),
+      sv("text", { class: "small", x: p.x + 8, y: p.y + 31 }, s.reused ? "↻ reused a stored query" : s.path === "writer" ? "✎ new query written" : s.status),
+      sv("text", { class: "small", x: p.x + 8, y: p.y + 44 }, `${s.status}${s.trust ? " · trust " + s.trust : ""}${s.row_count != null ? " · " + plural(s.row_count, "row") : ""}`)));
+  }
+  return svg;
+}
+function planPanel(d) {
+  return [
+    heading({ label: "Plan" }, "Plan for a compound question"),
+    h("p", {}, h("strong", {}, `“${d.question}”`)),
+    h("p", {}, h("span", { class: "tag" }, d.kind), " ", h("span", { class: "tag" }, d.status), h("span", { class: "muted" }, ` ${d.method} · ${when(d.at)}`)),
+    h("div", { class: "stats" },
+      h("div", { class: "stat" }, h("b", {}, `${d.reused_steps} of ${d.steps.length}`), h("span", {}, "steps reused a stored query")),
+      h("div", { class: "stat" }, h("b", {}, d.decide_calls + d.generate_calls), h("span", {}, "model calls")),
+      h("div", { class: "stat" }, h("b", {}, usd(d.cost_usd)), h("span", {}, "cost (USD)"))),
+    d.decide_calls + d.generate_calls === 0 ? h("p", {}, "No model call: every judgment this plan needed was already in the memory store.") : null,
+    planDag(d),
+    h("p", { class: "muted" }, "Thick blue outline: the step reused a stored query. A line runs from what a step needs to the step."),
+    h("h3", {}, "Steps"),
+    list(d.steps.map((s) => h("span", {}, h("strong", {}, `${s.ord}. `), s.answer ? linkTo("Answer:" + s.answer, s.sub_question) : s.sub_question, h("br"),
+      pathTag(s.path === "writer" ? "writers" : s.path || s.status), " ", trustTag(s.trust), s.reused ? [" ", h("span", { class: "tag" }, h("i", {}, "↻"), "reused")] : null,
+      s.needs.length ? h("span", { class: "muted" }, ` · needs ${s.needs.map((n) => `step ${n.ord} (${n.parameter})`).join(", ")}`) : null,
+      s.template ? [" · ", linkTo("Template:" + s.template, "stored query")] : null,
+      s.detail ? h("span", { class: "muted" }, ` · ${s.detail}`) : null))),
+    pathQuery(d, "plan_dag"),
+    h("p", {}, h("a", { href: href("node", S.sel.ref) }, "All stored properties and relationships")),
+  ];
+}
+function nodePanel(d) {
+  const groups = new Map();
+  for (const n of d.neighbours) { const key = `${n.out ? "→" : "←"} ${n.type}`; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(n); }
+  const p = d.properties, extra = [];
+  if (d.label === "Decision" && p.probabilities) {
+    let pairs = [];
+    try { pairs = JSON.parse(p.probabilities); } catch (error) { pairs = []; }
+    if (pairs.length > 1) extra.push(h("h3", {}, "Options and probabilities"), list(more(pairs.sort((a, b) => b[1] - a[1]), 8, ([option, prob]) => h("span", {}, `${cut(option, 60)} `, h("span", { class: "muted" }, `p ${Number(prob).toFixed(3)}`), h("span", { class: "bar memory", style: `width:${Math.round(prob * 100)}%; margin-left:0` })))));
+  }
+  const special = { Answer: ["why", "Why this answer"], SchemaElement: ["impact", "Its impact"], Template: ["template", "Template detail"], Plan: ["plan", "The plan"] }[d.label];
+  return [
+    heading({ label: d.label, kind: p.kind, hollow: d.label === "SchemaElement" }, d.label === "SchemaElement" ? "Schema element" : d.label),
+    h("p", {}, h("strong", {}, d.name)),
+    special ? h("p", {}, h("a", { href: hrefFor(d.id) }, `← ${special[1]}`)) : null,
+    d.label === "Decision" ? h("p", { class: "muted" }, p.method === "human" ? `A correction by ${p.by || "a person"}: it supersedes the model's decision, which is kept.` : p.method === "caller" ? "The calling agent's choice between readings." : p.kind === "generate" ? `A query written by ${p.model}. Stored, so the writer is not paid for the same prompt twice.` : `A judgment by ${p.model || "the decision model"}, stored with its probability so it is not paid for twice.`) : null,
+    ...extra,
+    (d.label === "Query" || d.label === "Template") && p.text ? [h("h3", {}, "Cypher"), cypher(p.text)] : null,
+    h("h3", {}, `Relationships (${d.neighbours.length})`),
+    d.neighbours.length ? [...groups.entries()].map(([key, items]) => h("details", { open: items.length <= 6 }, h("summary", {}, `${key} (${items.length})`), list(more(items, 40, (n) => h("span", {}, glyph({ label: n.label, hollow: n.label === "SchemaElement" }), " ", linkTo(n.id, n.name || n.label))))))
+      : h("p", { class: "muted" }, "None."),
+    h("h3", {}, "Stored properties"),
+    kv(Object.entries(p).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v)])),
+  ];
+}
+function groupPanel(n) {
+  if (!n) return [h("p", {}, "This group is not in the current view.")];
+  const template = n.group.template && n.group.template.startsWith("Template:") ? n.group.template : "";
+  return [
+    heading({ label: n.label, hollow: true }, n.name),
+    h("p", {}, template ? ["Grouped because they lead to the stored query ", linkTo(template, nameOf(template)), "."] : "Grouped because they lead to no stored query, or to one of the less used ones."),
+    h("h3", {}, `Members (first ${n.group.sample.length} of ${n.group.count.toLocaleString()})`),
+    list(n.group.sample.map((m) => linkTo(m.id, m.name || m.id))),
+    h("p", { class: "muted" }, "Search finds any member by its text."),
+  ];
+}
+
+// ------------------------------------------------------------------ ask timeline
+function tip(event, text) {
+  const t = $("tip");
+  if (!text) { t.hidden = true; return; }
+  t.textContent = text; t.hidden = false;
+  const box = event.currentTarget.getBoundingClientRect();
+  t.style.left = Math.max(Math.min(box.left + 10, window.innerWidth - 330), 4) + "px"; t.style.top = box.bottom + 8 + "px";
+}
+function runningChart(events) {
+  const W = 760, H = 170, L = 58, R = 14, T = 12, B = 34;
+  const max = Math.max(...events.map((e) => e.running_cost_usd), 1e-9);
+  const x = (i) => L + 12 + (events.length > 1 ? (i * (W - L - R - 24)) / (events.length - 1) : (W - L - R) / 2);
+  const y = (v) => T + (1 - v / max) * (H - T - B);
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", style: `max-width:${W}px`, role: "group", "aria-label": "Running total of model cost in US dollars after each ask; the table below has the same numbers" });
+  for (const f of [0, 0.5, 1]) svg.append(sv("line", { class: f ? "gridl" : "axis", x1: L, x2: W - R, y1: y(max * f), y2: y(max * f) }), sv("text", { class: "tick", x: L - 6, y: y(max * f) + 3.5, "text-anchor": "end" }, usd(max * f)));
+  let d = "";
+  events.forEach((e, i) => { d += i ? `H${x(i)}V${y(e.running_cost_usd)}` : `M${x(0)} ${y(0)}V${y(e.running_cost_usd)}`; });
+  svg.append(sv("path", { class: "runline", d }));
+  const every = Math.ceil(events.length / 30);
+  events.forEach((e, i) => {
+    const text = `Ask ${i + 1} (${PATHS[e.path] ? PATHS[e.path][1] : e.path}): ${usd(e.cost_usd)}, ${plural(e.decide_calls + e.writer_calls, "model call")}; running total ${usd(e.running_cost_usd)}`;
+    const cx = x(i), cy = y(e.running_cost_usd);
+    const mark = e.group === "written" ? sv("rect", { x: cx - 5.5, y: cy - 5.5, width: 11, height: 11, rx: 2 }) : e.group === "refused" ? sv("path", { d: `M${cx} ${cy - 7}L${cx + 7} ${cy}L${cx} ${cy + 7}L${cx - 7} ${cy}Z` }) : sv("circle", { cx, cy, r: 5.5 });
+    fill(mark, { class: `pt ${e.group}`, tabindex: 0, role: "link", "aria-label": text, onmouseenter: (ev) => tip(ev, text), onmouseleave: (ev) => tip(ev, ""), onfocus: (ev) => tip(ev, text), onblur: (ev) => tip(ev, ""), onclick: () => go(hrefFor(e.id)), onkeydown: (ev) => { if (ev.key === "Enter") go(hrefFor(e.id)); } }, []);
+    svg.append(mark);
+    if (i % every === 0) svg.append(sv("text", { class: "tick", x: cx, y: H - B + 14, "text-anchor": "middle" }, i + 1));
+  });
+  svg.append(sv("text", { class: "tick", x: (L + W - R) / 2, y: H - 4, "text-anchor": "middle" }, "ask number, in order"));
+  return svg;
+}
+function drawTimeline() {
+  const t = S.timeline, box = $("timeline");
+  if (!t) return;
+  if (!t.events.length) { box.replaceChildren(h("h2", {}, "Ask timeline"), h("p", {}, "Nothing has been asked of this memory store yet.")); return; }
+  const calls = (x) => x.decide_calls + x.writer_calls;
+  const tile = (title, x, extra) => h("div", { class: "tile" }, h("div", { class: "cap" }, title), h("div", { class: "big" }, usd(x.cost_usd)),
+    h("div", {}, `${plural(x.asks, "ask")} · ${plural(calls(x), "model call")} · ${secs(x.model_s)} model time`), extra ? h("div", { class: "cap" }, extra) : null);
+  const per = (x) => (x.asks ? x.cost_usd / x.asks : 0);
+  const w = t.by_group.written, m = t.by_group.memory, f = t.by_group.refused, top = Math.max(per(w), per(m), per(f), 1e-9);
+  const compare = (key, x, markShape) => h("div", { class: "cmp" },
+    h("span", {}, h("span", { class: "tag" }, h("i", {}, markShape), GROUPS[key])),
+    h("span", {}, h("span", { class: `bar ${key}`, style: `width:${x.asks ? Math.max((per(x) / top) * 100, 0.6) : 0}%` })),
+    h("span", { class: "val" }, x.asks ? `${usd(per(x))} per ask (n = ${x.asks})` : "none"));
+  const maxCost = Math.max(...t.events.map((e) => e.cost_usd), 1e-9), maxS = Math.max(...t.events.map((e) => e.model_s), 1e-9);
+  const row = (e, i, isStep) => h("tr", { class: isStep ? "stepRow" : "" },
+    h("td", { class: "num" }, isStep ? "" : i + 1),
+    h("td", {}, h("a", { href: hrefFor(e.id) }, isStep ? `step ${e.step}: ${e.question}` : e.question), e.repeat && !isStep ? [" ", h("span", { class: "tag", title: "The same wording was asked before" }, "asked again")] : null,
+      e.kind === "compound" ? h("div", { class: "muted" }, `${e.reused_steps} of ${e.step_count} steps reused a stored query`) : null,
+      e.refusal_reason ? h("div", { class: "muted" }, `reason: ${e.refusal_reason}`) : null),
+    h("td", {}, pathTag(e.path)),
+    h("td", {}, trustTag(e.trust) || h("span", { class: "muted" }, "-")),
+    h("td", { class: "num" }, `${e.decide_calls} + ${e.writer_calls}`),
+    h("td", { class: "num" }, usd(e.cost_usd), isStep ? null : h("span", { class: `bar ${e.group}`, style: `width:${(e.cost_usd / maxCost) * 100}%` })),
+    h("td", { class: "num" }, secs(e.model_s), isStep ? null : h("span", { class: `bar ${e.group}`, style: `width:${(e.model_s / maxS) * 100}%` })),
+    h("td", { class: "num" }, isStep ? "" : usd(e.running_cost_usd)));
+  put(box,
+    h("h2", {}, "Ask timeline"),
+    h("p", { class: "muted" }, "Every question in the order it was asked. Cost is what the store recorded for each ask (US dollars); model calls and model time are counted from the judgments written while it ran. One run, not an average."),
+    h("div", { class: "tiles" },
+      tile("First time a question was asked", t.first, "everything a new question needs"),
+      tile("The same question asked again", t.again, "judgments already in memory are not paid for twice"),
+      tile("Whole store", t.all, "includes resolved and recomputed answers")),
+    h("div", { class: "chartbox" },
+      h("h3", { style: "margin-top:0" }, "Mean cost per ask, by how it was answered (USD)"),
+      compare("written", w, "■"), compare("memory", m, "●"), compare("refused", f, "◆"),
+      h("h3", {}, "Running total of model cost (USD)"),
+      runningChart(t.events),
+      h("p", { class: "muted", style: "margin:4px 0 0" }, "■ a new query was written · ● answered from memory · ◆ refused. The line goes flat when memory answers.")),
+    h("table", {},
+      h("thead", {}, h("tr", {}, h("th", { class: "num" }, "#"), h("th", {}, "Question"), h("th", {}, "Path"), h("th", {}, "Trust"),
+        h("th", { class: "num", title: "decision-model calls + writer calls" }, "Calls (decision + writer)"), h("th", { class: "num" }, "Cost (USD)"), h("th", { class: "num" }, "Model time (s)"), h("th", { class: "num" }, "Running cost (USD)"))),
+      h("tbody", {}, t.events.map((e, i) => [row(e, i, false), ...(e.steps || []).map((s) => row(s, i, true))]))),
+  );
+}
+
+// ------------------------------------------------------------------ schema drift
+function drawDrift() {
+  const d = S.drift, box = $("drift");
+  if (!d) return;
+  const stored = d.retired.length || d.added.length || d.demoted.length;
+  const copy = S.stores.find((s) => s.key === "drift" && s.key !== S.store);
+  const renamedTo = new Set(d.retired.flatMap((e) => e.renamed_to.map((n) => n.key)));
+  const parts = [
+    h("h2", {}, "Schema drift"),
+    h("p", { class: "muted" }, "The memory store keeps a snapshot of the data graph's schema as nodes: the same nodes stored queries point at. When the graph changes, the difference is a graph query, and every stored query that used a removed element is demoted, with the reason recorded as evidence."),
+  ];
+  if (!stored) {
+    parts.push(h("div", { class: "card" }, h("strong", {}, "This memory store records no schema change."), ` ${plural(d.snapshots.length, "snapshot")} taken.`,
+      copy ? h("p", { style: "margin:8px 0 0" }, "The demo applies its schema change to a copy, so this store stays as it was. ", h("a", { href: href("drift", "", { store: copy.key, step: null }) }, "Open the copy after the change")) : null));
+  } else {
+    parts.push(h("h3", {}, "What changed"),
+      h("table", {}, h("thead", {}, h("tr", {}, ["Element", "Change", "Inferred rename", "Evidence for the rename", "When"].map((x) => h("th", {}, x)))),
+        h("tbody", {},
+          d.retired.map((e) => h("tr", {}, h("td", {}, linkTo("SchemaElement:" + e.key, e.name)), h("td", {}, h("span", { class: "tag" }, h("i", {}, "✕"), "removed")),
+            h("td", {}, e.renamed_to.length ? e.renamed_to.map((n) => h("span", {}, "→ ", linkTo("SchemaElement:" + n.key, n.name))) : h("span", { class: "muted" }, "none inferred")),
+            h("td", {}, e.renamed_to.map((n) => `${Math.round(n.overlap * 100)}% of the ${(e.values || []).length} sampled values also appear under the new name (${cut((e.values || []).slice(0, 3).join(", "), 70)}, ...)`)),
+            h("td", {}, when(e.at)))),
+          d.added.map((e) => h("tr", {}, h("td", {}, linkTo("SchemaElement:" + e.key, e.name)), h("td", {}, h("span", { class: "tag" }, h("i", {}, "+"), "added")),
+            h("td", {}, renamedTo.has(e.key) ? "the new name of a removed property" : ""), h("td", {}, ""), h("td", {}, when(e.at)))))),
+      h("h3", {}, `Demoted stored queries (${d.demoted.length})`),
+      d.demoted.length ? d.demoted.map((e) => h("div", { class: "card demoted" },
+        h("p", {}, trustTag("low"), " ", h("span", { class: "tag" }, h("i", {}, "✕"), "no longer served"), " ", h("strong", {}, linkTo("Template:" + e.template, e.question))),
+        h("p", {}, `Reason: ${e.note || "an element it uses is gone"}.`),
+        h("p", { class: "muted", style: "margin:0" }, `${e.kind} evidence by ${e.by} · ${when(e.at)} · ${plural(e.answers, "past answer")} came from it and are kept. Asked again, the question is refused or rewritten, never served stale.`)))
+        : h("p", { class: "muted" }, "No stored query used what changed."));
+  }
+  if (d.other_negative.length) parts.push(h("h3", {}, "Other negative evidence"), list(d.other_negative.map((e) => h("span", {}, h("strong", {}, e.kind), ` by ${e.by || "?"} on `, linkTo("Template:" + e.template, e.question), h("span", { class: "muted" }, ` · ${e.note} · ${when(e.at)}`)))));
+  if (d.live) {
+    const l = d.live;
+    parts.push(h("h3", {}, `Live check against ${l.store} (dry run, read only)`),
+      l.problem ? h("p", { class: "err" }, l.problem)
+        : l.baseline ? h("p", {}, "No snapshot yet to compare with.")
+        : !l.changed ? h("p", {}, "The graph's schema matches the latest snapshot: nothing to demote.")
+        : h("div", { class: "card" }, h("p", {}, `Added: ${l.added.join(", ") || "-"}. Removed: ${l.removed.join(", ") || "-"}.`),
+          l.renames.length ? h("p", {}, "Inferred renames: ", l.renames.map((r) => `${r.from} → ${r.to} (${Math.round(r.overlap * 100)}% value overlap)`).join("; ")) : null,
+          h("p", { style: "margin:0" }, `Running shuttle drift would demote ${plural(l.would_demote.length, "stored query", "stored queries")}: `, l.would_demote.map((t, i) => [i ? "; " : "", linkTo("Template:" + t.template, t.question)]))));
+  }
+  parts.push(h("h3", {}, "Snapshots"), list(d.snapshots.map((s) => `${when(s.at)} · ${s.graph} · ${plural(s.size, "element")}${s.previous.length ? " · follows an earlier snapshot" : " · first"}`)));
+  put(box, parts);
+}
+
+// ------------------------------------------------------------------ header: store, search, theme
+function setupSearch() {
+  const input = $("q"), results = $("results");
+  let timer = null, serial = 0;
+  const close = () => { results.hidden = true; results.replaceChildren(); };
+  const run = async () => {
+    const text = input.value.trim(), mine = ++serial;
+    if (text.length < 2) { close(); return; }
+    let found;
+    try { found = (await api("search", { q: text })).results; } catch (error) { close(); return; }
+    if (mine !== serial) return;
+    results.replaceChildren(...(found.length ? found.map((r) => h("li", {}, h("button", { type: "button", onclick: () => { close(); input.value = ""; go(hrefFor(r.id)); } }, h("span", { class: "kind" }, r.label === "SchemaElement" ? "schema" : r.label), h("span", {}, cut(r.text, 110)))))
+      : [h("li", { class: "muted", style: "padding:6px 8px" }, "Nothing matches.")]));
+    results.hidden = false;
+  };
+  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(run, 160); });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") { close(); input.value = ""; }
+    if (event.key === "Enter" || event.key === "ArrowDown") {
+      const first = results.querySelector("button");
+      if (first) { event.preventDefault(); if (event.key === "Enter") first.click(); else first.focus(); }
+    }
+  });
+  results.addEventListener("keydown", (event) => {
+    const buttons = [...results.querySelectorAll("button")], i = buttons.indexOf(document.activeElement);
+    if (event.key === "ArrowDown" && buttons[i + 1]) { event.preventDefault(); buttons[i + 1].focus(); }
+    if (event.key === "ArrowUp") { event.preventDefault(); (buttons[i - 1] || input).focus(); }
+    if (event.key === "Escape") { close(); input.focus(); }
+  });
+  document.addEventListener("click", (event) => { if (!event.target.closest(".search")) close(); });
+}
+function setupTheme() {
+  const order = ["auto", "light", "dark"], button = $("theme");
+  let current = "auto";
+  try { current = localStorage.getItem("shuttle-theme") || "auto"; } catch (error) { current = "auto"; }
+  if (!order.includes(current)) current = "auto";
+  const apply = () => {
+    if (current === "auto") document.documentElement.removeAttribute("data-theme"); else document.documentElement.setAttribute("data-theme", current);
+    button.textContent = `Theme: ${current}`;
+  };
+  button.addEventListener("click", () => {
+    current = order[(order.indexOf(current) + 1) % order.length];
+    try { localStorage.setItem("shuttle-theme", current); } catch (error) { /* private mode: not kept */ }
+    apply();
+  });
+  apply();
+}
+async function start() {
+  setupTheme(); setupSearch(); setupCanvas();
+  try {
+    const info = await (await fetch("/api/stores")).json();
+    S.stores = info.stores; S.demoSteps = info.demo_steps;
+  } catch (error) { fail(error); return; }
+  const select = $("store");
+  select.replaceChildren(...S.stores.map((s) => h("option", { value: s.key }, `${s.label} (${s.file})`)));
+  select.addEventListener("change", () => { stop(); S.replay = false; S.expanded.clear(); go(href("graph", "", { store: select.value, step: null })); });
+  if (S.stores.length < 2) select.parentElement.hidden = true;
+  window.addEventListener("hashchange", route);
+  route();
+}
+start();
+</script>
+</body>
+</html>

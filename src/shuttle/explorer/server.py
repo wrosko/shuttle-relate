@@ -1,0 +1,374 @@
+"""The explorer's local web server: one static page and read-only JSON endpoints.
+
+Standard library only. It binds 127.0.0.1 and nothing else, answers GET only, and opens a
+memory store read-only for the length of one request (a `.rl` file admits one open connection
+at a time, so requests take a lock and the connection is closed before the response is sent).
+It has no authentication: it is for the machine it runs on.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+from shuttle.errors import ShuttleError
+from shuttle.explorer import views
+from shuttle.graph import drift, explore
+from shuttle.graph.registry import TemplateStore
+from shuttle.graph.store import Connection, connect
+
+HOST = "127.0.0.1"  # the only address the explorer ever binds
+PAGE = "index.html"
+# The page is one file with inline style and script; it may talk to this server and nothing else.
+CONTENT_SECURITY_POLICY = (
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'"
+)
+
+
+class NotFound(ShuttleError):
+    """The request names something the explorer does not have."""
+
+
+@dataclass(frozen=True)
+class StoreRef:
+    """One memory store the explorer can show. `data` is the graph it answers questions
+    about, when known: it allows a live (dry-run) drift check."""
+
+    key: str
+    label: str
+    ledger: Path
+    data: Path | None = None
+    graph: str = ""
+
+
+@dataclass
+class Explorer:
+    """What the server serves: the stores, the demo steps (when started with --demo) and one
+    lock so that only one connection is ever open."""
+
+    stores: tuple[StoreRef, ...]
+    demo_steps: tuple[Mapping[str, Any], ...] = ()
+    max_nodes: int = views.MAX_NODES
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    @contextmanager
+    def reading(self, key: str) -> Iterator[tuple[StoreRef, Connection]]:
+        store = self.store(key)
+        with self.lock:
+            conn = connect(store.ledger, read_only=True)
+            try:
+                yield store, conn
+            finally:
+                conn.close()
+
+    def store(self, key: str) -> StoreRef:
+        for store in self.stores:
+            if store.key == (key or self.stores[0].key):
+                return store
+        raise NotFound(f"no store named {key!r}")
+
+    # ------------------------------------------------------------------ endpoints
+
+    def get(self, path: str, query: Mapping[str, str]) -> Any:
+        """The JSON for one GET. Raises NotFound for an unknown path or thing."""
+        handler = self._routes().get(path)
+        if handler is None:
+            raise NotFound(f"no such endpoint: {path}")
+        return handler(query)
+
+    def _routes(self) -> dict[str, Callable[[Mapping[str, str]], Any]]:
+        return {
+            "/api/stores": self._stores,
+            "/api/graph": self._graph,
+            "/api/timeline": self._timeline,
+            "/api/why": self._why,
+            "/api/impact": self._impact,
+            "/api/template": self._template,
+            "/api/plan": self._plan,
+            "/api/drift": self._drift,
+            "/api/node": self._node,
+            "/api/search": self._search,
+        }
+
+    def _stores(self, query: Mapping[str, str]) -> Any:
+        return {
+            "stores": [
+                {"key": s.key, "label": s.label, "file": s.ledger.name,
+                 "data": s.data.name if s.data else ""}
+                for s in self.stores
+            ],
+            "demo_steps": list(self.demo_steps),
+            "statements": explore.STATEMENTS,
+        }  # fmt: skip
+
+    def _graph(self, query: Mapping[str, str]) -> Any:
+        with self.reading(query.get("store", "")) as (_, conn):
+            counts = explore.counts(conn)
+            nodes = explore.nodes(conn)
+            relationships = explore.relationships(conn)
+            templates = TemplateStore(conn, read_only=True).list()
+        trust = {t.id: t.trust for t in templates}
+        out = views.graph(counts, nodes, relationships, trust, max_nodes=self.max_nodes)
+        out["templates"] = [
+            {"id": views.ref("Template", t.id), "question": t.canonical_question,
+             "trust": t.trust, "uses": t.usage_count, "at": t.at}
+            for t in templates
+        ]  # fmt: skip
+        return out
+
+    def _timeline(self, query: Mapping[str, str]) -> Any:
+        with self.reading(query.get("store", "")) as (_, conn):
+            history = explore.history(conn)
+        return views.timeline(history)
+
+    def _why(self, query: Mapping[str, str]) -> Any:
+        with self.reading(query.get("store", "")) as (_, conn):
+            found = _found(lambda: explore.why(conn, _need(query, "answer")))
+            out = self._selection(conn, views.why(found, query["answer"]))
+        out["cypher"] = explore.STATEMENTS["why"]
+        out["parameters"] = {"answer_id": query["answer"]}
+        return out
+
+    def _impact(self, query: Mapping[str, str]) -> Any:
+        with self.reading(query.get("store", "")) as (_, conn):
+            found = _found(lambda: explore.element(conn, _need(query, "element")))
+            out = self._selection(conn, views.impact(found))
+        out["cypher"] = explore.STATEMENTS["impact"]
+        out["parameters"] = {"graph": found["element"]["graph"], "name": found["element"]["name"]}
+        return out
+
+    def _template(self, query: Mapping[str, str]) -> Any:
+        template_id = _need(query, "id")
+        with self.reading(query.get("store", "")) as (_, conn):
+            record = _found(lambda: TemplateStore(conn, read_only=True).get(template_id))
+            context = explore.template_context(conn, template_id)
+            ids = [views.ref("Template", template_id)]
+            ids += [views.ref("SchemaElement", e["key"]) for e in context["elements"]]
+            ids += [views.ref("Answer", s["answer"]) for s in context["served"]]
+            ids += [views.ref("Decision", d["id"]) for d in context["rests_on"]]
+            ids += [views.ref("Step", s) for s in context["steps"]]
+            picked = self._selection(conn, {"highlight": list(dict.fromkeys(ids))})
+        return {
+            **picked,
+            "id": template_id,
+            "question": record.canonical_question,
+            "reading": record.reading,
+            "description": record.template.description,
+            "cypher_text": record.template.text,
+            "parameters": [
+                {"name": p.name, "type": p.type, "owner": p.owner, "property": p.property,
+                 "operator": p.operator, "example": p.example, "fixed": p.fixed}
+                for p in record.parameters
+            ],
+            "trust": record.trust,
+            "trust_reasons": list(record.trust_reasons),
+            "status": record.status,
+            "written_by": record.proposed_by.removeprefix("writer:"),
+            "at": record.at,
+            "usage_count": record.usage_count,
+            "reuse_count": record.reuse_count,
+            "evidence": [
+                {"kind": e.kind, "by": e.by, "note": e.note, "at": e.at,
+                 "says": views.evidence_sentence(e.kind, e.by, e.note)}
+                for e in record.evidence
+            ],
+            "served": [
+                {**s, "params": json.loads(s["params"]) if s["params"] else {}}
+                for s in context["served"]
+            ],
+            "elements": context["elements"],
+            "rests_on": context["rests_on"],
+        }  # fmt: skip
+
+    def _plan(self, query: Mapping[str, str]) -> Any:
+        plan_id = _need(query, "id")
+        with self.reading(query.get("store", "")) as (_, conn):
+            found = _found(lambda: explore.plan(conn, plan_id))
+            out = self._selection(conn, views.plan(found, plan_id))
+        out["cypher"] = explore.STATEMENTS["plan"]
+        out["parameters"] = {"plan_id": plan_id}
+        return out
+
+    def _drift(self, query: Mapping[str, str]) -> Any:
+        with self.reading(query.get("store", "")) as (store, conn):
+            out: dict[str, Any] = explore.drift_record(conn)
+            out["live"] = _live_check(store, conn)
+        ids = [views.ref("SchemaElement", e["key"]) for e in out["retired"] + out["added"]]
+        ids += [views.ref("Template", e["template"]) for e in out["demoted"]]
+        ids += [views.ref("Evidence", e["id"]) for e in out["demoted"]]
+        out["highlight"] = list(dict.fromkeys(ids))
+        return out
+
+    def _node(self, query: Mapping[str, str]) -> Any:
+        label, node_id = views.split_ref(_need(query, "id"))
+        with self.reading(query.get("store", "")) as (_, conn):
+            found = _found(lambda: explore.node(conn, label, node_id))
+            near = [views.ref(n["label"], n["id"]) for n in found["outgoing"] + found["incoming"]]
+            picked = self._selection(conn, {"highlight": [views.ref(label, node_id), *near]})
+        return {
+            **picked,
+            "id": views.ref(label, node_id),
+            "label": label,
+            "name": views.summary(label, found["p"])["name"],
+            "properties": views.properties(found["p"]),
+            "neighbours": [
+                {"id": views.ref(n["label"], n["id"]), "label": n["label"], "type": n["type"],
+                 "out": n["out"], "name": views.summary(n["label"], n["p"])["name"]}
+                for n in found["outgoing"] + found["incoming"]
+            ],
+        }  # fmt: skip
+
+    def _selection(self, conn: Connection, out: dict[str, Any]) -> dict[str, Any]:
+        """Add what a selection touches as its own small graph when the store is too large
+        to be drawn whole (the page then shows that instead of the grouped overview)."""
+        counts = explore.counts(conn)
+        if sum(counts.get(label, 0) for label in explore.DRAWN) > self.max_nodes:
+            out["subgraph"] = views.subgraph(
+                explore.nodes(conn), explore.relationships(conn), out["highlight"]
+            )
+        return out
+
+    def _search(self, query: Mapping[str, str]) -> Any:
+        with self.reading(query.get("store", "")) as (_, conn):
+            rows = explore.search(conn, query.get("q", ""))
+        return {
+            "results": [
+                {"id": views.ref(r["label"], r["id"]), "label": r["label"], "text": r["text"]}
+                for r in rows
+            ]
+        }
+
+
+def _need(query: Mapping[str, str], name: str) -> str:
+    value = query.get(name, "")
+    if not value:
+        raise NotFound(f"missing parameter: {name}")
+    return value
+
+
+def _found(call: Callable[[], Any]) -> Any:
+    try:
+        return call()
+    except ShuttleError as exc:
+        raise NotFound(str(exc)) from None
+
+
+def _live_check(store: StoreRef, ledger: Connection) -> dict[str, Any] | None:
+    """A dry-run drift check of the data graph against this memory store's latest snapshot.
+    Reads only. None when the explorer was not given the data graph."""
+    if store.data is None:
+        return None
+    names = explore.graph_names(ledger)
+    graph = store.graph or (names[0] if len(names) == 1 else store.data.stem)
+    try:
+        data = connect(store.data, read_only=True)
+    except ShuttleError as exc:
+        return {"store": store.data.name, "problem": str(exc)}
+    try:
+        report = drift.check_drift(data, ledger, graph, dry_run=True)
+    except ShuttleError as exc:
+        return {"store": store.data.name, "problem": str(exc)}
+    finally:
+        data.close()
+    return {
+        "store": store.data.name,
+        "graph": graph,
+        "baseline": report.baseline,
+        "changed": report.changed,
+        "added": list(report.added),
+        "removed": list(report.removed),
+        "renames": [{"from": a, "to": b, "overlap": overlap} for a, b, overlap in report.renames],
+        "would_demote": [
+            {"template": d.template_id, "question": d.question, "gone": list(d.gone),
+             "answers": d.answers}
+            for d in report.demoted
+        ],
+    }  # fmt: skip
+
+
+def page() -> bytes:
+    """The shipped page: one HTML file with inline style and script."""
+    return resources.files("shuttle.explorer").joinpath(PAGE).read_bytes()
+
+
+def encode(payload: Any) -> bytes:
+    """JSON for the wire. `<`, `>` and `&` are escaped as well, so no stored text can ever be
+    read as markup, whatever a client does with the response."""
+    text = json.dumps(payload, ensure_ascii=False, default=str)
+    text = text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return text.encode("utf-8")
+
+
+class _Handler(BaseHTTPRequestHandler):
+    server_version = "shuttle-explorer"
+    explorer: Explorer  # set by `make_server`
+
+    def do_GET(self) -> None:  # noqa: N802 (the base class's naming)
+        if not self._local():
+            self._send(HTTPStatus.FORBIDDEN, {"error": "the explorer answers local requests only"})
+            return
+        url = urlsplit(self.path)
+        if url.path in ("/", "/index.html"):
+            self._send(HTTPStatus.OK, page(), "text/html; charset=utf-8")
+            return
+        query = {key: values[-1] for key, values in parse_qs(url.query).items()}
+        try:
+            payload = self.explorer.get(url.path, query)
+        except NotFound as exc:
+            self._send(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+        except ShuttleError as exc:
+            self._send(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": " ".join(str(exc).split())})
+        else:
+            self._send(HTTPStatus.OK, payload)
+
+    def _refuse(self) -> None:
+        self.send_response(HTTPStatus.METHOD_NOT_ALLOWED)
+        self.send_header("Allow", "GET")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_HEAD = _refuse  # noqa: N815
+
+    def _local(self) -> bool:
+        """Refuse a request whose Host is not this machine (a page elsewhere pointing a name
+        at 127.0.0.1 must not be able to read the store through the browser)."""
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+        return host in (HOST, "localhost")
+
+    def _send(self, status: HTTPStatus, body: Any, kind: str = "application/json") -> None:
+        data = body if isinstance(body, bytes) else encode(body)
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return  # quiet: the terminal shows only the address
+
+
+def make_server(explorer: Explorer, port: int = 8765) -> ThreadingHTTPServer:
+    """A server for `explorer` on 127.0.0.1:`port` (0 picks a free port). Not started."""
+    handler = type("Handler", (_Handler,), {"explorer": explorer})
+    try:
+        server = ThreadingHTTPServer((HOST, port), handler)
+    except OSError as exc:
+        raise ShuttleError(
+            f"could not listen on {HOST}:{port} ({exc.strerror or exc}); pass another --port"
+        ) from None
+    server.daemon_threads = True
+    return server

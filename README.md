@@ -53,6 +53,19 @@ pairs chosen for the demo: an illustration, not a benchmark; reproduce with
 the memory store so you can look at it (`uv run shuttle plan list --ledger DIR/memory.rl`).
 A shot list for a two-minute recording is in [docs/demo-script.md](docs/demo-script.md).
 
+## Explore the memory graph
+
+```sh
+uv run shuttle ui --demo        # or: uv run shuttle ui --ledger DIR/memory.rl --store company.rl
+```
+
+This replays the recorded demo into a temporary memory store and opens a read-only explorer
+on `http://127.0.0.1:8765`: the memory graph, what each ask cost, why an answer was given,
+what a schema element reaches, and what a schema change demoted. It is one static page served
+by the Python standard library (no build, no network, no model call).
+
+![The explorer showing why an answer was served from a stored query](docs/explorer.png)
+
 ## Run it live with your own keys
 
 ```sh
@@ -605,6 +618,8 @@ scripted provider only.
 - `src/shuttle/demo/`: the synthetic data generator, `scenario.py` (the nine demo steps) and
   `recording.py` (replay, live, record); `cli_demo.py`: `demo run`, `demo record`, `doctor`.
 - `data/demo/`: the demo script and the recorded run.
+- `src/shuttle/explorer/`: the visual explorer (`server.py`, pure `views.py`, the one-file
+  page `index.html`); its Cypher is in `graph/explore.py`; `cli_ui.py`: `shuttle ui`.
 - `src/shuttle/grammar/`: the optional slot grammar (plan, pure compiler, decision rounds).
 - `src/shuttle/plan/`: compound questions (decompose, run, replay, scoring); `cli_plans.py`:
   their commands. `src/shuttle/retrieve.py`: the optional hybrid shortlist.
