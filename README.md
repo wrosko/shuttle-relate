@@ -37,8 +37,8 @@ uv run shuttle doctor          # which keys are set (never their values), demo s
 
 `demo run` makes no network call and needs no key. It runs the real pipeline on a synthetic
 company graph (5,098 nodes) against a new, empty memory store. Every model call is served
-from a recording in `data/demo/` (14 decision calls and 4 writer calls, with their original
-cost and latency). Each step is compared with the recorded result; a difference, or a call the
+from a recording in `data/demo/` (16 decision calls and 6 writer calls, recorded live with
+schema notes on, with their original cost and latency). Each step is compared with the recorded result; a difference, or a call the
 recording lacks, is printed and the command exits non-zero. `--json` prints the run as one
 JSON object; `--workdir DIR` keeps the memory store so you can look at it.
 
@@ -50,14 +50,14 @@ What the nine steps show:
 | 2 | A paraphrase with another value. Served from the stored template: no writer call. Cost and model time are shown beside step 1. |
 | 3 | An ambiguous question. The writers read it differently, so both readings come back. The calling agent picks one with `resolve`. Asked again, it is served from the registry at trust `high`. |
 | 4 | A question the graph cannot answer. Refused before any writer is paid, with the reason. |
-| 5 | A compound question. Split into a plan whose steps are answered from the stored template. Asked again, it makes no model call. |
+| 5 | A compound question. Split into a plan whose steps are answered from the stored template. Asked again here, it makes no model call because the registry has not changed; in the measured run with writers adding templates, a repeated compound question made about two decision calls. |
 | 6 | `why` for one answer: its decisions, template, evidence, schema elements and plans, from one path query. |
-| 7 | A property is renamed on a copy of the graph. `drift` detects it, infers the rename from sampled values and demotes the template that used it. The earlier question is then refused instead of served stale. |
+| 7 | A property is renamed on a copy of the graph. `drift` detects it, infers the rename from sampled values and demotes the template that used it. The earlier question is then refused instead of served stale; asked with the writers on, they write a new query on the renamed property. |
 | 8 | One decision is corrected. A path query finds the two past answers that rested on it, and both are recomputed with no model call. Nothing is deleted. |
 | 9 | Totals for first asks against repeats, and a replay of the whole memory store with zero model calls. |
 
-In the recorded run the three first asks took 13 model calls, $0.0122 and 13.6 s of model
-time. Asked again, the same three took 2 model calls, $0.00015 and 0.8 s. This is one run of
+In the recorded run the three first asks took 13 model calls, $0.0135 and 13.6 s of model
+time. Asked again, the same three took 3 model calls, $0.00023 and 0.9 s. This is one run of
 three question pairs chosen for the demo: an illustration, not a benchmark. Reproduce it with
 `uv run shuttle demo run` (step 9 prints the table).
 
@@ -126,16 +126,23 @@ uv run shuttle demo run --mode live
 | Decisions: which template, which parameter values, can the graph answer this, does the result answer the question, which store, how a compound question splits | OpenRouter Decisions API | `google/gemini-decision-1` | `OPENROUTER_API_KEY` |
 | Query writers, called only when no stored template answers | Anthropic API | `claude-opus-5-5` and, independently, `claude-haiku-5-5` | `ANTHROPIC_API_KEY` |
 
+A cheaper writer pair is one setting away: `SHUTTLE_WRITERS=cheap` uses `claude-haiku-5-5`
+twice, the second call with reworded instructions. Measured on the same 150 cold-start
+questions (one run each): $0.0011 against $0.0047 per question, 111 against 119 right, and 26
+against 14 answers scored wrong at medium trust, because one model agreeing with itself is
+weaker evidence than two models agreeing. The default pair stays the default.
+
 shuttle finds `.env` from any working directory. `SHUTTLE_ENV_FILE` points at a file
 elsewhere, and `~/.shuttle/.env` also works. Live mode prints the resolved configuration
 first. A missing key is one line that names the variable.
 
 Expected cost. A question the registry answers costs one to three decision calls; measured
 means were $0.00016 to $0.00061 per question (see [Measured results](#measured-results)). A
-first-time question that the writers answer cost about $0.0055 in the demo. The recorded
-demo's 18 model calls cost $0.0127 in total. A first live run also pays one prompt-cache write
-of about 7,400 tokens per writer model, because the recorded writer calls read the cache. The
-cost and duration of a cold live demo run have not been measured yet.
+first-time question that the writers answer cost about $0.0055 in the demo, and $0.0080 on
+average over the 96 writer-answered questions of the measured cold start. A live demo run from
+a fresh clone made 23 model calls and cost $0.0211 in 24 s, with the Anthropic prompt cache
+still warm from a recording minutes earlier; cold, the same calls cost $0.0599, most of it one
+prompt-cache write per writer model.
 
 Live output differs from the recording wherever a model answers differently. The step that
 expects an ambiguous question fails plainly if the writers happen to agree.
@@ -287,37 +294,47 @@ How targets, read-only SQL, the schema map and cross-store plans work is in
 
 ## Measured results
 
-Each row is one run on 2026-12-09. Nobody checked answers by hand: scoring compares result
-rows with the rows of a gold query on the same store. Definitions, full tables and every
+Each row is one run on 2026-12-09. Scoring compares result rows with the rows of a gold
+query on the same store. No person checked answers by hand; 69 answers were checked by one
+rater that was itself a model (see the table). The headline scorer ("required columns") asks
+that the answer hold the values of the gold columns the question asks for. Definitions, full tables and every
 caveat are in [docs/measurements.md](docs/measurements.md). The single-store, SQL and
 cross-store question sets are in `data/`; the compound question sets and the public benchmark
 graphs are not in this repository.
 
 | What | Result | n | Reproduce | Caveat |
 | --- | --- | --- | --- | --- |
-| Demo: first asks against repeats | 13 calls, $0.0122, 13.6 s of model time against 2 calls, $0.00015, 0.8 s | 3 question pairs, 1 run | `uv run shuttle demo run` | questions chosen for the demo |
-| Registry, company graph, test split | 203 of 292 correct (69.5%), 0 silently wrong, 20 of 20 unanswerable refused, $0.00061 per question | 292 | `scripts/eval.py` | templates are the gold queries of other paraphrases |
+| Demo: first asks against repeats | 13 calls, $0.0135, 13.6 s of model time against 3 calls, $0.00023, 0.9 s | 3 question pairs, 1 run | `uv run shuttle demo run` | questions chosen for the demo |
+| Live demo from a fresh clone | every step ok, 23 model calls, $0.0211, 24 s | 1 run | `uv run shuttle demo run --mode live` | prompt cache warm; cold, the same calls cost $0.0599 |
+| Cold start with writers, empty registry, company test split | 221 of 282 right (78.4%) on the required-columns scorer, 233 (82.6%) if a caller picks the first reading of an ambiguous question; exact 26.6%, overlap 86.5%; 20 of 20 unanswerable refused; $0.0040 per question, median 1.3 s | 282 | `scripts/stream.py` | the rule that two results agree when they differ only in columns shown was set after seeing 51 of these questions |
+| Learning curve of that run | registry hits 0% in questions 1-25, 56% in 76-100, 80% in 176-200; cost per question $0.0077 falling to $0.0022 | 282 | same | new shapes keep arriving, so the share drops again at the end |
+| Same questions asked again | 226 of 282 right (80.1%); 244 from the registry, 6 to the writers; $0.00031 per question, median 0.02 s | 282 | same | 39 answers scored wrong at medium trust are served again |
+| Held-out paraphrases, other values | 37 of 50 (74%) reused a stored template, 32 of those 37 right (86.5%); 12 went to the writers again | 50 | same | generated paraphrases, 3 to 4 per shape |
+| Answers scored wrong at medium trust, hand-checked | of 39: 1 wrong, 4 another defensible reading, 28 right but presented differently, 6 scorer or gold artefacts; of 30 scored right: 29 right | 69 | answers from the run above | one rater, itself a model (no person checked) |
+| Cheaper writers (`SHUTTLE_WRITERS=cheap`: haiku + haiku, alternate prompt) | 111 of 150 right against 119 for the default pair; $0.0011 against $0.0047 per question; 26 against 14 scored wrong at medium trust | 150 | `scripts/stream.py --sample 150 --primary claude-haiku-5-5 --second claude-haiku-5-5 --second-prompt alternate` | agreement of one model with itself is weaker evidence; one run |
+| Schema notes on against off | no measurable effect on a graph with clear names: 80 against 83 right (86 against 85 with the first reading picked); 11 against 7 ambiguous | 100 | `scripts/stream.py --sample 100`, with `SHUTTLE_SCHEMA_NOTES=off` | untested on cryptic names; one run each |
+| Registry only, company graph, test split | 203 of 292 correct (69.5%), 0 silently wrong, 20 of 20 unanswerable refused, $0.00061 per question | 292 | `scripts/eval.py` | templates are the gold queries of other paraphrases |
 | The same, on questions of registered shapes | 92.7% correct | 219 | same | same |
-| Cold start with writers (empty registry) | 26 answered by writers, 12 from the registry, 6 ambiguous, 7 refused; exact 21.6%, lenient 47.1%, overlap 68.6%; $0.0045 per question | 51 | `scripts/stream.py` | stopped at 51 of 282 questions (writer account limit); the agreement rule was changed after seeing them |
-| Same questions asked again | $0.0005 per question (from $0.0045), median latency 0.6 s (from 4.5 s) | 23 | same | first 23 only |
 | Answerability decision | 31 of 32 unanswerable questions refused before a writer is called; about 8 of 451 answerable ones refused wrongly | 483 | same | threshold chosen on the dev split |
-| Compound questions | 40 of 40 routed to the gold templates; 85 of 92 gold lookups returned; second pass 0 model calls, $0 | 40 | `scripts/compound_eval.py` | registry seeded with gold queries; writers and proposer off; question files not included |
+| Compound questions, proposer and writers on | 89 of 92 gold lookups returned, 39 of 40 complete, $0.0056 per question; a repeated compound question made about two decision calls (2.15 on average, $0.0020) | 40 | `scripts/compound_eval.py --proposer --writer` | registry seeded with gold queries; templates the writers add change the routing state, so a repeat pays again; question files not included |
+| Compound questions, writers off | 40 of 40 routed to the gold templates; 85 of 92 gold lookups returned; repeats made no call only because the registry never changed | 40 | `scripts/compound_eval.py` | registry seeded with gold queries; question files not included |
 | Schema drift | 1 rename inferred (overlap 100%), 8 of 73 templates demoted, a high-trust question refused afterwards | 1 store, 1 hand-made change | `uv run shuttle drift` | one change |
-| Two stores: SQL-only questions through `ask` | 44 of 45 right, 0 wrong (37 of 45 before the fallback for "several") | 45 | `scripts/sql_eval.py` | the fallback is exercised by 7 questions |
-| Two stores: cross-store questions | 20 of 20 right plans and joined rows, through the plan runner and through `ask`; asked again, no model call | 20 | same | 5 question shapes |
+| Two stores, SQL-only questions, gold templates seeded | 44 of 45 right, 0 wrong | 45 | `scripts/sql_eval.py` | the fallback for "several" is exercised by 7 questions |
+| Two stores, SQL written by the writers, nothing seeded | 37 of 45 right, 3 wrong, 5 unanswered; asked again 38 right, all from the registry | 45 | `scripts/sql_eval.py --writer` | |
+| Two stores, cross-store questions, gold templates seeded | 20 of 20 right plans and joined rows | 20 | `scripts/sql_eval.py` | 5 question shapes |
+| Two stores, cross-store questions, **nothing seeded** (writers on) | **0 of 20 right** through the plan runner; through `ask`, 5 answered from one store (3 scored right), 15 unanswered | 20 | `scripts/sql_eval.py --writer` | cause: the plan runner only uses stored templates and does not ask the writers for a missing step; the SQL questions register finance templates only, so no graph-side step exists |
+| Public graph (northwind), whole loop | 12 of 30 exactly right, 25 by the writers; asked again, same accuracy at $0.00004 per question | 30 | `scripts/stream.py` | exact scorer only; graph not included |
 | Public graphs (movies, northwind, nba), registry only | 0 to 10% correct | 30 each | `scripts/eval.py` | reuse is rare without recurring questions; graphs not included |
 
-Not measured yet, all waiting on live writer runs (the Anthropic account used here reached
-its usage limit); the commands are in [docs/measurements.md](docs/measurements.md#waiting-on-live-writer-runs):
+Not measured: the prose synthesis of a compound answer, and questions from real users.
 
-- the cold start on all 282 test questions, the held-out paraphrase pass, and the 51 + 23
-  questions again after the accuracy fixes;
-- a public graph through the whole loop;
-- sub-questions written by the proposer and the writers, and the prose synthesis;
-- a query rewritten by the writers after a schema change;
-- the demo recorded with schema notes;
-- SQL written by the writers;
-- the cost and duration of a cold live demo run.
+**Interim, partial: a head-to-head with an agent in the loop.** A separate head-to-head
+harness (an agent driven by `claude-haiku-5-5`, the small company graph, one run, still in
+progress) currently shows the baseline agent writing its own Cypher at **88.6% strict
+(n = 70) and $0.0017 per question**, against an agent using shuttle from an empty memory at
+**81.4% (n = 70) and $0.0154 per question**. On this comparison shuttle is so far less
+accurate and about nine times as expensive per question. These figures are not final and will
+be replaced when that run completes; the harness is not in this repository.
 
 ## AI tools used
 
@@ -332,15 +349,25 @@ its usage limit); the commands are in [docs/measurements.md](docs/measurements.m
 
 - Two writers agreeing approves a shared reading, not a correct one. Both can make the same
   mistake. The reading is returned with every answer so the caller can check it.
-- Paying once is the aim, not a guarantee: in the measured second pass 3 of 23 repeated
-  questions still went to the writers and 2 were still ambiguous.
+- Paying once is the aim, not a guarantee: asked a second time, 6 of 282 questions still went
+  to the writers and 11 were still ambiguous; with the proposer and writers on, a repeated
+  compound question still makes new decision calls.
+- An approved wrong answer is served again. In the cold start 39 answers were scored wrong at
+  medium trust (a model's hand-check found 1 of them truly wrong and most of the rest right
+  but shown differently); all were served again at medium. Trust `medium` means two writers
+  agreed, nothing more.
+- Cross-store questions need a stored template on each side. The plan runner does not ask the
+  writers for a missing step, so with nothing seeded 0 of 20 cross-store questions were
+  answered right (20 of 20 with gold templates seeded).
+- Schema notes had no measurable effect on the demo graph, whose names are already clear; they
+  are untested on a graph with cryptic names.
 - Reuse depends on questions that recur. On public benchmark questions with no paraphrases the
   registry rarely applies.
 - A stored template keeps the reading written for its first question, so a reused answer's
   reading names the original values. The parameters shown are the ones used.
 - One `.rl` file admits one open connection, used from the thread that opened it: one process
   per memory store, one call at a time.
-- The second store is SQLite only. SQL written by the writers has not been measured live.
+- The second store is SQLite only.
 - The demo data is synthetic. The evaluation sets are generated paraphrases, not real users'
   questions.
 - The decision model is non-deterministic across runs. Every reported number is a single run.

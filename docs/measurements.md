@@ -1,10 +1,13 @@
 # Measurements
 
-Every number here comes from one run on 2026-12-09, unless a section says otherwise. Nobody
-checked answers by hand: scoring is an automatic comparison of result rows with the rows of a
-gold query on the same store, never of query text. Model calls in the scripts go through an
-on-disk cache outside the repository with a hard spend cap, so a re-run with the same cache
-costs nothing for calls already made.
+Every number here comes from one run on 2026-12-09, unless a section says otherwise. Scoring
+is an automatic comparison of result rows with the rows of a gold query on the same store,
+never of query text. No person checked answers by hand. One hand-check pass (69 answers of the
+live cold start, below) was done by a single rater that was itself a model (Claude Sonnet,
+given the question, the gold query and rows, and the served query, reading and rows); treat
+it as a second opinion on the scorer, not as human review. Model calls in the scripts go
+through an on-disk cache outside the repository with a hard spend cap, so a re-run with the
+same cache costs nothing for calls already made.
 
 What is in the repository and what is not:
 
@@ -19,40 +22,36 @@ What is in the repository and what is not:
 Paths below assume `uv run shuttle demo setup` has built `data/company.rl` and
 `data/finance.sqlite`.
 
-## Waiting on live writer runs
-
-These need the query writers (Anthropic `claude-opus-5-5` and `claude-haiku-5-5`). The
-Anthropic account used for this project reached its usage limit during the cold-start run, so
-none of them has run yet:
-
-- `TODO(measure)` Cold start on all 282 test-split questions (only the first 51 ran), the
-  held-out paraphrase pass, and the same 51 + 23 questions again after the accuracy fixes:
-  `uv run python scripts/stream.py --store data/company.rl --questions data/questions.jsonl --split test --cache-dir ~/.cache/shuttle-stream --out-dir results/test`
-  (add `--sample 51 --phases cold,again` for the 51 + 23 re-run, and
-  `--primary claude-haiku-5-5 --second-prompt alternate` for the cheaper pair).
-- `TODO(measure)` A public graph through the whole loop (30 northwind questions; the store and
-  questions are not in the repository).
-- `TODO(measure)` Sub-questions written by the proposer and the writers on compound questions,
-  and the prose synthesis: add `--proposer --writer --generate-cache ~/.cache/shuttle-eval/compound-generations.jsonl`
-  to the `compound_eval.py` command below.
-- `TODO(measure)` A query rewritten by the writers after a schema change: set
-  `"rewrite": true` under `drift` in `data/demo/script.json`, then `uv run shuttle demo record`.
-- `TODO(measure)` The demo with schema notes: set `"schema_notes": "../company.schema-notes.toml"`
-  in `data/demo/script.json`, then `uv run shuttle demo record`.
-- `TODO(measure)` SQL written by the writers (their agreement and the repair turn):
-  `uv run shuttle ask --store data/company.rl --sql data/finance.sqlite --ledger results/m.rl --target finance "Which payment method brought in the most money in March 2026?"`.
-- `TODO(measure)` Cost and duration of a cold live demo run:
-  `uv run shuttle demo run --mode live`.
-
-## The demo recording
+## The demo recording and a live run
 
 `uv run shuttle demo run` replays one recorded run (`data/demo/`, recorded 2026-12-09 with
-`uv run shuttle demo record --cached-writers`): 14 decision calls and 4 writer calls, $0.0127
-in all at the original prices. The three first asks took 13 model calls, $0.0122 and 13.6 s of
-model time; asked again, the same three took 2 model calls, $0.00015 and 0.8 s. n = 1 run of
-three question pairs chosen for the demo: an illustration, not a benchmark. The writer
-responses are real `claude-opus-5-5` and `claude-haiku-5-5` outputs from the cold-start run
-below, served from its response cache to byte-identical prompts (see `data/README.md`).
+`uv run shuttle demo record`: live writers, schema notes on, and the writers' rewrite after
+the schema change on): 16 decision calls and 6 writer calls, $0.0605 in all at the original
+prices, prompt-cache writes included. The three first asks took 13 model calls, $0.0135 and
+13.6 s of model time; asked again, the same three took 3 model calls, $0.00023 and 0.9 s.
+After the rename in step 7 the writers wrote a new query on the renamed property (2 decision
+and 2 writer calls, $0.046, most of it one prompt-cache write for the changed schema). n = 1
+run of three question pairs chosen for the demo: an illustration, not a benchmark.
+
+What changed in the script for this recording, and why: with the schema notes on, the two
+writers agreed on the earlier ambiguous question ("Who has no live subscription at the
+moment?"), which had been ambiguous in the cold-start run below, so step 3 failed. The step
+now asks "Size up the portfolio of customer success manager Isana Wexlmere.", which was
+ambiguous in the cold-start run and again when recorded. Its two readings are close (both
+summarise the portfolio; one also lists the customers). Whether a given question comes back
+ambiguous is not stable from one call to the next, so the live demo's step 3 can fail.
+
+Live mode from a fresh clone (`git clone`, `uv sync`, `uv run shuttle demo setup`, keys in
+`.env`, `uv run shuttle demo run --mode live`), 2026-12-09, n = 1: every step ok, 23 model
+calls, $0.0211 by the run's own count, 24 s wall clock. The Anthropic prompt cache was
+probably still warm from the recording made minutes earlier. A cold first run also pays one
+prompt-cache write per writer model: the first recording attempt, cold, cost $0.0599 for the
+same calls.
+
+```sh
+uv run shuttle demo record            # live, both keys; calls cached in ~/.cache/shuttle-demo
+uv run shuttle demo run --mode live   # live, uncached; prints what it spent at the end
+```
 
 ## Registry matching (single store, no writer)
 
@@ -117,46 +116,173 @@ line) into the generator rung, so `--order registry,generator` can be measured t
 
 ## The whole loop: registry, writers, refusal
 
-**This run is incomplete**: the Anthropic account reached its usage limit after 51 of the 282
-cold-start questions, so everything below about writers is n = 51 or less, and the held-out
-paraphrase pass and the northwind sample did not run.
+`scripts/stream.py` starts with an empty memory store and asks the company test split in a
+seeded order (seed 7), then asks the same questions again, then held-out paraphrases, then the
+unanswerable questions of the other split. Writers: `claude-opus-5-5` + `claude-haiku-5-5`,
+agreement mode, same prompt (the default pair); decisions: `google/gemini-decision-1`; schema
+notes on (`data/company.schema-notes.toml`, picked up beside `data/company.rl`). One run,
+2026-12-09, all 282 cold-start questions (the earlier run stopped at 51 on the writer account
+limit; it is superseded by this one).
 
-`scripts/stream.py` starts with an empty registry and asks the company test split in a seeded
-order (writers `claude-opus-5-5` + `claude-haiku-5-5`, agreement mode), then asks the same
-questions again. An ambiguous outcome is resolved by a stand-in caller that always picks the
-primary writer's reading (a stand-in is not a caller: it approves nothing). Three scores,
-strictest first: **exact** (rows equal the gold rows), **lenient** (equal after dropping
-columns from one side), **overlap** (same number of rows and one column in common: the same
-things were found, shown differently). The gold queries choose columns and limits the
-questions do not state, so exact understates and overlap overstates.
+An ambiguous outcome is counted three ways: **unresolved** (not an answer: wrong), **stand-in**
+(a stand-in caller always picks the primary writer's reading; a stand-in approves nothing) and
+**oracle** (right if either reading is right). Scorers, strictest first: **exact** (rows equal
+the gold rows), **lenient** (equal after dropping columns from one side), **required** (the
+headline: the answer holds the values of the gold columns the question asks for, extra columns
+allowed; per-shape lists in `data/questions.required.json`), **overlap** (same number of rows
+and one column in common). A refused unanswerable question counts as right everywhere.
 
-| phase | n | registry / writer / ambiguous / refused | exact | lenient | overlap | answered and not overlap, by trust | cost / question | latency median / p95 |
+| phase | n | registry / writers / ambiguous / refused | required: unresolved / stand-in / oracle | exact | lenient | overlap | cost / question: mean, median, p95 | latency median / p95 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| cold start, questions 1-51 | 51 (46 answerable) | 12 / 26 / 6 / 7 | 11 (21.6%) | 24 (47.1%) | 35 (68.6%) | medium 2, high 1 | $0.0045 | 4.5 / 7.8 s |
-| same questions again, first 23 | 23 (20 answerable) | 13 / 3 / 2 / 5 | 4 | 8 | 14 | medium 2 | $0.0005 | 0.6 / 0.9 s |
+| cold start | 282 (262 answerable) | 146 / 96 / 19 / 21 | **221 (78.4%)** / 233 (82.6%) / 235 (83.3%) | 75 / 79 / 79 | 181 / 188 / 190 | 244 / 259 / 261 | $0.0040, $0.0012, $0.0099 | 1.28 / 8.81 s |
+| same questions again | 282 | 244 / 6 / 11 / 21 | **226 (80.1%)** / 234 (83.0%) / 236 (83.7%) | 79 / 81 / 81 | 190 / 195 / 197 | 252 / 260 / 262 | $0.00031, $0, $0.0016 | 0.02 / 0.94 s |
+| held-out paraphrases | 50 (all answerable) | 37 / 12 / 1 / 0 | **43 (86.0%)** / 44 / 44 | 13 | 31 | 47 / 48 / 48 | $0.0034, $0.0016, $0.0103 | 1.04 / 7.55 s |
+| unanswerable, other split | 12 | 0 / 0 / 0 / 12 | 12 of 12 refused | | | | $0.0031 mean | 0.82 / 6.30 s |
 
-Learning curve of the cold phase: questions 1-25, registry hits 8%, $0.0050 per question;
-questions 26-50, registry hits 36%, $0.0043. Refusals: all 5 unanswerable questions in the
-prefix, and 2 answerable ones (false refusals by the answerability decision). Of the first 51
-questions 20 were ambiguous under exact-table agreement; 14 of those differed only in the
-columns shown, which is why agreement now accepts that (6 ambiguous, 11.8%). That rule was
-chosen after seeing these 51 test questions, so its figures are not held out. In the second
-pass 3 of 23 repeated questions still went to the writers and 2 were still ambiguous. Writer
-token use: 99.5% of input tokens were cache reads.
+By path, cold start (required scorer): registry 124 of 146 right (84.9%, mean $0.0010, median
+0.83 s); writers 77 of 96 (80.2%, mean $0.0080, median 5.4 s); ambiguous 19 (the stand-in's
+pick right in 12, either reading right in 14); refused 21: all 20 unanswerable questions of
+the split, and 1 answerable question refused wrongly. Same questions again: registry 202 of
+244, writers 4 of 6, ambiguous 11 (an ambiguous question stays ambiguous until a real caller
+resolves it; the stand-in does not approve).
 
-The answerability decision alone, on all 483 questions (threshold 0.35, chosen on the dev
-split): 31 of the 32 unanswerable questions are refused before any writer is called; about 8
-of 451 answerable ones are refused wrongly. The remaining unanswerable question goes to the
-writers, whose own refusal was not measured.
+By trust (answered questions, required scorer): cold start, medium 200 right and 39 wrong of
+239, low 1 of 3, high none (high needs a caller's choice, a person's approval, or three
+checked reuses). Asked again: high 7 of 7 right, medium 199 right and 43 wrong of 242, low 0
+of 1. All 39 cold-start answers scored wrong at medium trust were served again, still at
+medium: a wrong approved template keeps being served until something contradicts it. The 4
+more on the second pass were questions served from a template approved later in the stream
+(Q0005, answered right by the writers in the cold start; Q0083, Q0243 and Q0246, ambiguous in
+the cold start).
+
+Learning curve of the cold start (registry hits by position in the stream, 25 questions per
+bin): 0%, 28%, 44%, 56%, 60%, 56%, 60%, 80%, 76%, 68%, 48%, 29% (last 7). Cost per question
+fell from $0.0077 in the first 25 to $0.0022 to $0.0026 in questions 176-250, and rose again
+at the end, where shapes not seen before appear. Writer token use: 98.9% (opus) and 98.7%
+(haiku) of input tokens were prompt-cache reads.
+
+Hand-check of the cold start (one rater, a model, see the top of this page): every answer
+scored wrong at medium trust (39) and a random 30 scored right.
+
+| scored | right | right, presented differently | defensible other reading | wrong | scorer or gold artefact |
+| --- | --- | --- | --- | --- | --- |
+| wrong at medium trust (39) | 0 | 28 | 4 | 1 | 6 |
+| right, random (30) | 29 | 1 | 0 | 0 | 0 |
+
+"Presented differently": MRR where the question says revenue (the reading says so), a count
+instead of a list, a missing side column (service, version, renewal date), top 10 where the
+question says five, a gold query capped at 20 or 30 rows. Defensible other readings: due date
+for issue date (Q0061), Enterprise as the plan tier (Q0085), "how big" as headcount (Q0001),
+"open" as status open only (Q0118). Artefacts: the required columns include a column the
+question does not ask for (Q0007, Q0235, Q0236; Q0060, Q0063 and Q0066 ask for a total and the
+scorer also wants an invoice count). The one wrong answer: Q0087 drops the "active"
+subscription filter the question states. The rater also noted readings that do not match the
+query served: a reused template's reading names the values of the question it was written for
+(a known limitation), and in one case (Q0080) the reading claims a status filter the query
+lacks.
+
+The cold-start answers scored wrong at medium trust (required scorer), by id: Q0001, Q0007,
+Q0060, Q0061, Q0063, Q0066, Q0079, Q0080, Q0082, Q0085, Q0086, Q0087, Q0089, Q0107, Q0118,
+Q0157, Q0158, Q0160, Q0161, Q0172, Q0188, Q0190, Q0234, Q0235, Q0236, Q0237, Q0240, Q0242,
+Q0244, Q0245, Q0247, Q0248, Q0368, Q0385, Q0386, Q0388, Q0389, Q0420, Q0423 (18 of the 39 do
+not even overlap the gold). No answer was served at high trust in the cold start; none of the
+7 served at high trust on the second pass was scored wrong.
+
+### Held-out paraphrases: does reuse hold?
+
+The 50 held-out paraphrases are worded differently from every cold-start question and carry
+other parameter values (another customer, team, region, date window). Every one of their 50
+shapes had been answered in the cold start. 37 (74%) were served from a stored template with
+no writer call, and 32 of those 37 (86.5%) were right on the required scorer; 12 (24%) went to
+the writers again (no stored template was accepted as a match) and 11 of those were right; 1
+was ambiguous. The 5 reused answers scored wrong (Q0024, Q0110, Q0191, Q0249, Q0426) were not
+hand-checked.
+
+What this shows: on this synthetic set, three quarters of the paraphrases with new values
+reuse what the writers wrote, at the same accuracy as the writers themselves (86.5% against
+80.2%), for about a fifth of the cost ($0.0015 against $0.0086 per question on those two
+paths). A quarter still pay the writers. It does not show that this holds for real users'
+questions: the paraphrases are generated, 3 to 4 per shape.
+
+### Cheaper writers: haiku + haiku with the alternate prompt
+
+The first 150 questions of the same seeded order, cold start, each pair once from an empty
+memory store (the default pair's row is the first 150 of the run above):
+
+| writers | n | required: unresolved / stand-in / oracle | exact | overlap | went to writers | writers agreed | ambiguous | scored wrong at medium trust | cost / question | latency median / p95 | writer path median |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| opus + haiku, same prompt (default) | 150 | 119 / 128 / 128 | 25 | 116 | 78 | 64 (82%) | 14 | 14 | $0.0047 | 3.54 / 9.45 s | 5.9 s |
+| haiku + haiku, alternate second prompt | 150 | 111 / 113 / 115 | 20 | 116 | 76 | 69 (91%) | 7 | 26 | $0.0011 | 3.21 / 9.05 s | 6.2 s |
+
+The cheap pair costs about a quarter as much per question and agrees more often, but its
+agreement is weaker evidence: it served almost twice as many answers scored wrong at medium
+trust (26 against 14, not hand-checked) and is 8 questions lower on the headline. Two calls
+to one model agree on the same mistakes more often than two different models. The default
+pair stays the default; the cheap pair is available as `SHUTTLE_WRITERS=cheap` for callers
+who accept that trade-off.
+
+### Schema notes on and off
+
+The first 100 questions of the same order, cold start, default pair, from an empty memory
+store; notes on is the first 100 of the run above, notes off is one run with
+`SHUTTLE_SCHEMA_NOTES=off`:
+
+| schema notes | n | required: unresolved / stand-in / oracle | exact | overlap | went to writers | writers agreed | ambiguous | scored wrong at medium trust | cost / question | latency median / p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| on | 100 | 80 / 86 / 86 | 14 | 77 | 59 | 48 | 11 | 6 | $0.0051 | 4.14 / 10.34 s |
+| off | 100 | 83 / 85 / 85 | 16 | 81 | 63 | 56 | 7 | 8 | $0.0049 | 4.57 / 8.83 s |
+
+No measurable effect on a graph with clear names: the arms differ by 3 questions or fewer on
+every accuracy figure, one run each. With notes on, 4 more questions came back ambiguous.
+Untested on a graph with cryptic names, where notes would be expected to matter most. The notes
+are kept on (they cost nothing measurable and the demo uses them), but this run does not show
+that they help.
+
+### A public graph through the whole loop: northwind
+
+30 questions sampled (seed 7) from the text2cypher northwind set, from an empty memory store,
+default pair, then the same 30 again. The store and questions are not in this repository.
+There are no required-column lists for this set, so the headline scorer falls back to exact.
+
+| phase | n | registry / writers / ambiguous / refused | exact: unresolved / oracle | lenient | overlap | cost / question | latency median / p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| cold start | 30 | 2 / 25 / 3 / 0 | 12 (40%) / 13 | 16 | 18 | $0.0056 | 5.08 / 7.49 s |
+| same questions again | 30 | 27 / 0 / 3 / 0 | 12 / 13 | 16 | 18 | $0.00004 | 0.01 / 0.68 s |
+
+The writers answered 12 of 25 exactly right; both registry hits in the cold start were a
+stored template reused for a question it did not answer (scored wrong). 15 of 27 answers
+served at medium trust are scored wrong by exact rows (not hand-checked; benchmark gold
+chooses columns and limits the questions do not state). Registry only, earlier: 0 of 30. The
+second pass shows what the loop buys on a public graph: the same accuracy, paid once.
+
+```sh
+uv run python scripts/stream.py --store northwind.rl --questions northwind-questions.jsonl --split all \
+    --sample 30 --phases cold,again --cache-dir ~/.cache/shuttle-stream --out-dir results/northwind
+```
 
 ```sh
 # the loop: cold start, second pass, held-out paraphrases, remaining unanswerable questions
 uv run python scripts/stream.py --store data/company.rl --questions data/questions.jsonl --split test \
     --cache-dir ~/.cache/shuttle-stream --out-dir results/test
+# cheaper pair, first 150 of the same order
+uv run python scripts/stream.py --store data/company.rl --questions data/questions.jsonl --split test \
+    --sample 150 --phases cold --primary claude-haiku-5-5 --second claude-haiku-5-5 \
+    --second-prompt alternate --cache-dir ~/.cache/shuttle-stream --out-dir results/cheap
+# schema notes off, first 100
+SHUTTLE_SCHEMA_NOTES=off uv run python scripts/stream.py --store data/company.rl \
+    --questions data/questions.jsonl --split test --sample 100 --phases cold \
+    --cache-dir ~/.cache/shuttle-stream --out-dir results/notes-off
 # the same from the caches only (no writer call; stops at the first uncached prompt)
 uv run python scripts/stream.py --store data/company.rl --questions data/questions.jsonl --split test \
     --cache-dir ~/.cache/shuttle-stream --cached-only
 ```
+
+Costs: the cold start of 282 questions cost $1.13 in all, the second pass $0.087, the
+paraphrases $0.17. The answerability decision alone, on all 483 questions (threshold chosen on the
+dev split, measured before this run): 31 of the 32 unanswerable questions are refused before
+any writer is called; about 8 of 451 answerable ones are refused wrongly. In this run 32 of
+32 unanswerable questions asked were refused and 1 of 262 answerable cold-start questions was
+refused wrongly.
 
 ## Compound questions
 
@@ -192,6 +318,47 @@ produced extra lookups (3 questions), a refused sub-question in the four "genera
 features" questions, one date boundary filled a day off, and two other questions with a
 refused step. The causes were not analysed further.
 
+### The same with the proposer and the writers on
+
+The same 40 questions, seed templates and exclusions, with `--proposer --writer` (sub-questions
+written by `claude-haiku-5-5` when routing to the stored templates fails; a sub-question no
+template answers goes to the default writer pair), schema notes on. One run, 2026-12-09.
+
+| | pass 1 | pass 2 (same questions again) | follow-up (23 of the "repeat" set) |
+| --- | --- | --- | --- |
+| questions | 40 | 40 | 23 |
+| routed to stored templates / proposed sub-questions | 31 / 9 | 30 / 10 | 22 / 1 |
+| templates used = gold shapes (exact set) | 35 (87.5%) | 32 (80%) | 19 (82.6%) |
+| same lookups with the same parameters | 31 (77.5%) | 30 (75%) | 19 |
+| gold lookups whose rows a step returned | 89 of 92 (96.7%) | 88 of 92 (95.7%) | 53 of 54 |
+| steps answered from the registry | 90 of 96 (93.8%) | 96 of 97 (99.0%) | 54 of 54 |
+| every step answered | 39 (97.5%) | 40 (100%) | 23 |
+| key facts in the bundle as a cell | 130 of 168 (77.4%) | 137 of 168 (81.5%) | 87 of 99 |
+| key facts as a cell, a row count or a column sum | 145 of 168 (86.3%) | 150 of 168 (89.3%) | 93 of 99 |
+| questions with every key fact found | 25 (62.5%) | 26 (65%) | 19 (82.6%) |
+| decision / generation calls per question | 5.6 / 0.48 | 2.15 / 0.25 | 0.91 / 0.04 |
+| cost per question | $0.0056 | $0.0020 | $0.00082 |
+| latency, median / p95 | 2.41 s / 13.2 s | 0.57 s / 6.9 s | 0.55 s / 2.1 s |
+
+Against the run with the writers off: more lookups returned (89 against 85 of 92) and almost
+every question complete (39 against 34 of 40), at about twice the cost of a first ask. Worse
+than expected: **a repeat is no longer free.** Every question asked again made at least one
+new decision call, because the templates the writers registered during pass 1 change the
+routing decision's state, so the recorded judgment no longer matches; 6 questions routed to
+stored templates in pass 1 went to the proposer in pass 2 (C06, C07, C20, C21, C33, C36), and
+the exact-set figure fell from 35 to 32. `plan replay` re-derived all 103 plans with 0
+divergences and 0 model calls. The prose synthesis of a compound answer was not measured
+(`compound_eval.py` has no switch for it).
+
+```sh
+uv run python scripts/compound_eval.py --store data/company.rl --seed-questions data/questions.jsonl \
+    --compound compound.jsonl --exclude-sources single.jsonl repeat.jsonl dev.jsonl --passes 2 \
+    --follow repeat.jsonl --proposer --writer --cache ~/.cache/shuttle-eval/compound-decisions.jsonl \
+    --generate-cache ~/.cache/shuttle-eval/compound-generations.jsonl --out results/compound-writers.jsonl
+```
+
+### Schema drift
+
 Schema drift on a copy of the same store and ledger: `Customer.region` renamed to `geo` and
 every `Repo` node deleted. `drift` reported 1 element added, 9 removed, the rename (overlap
 100%), and demoted 8 of 73 templates; a question the registry had answered at high trust
@@ -206,7 +373,9 @@ uv run python scripts/compound_eval.py --store data/company.rl --seed-questions 
 uv run shuttle drift --store copy/company.rl --ledger copy/ledger.rl   # before and after a change
 ```
 
-## Two stores (Relate graph + SQLite), decision model only
+## Two stores (Relate graph + SQLite)
+
+### Decision model only, gold templates seeded
 
 `scripts/sql_eval.py` maps both stores into a new memory store, seeds one gold template per
 shape (21 templates) and measures: store routing (one decision per question), the 45 SQL-only
@@ -245,5 +414,37 @@ are questions about customers, which both stores hold; the fallback is measured 
 questions only; the store decision is non-deterministic across runs (A and B differ by one
 question per set).
 
-Not measured: SQL written by the writers. Their agreement and the repair turn are covered by
-tests with a scripted provider only.
+### SQL written by the writers, nothing seeded
+
+`scripts/sql_eval.py --writer`: no gold template is seeded; the registry starts empty and the
+default writer pair writes SQL for the SQL-only questions (asked first), and what it agrees on
+is registered and reused. Cross-store questions are then asked through the plan runner and
+through `ask`. One run, 2026-12-09, schema notes on for the graph. "Right" is rows equal to
+gold on the required columns (no template or parameter check is possible without seeds).
+
+| Measure | First pass | Asked again |
+| --- | --- | --- |
+| Routing (one decision each) | SQL-only 38 of 45 to the SQL store, 7 to "several"; graph 39 of 40; cross-store 20 of 20 to "several" | |
+| SQL-only questions through `ask` (n = 45) | **37 right**, 3 wrong (medium trust), 5 handed to the plan runner and unanswered; 18 answered by the writers, 22 from templates the writers had registered earlier in the pass; mean $0.0020 (writers included), median 1.46 s | **38 right**, 3 wrong, 4 unanswered; all 41 answers from the registry; mean $0.00023, median 0.33 s |
+| Cross-store questions, plan runner (n = 20) | **0 right**: no graph-side template exists, so no plan could be routed, and the single-store fallback cannot join stores | 0 right |
+| Cross-store questions through `ask` (n = 20) | 15 handed to the plan runner (0 right); 5 answered from one store, 3 of them scored right on the required columns (not hand-checked) | |
+
+The 3 wrong SQL answers (S0005 to S0007, payments in one calendar month) are one
+writer-written template reused for three months; its query ends the window with `<=` where the
+gold uses `<` the first of the next month, the likely cause (not verified). The 5 unanswered
+are questions the store decision sent to "several" (customer questions both stores hold). The
+writers' repair turn was not counted separately. Writer spend: $0.124 for 51 writer calls.
+
+So the SQL writers work on their own (37 of 45 with no seeded template, against 44 of 45 with
+gold templates seeded), but **cross-store questions: 0 of 20 right with nothing seeded,
+against 20 of 20 with gold templates seeded.** The cause is the same in all 20: the plan
+runner routes each part of the question to a stored template and does not ask the writers for
+a part no template covers; the SQL-only pass registers finance templates only, so the graph
+side of every plan was missing, and the runner fell back to answering the whole question from
+one store. Letting the plan runner write a missing step is a design change, not made here.
+
+```sh
+uv run python scripts/sql_eval.py --store data/company.rl --sql data/finance.sqlite --writer \
+    --cache ~/.cache/shuttle-sql-eval/decisions.jsonl \
+    --generate-cache ~/.cache/shuttle-sql-eval/generations.jsonl --out results/sql-writers.jsonl
+```

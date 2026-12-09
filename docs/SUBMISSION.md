@@ -13,20 +13,31 @@ a Relate memory graph with its evidence, and reused.
 
 shuttle is a query tool that a company's AI agents call over MCP. An agent asks a
 plain-language question and gets back rows with the reading used and a trust level, two
-readings to choose from, or a refusal that names what is missing. It never hands back a
-guess.
+readings to choose from, or a refusal that names what is missing. Two writers agreeing
+approves an answer; it does not prove it right (1 of 39 answers scored wrong at medium trust
+in the measured cold start was truly wrong by a model's hand-check, most of the rest were
+shown differently).
 
 The expensive judgments (a query written by two independent models, a caller's choice
-between readings, a correction) are stored once in a Relate memory graph and reused. A
-paraphrase of an earlier question is served from a stored template with two cheap decision
-calls; in the recorded demo, three first asks took 13 model calls and $0.0122, and the same
-three asked again took 2 calls and $0.00015.
+between readings, a correction) are stored once in a Relate memory graph and reused. On
+282 test questions asked from an empty memory, 78% were answered right (required-columns
+scorer) at $0.004 a question; asked again they cost $0.0003 and a median 0.02 s. Of 50
+paraphrases with new values, three quarters reused a stored query, 86% of those right.
 
 Because every decision, template, answer, piece of evidence and schema element is a node,
 one path query says why an answer was given, which answers a correction affects, and what a
 schema change would break. When a property is renamed, shuttle infers the rename and stops
 serving the stale query. The same memory graph maps a SQLite store too, so cross-store plans
 and their provenance live in one place.
+
+The same memory serves a SQLite store: with gold templates seeded, 20 of 20 cross-store
+questions were right; with nothing seeded, 0 of 20, because the plan runner does not yet ask
+the writers for a missing step. A repeated compound question makes about two decision calls
+once the writers have added templates. Schema notes showed no measurable effect on a graph
+with clear names (untested on cryptic names). A cheaper writer pair (haiku twice) costs a
+quarter as much per question and serves more wrong answers at medium trust. In an interim,
+partial head-to-head (one run, Haiku agent, n = 70) an agent writing its own Cypher scored
+88.6% at $0.0017 a question against 81.4% at $0.0154 with shuttle from empty memory.
 
 The demo runs offline in about a second from a recorded run, with no key. A read-only
 explorer shows the memory graph.
@@ -66,9 +77,12 @@ explorer shows the memory graph.
 
 ## What is next
 
-- Finish the measurements that need the query writers: the cold start on all 282 test
-  questions, held-out paraphrases, SQL written by the writers, and a cold live demo run.
-- Let the writers rewrite a query after a schema change, and measure it.
+- Let the cross-store plan runner ask the writers for a missing step (today a cross-store
+  question needs a stored template on each side: 0 of 20 right with nothing seeded).
+- Keep a repeated compound question free once the writers have added templates (today the
+  routing state changes and the repeat pays a decision call).
+- Find wrong approved templates sooner: 39 answers scored wrong at medium trust were served
+  again (most of them right but presented differently, by a model's hand-check).
 - More store kinds behind the same `Target` protocol (another SQL dialect first).
 - Test with questions from real users instead of generated paraphrases.
 
@@ -76,16 +90,8 @@ explorer shows the memory graph.
 
 Only the owner can do these:
 
-1. Raise the Anthropic usage limit (and check the OpenRouter credit). Then print the
-   configuration and run the live commands, each once:
-   - `uv run shuttle config show`
-   - `uv run shuttle demo run --mode live` (cost and duration of a cold live run)
-   - `uv run python scripts/stream.py --store data/company.rl --questions data/questions.jsonl --split test --cache-dir ~/.cache/shuttle-stream --out-dir results/test`
-   - `uv run shuttle ask --store data/company.rl --sql data/finance.sqlite --ledger results/m.rl --target finance "Which payment method brought in the most money in March 2026?"`
-   - the other items under "Waiting on live writer runs" in [measurements.md](measurements.md)
-
-   Put each result, with its n and command, in `docs/measurements.md` and the README table,
-   and remove its `TODO(measure)`.
+1. Check the OpenRouter credit before judging starts (the live measurements used most of
+   the small balance).
 2. Record the two-minute video by following [demo-script.md](demo-script.md).
 3. Check the git history before it goes public (author names and emails of every commit).
 4. Make the repository public and add the GitHub topic `relate`. Keep it public until

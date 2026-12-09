@@ -1,6 +1,7 @@
 """The two-mode demo: record with scripted providers, replay from the recording, and the ways
 replay must fail loudly. FakeProvider only; stores, recordings and caches in tmp_path."""
 
+import dataclasses
 import json
 import re
 import shutil
@@ -15,7 +16,7 @@ from shuttle.demo.generate import generate
 from shuttle.demo.scenario import DIVERGED, NOT_RECORDED, OK, STEPS, load_script
 from shuttle.demo.setup import setup
 from shuttle.errors import ConfigError, QuotaError
-from shuttle.providers import FakeProvider
+from shuttle.providers import FakeProvider, RoutedProvider
 
 OPUS = "claude-opus-5-5"
 HEADCOUNT = (
@@ -268,6 +269,24 @@ def test_live_mode_names_the_missing_key_in_one_line(world, capsys, monkeypatch)
     assert "not set: ANTHROPIC_API_KEY." in err and "test-value-1" not in err
     assert main(["demo", "record", *arguments[4:]]) == 2
     assert "not set: ANTHROPIC_API_KEY." in capsys.readouterr().err
+
+
+def test_live_mode_reports_what_its_calls_cost(world, monkeypatch):
+    class Priced(FakeProvider):
+        def decide(self, state, questions):
+            return dataclasses.replace(super().decide(state, questions), cost_usd=0.001)
+
+        def generate(self, prompt, schema):
+            return dataclasses.replace(super().generate(prompt, schema), cost_usd=0.01)
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-value-1")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-value-2")
+    fake = Priced(decide, write)
+    monkeypatch.setattr(recording, "build_provider", lambda settings: RoutedProvider(fake, fake))
+    result = recording.run_live(world["script"], world["store"], load_settings())
+    assert result.ok
+    assert result.spent_usd > 0.01  # at least one writer call and some decisions were paid
+    assert result.as_dict()["spent_usd"] == result.spent_usd
 
 
 def test_dry_run_and_missing_pieces_write_nothing(world, capsys):

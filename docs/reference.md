@@ -76,7 +76,9 @@ The plan is stored as a graph: `(:Plan)-[:PLANS]->(:Question)`,
 `(:Plan)-[:HAS_STEP]->(:Step)-[:ANSWERED_BY]->(:Answer)`, `(:Step)-[:DEPENDS_ON]->(:Step)`,
 `(:Step)-[:ROUTED_TO]->(:Template)`, `(:Plan)-[:RESTS_ON]->(:Decision)`. A judgment the memory
 store already holds for the same state is served from it, so asking a compound question again
-makes no model call while the registry is unchanged.
+makes no model call while the registry is unchanged. Once writers have added templates the
+routing state differs, so a repeat pays again: measured with the proposer and writers on, a
+repeated compound question made about two decision calls (see docs/measurements.md).
 
 ### Provenance and drift
 

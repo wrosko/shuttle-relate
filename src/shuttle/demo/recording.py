@@ -255,12 +255,34 @@ def run_live(
     if on_config is not None:
         on_config(config)
     _need_keys(live, ("openrouter", "anthropic"), "Live mode")
-    provider = build_provider(live)
+    provider = _Spend(build_provider(live))
     steps = _with_workdir(
         workdir,
         lambda where: run_scenario(script, graph_path, where, provider, asked, on_step=on_step),
     )
-    return DemoResult(LIVE, tuple(steps), tuple(config), workdir)
+    return DemoResult(LIVE, tuple(steps), tuple(config), workdir, spent_usd=provider.spent_usd)
+
+
+class _Spend:
+    """The provider of a live run, totalling what its calls cost (from their usage)."""
+
+    def __init__(self, inner: Any):
+        self._inner = inner
+        self.name = inner.name
+        self.spent_usd = 0.0
+
+    def decide(self, state: str, questions: Any) -> Any:
+        result = self._inner.decide(state, questions)
+        self.spent_usd += result.cost_usd
+        return result
+
+    def generate(self, prompt: Any, schema: Any) -> Any:
+        result = self._inner.generate(prompt, schema)
+        self.spent_usd += result.cost_usd
+        return result
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
 
 
 def record(

@@ -18,7 +18,7 @@ dataset, and any resemblance to real entities is coincidence.
 | `company.schema-notes.toml` | what labels, relationship types and properties mean; attached to the schema the models see when a store of that name is opened (the shipped recording was made without it) | |
 | `SCHEMA.md` | labels, properties and relationship types | |
 | `demo/script.json` | the questions of the nine-step demo (`shuttle demo run`) | under 1 kB |
-| `demo/decisions.jsonl`, `demo/generations.jsonl`, `demo/manifest.json` | the recorded demo run: 14 decision-model calls, 4 writer calls, and the result of every step | about 34 kB |
+| `demo/decisions.jsonl`, `demo/generations.jsonl`, `demo/manifest.json` | the recorded demo run: 16 decision-model calls, 6 writer calls, and the result of every step | about 38 kB |
 
 `.rl` stores (`data/company.rl`) are built locally and git-ignored, as are results and any other
 generated files.
@@ -53,15 +53,20 @@ synthetic graph only: no key, no personal data.
 How the shipped recording was made (2026-12-09):
 
 ```sh
-uv run shuttle demo record --cached-writers
+uv run shuttle demo record
 ```
 
-- The 14 decision calls (`google/gemini-decision-1`, OpenRouter) were made by that run.
-- The 4 writer calls are real `claude-opus-5-5` and `claude-haiku-5-5` responses to the same
-  prompts, byte for byte, recorded earlier the same day by `scripts/stream.py` and served from
-  its response cache. `--cached-writers` makes no Anthropic call: a writer prompt the cache
-  lacks leaves its step marked "not recorded" rather than filled in. Their cost and latency are
-  those of the original calls (which read the prompt cache).
+with the schema notes on (`"schema_notes"` in `demo/script.json`) and the rewrite after the
+schema change on (`"rewrite": true` under `drift`).
+
+- All 16 decision calls (`google/gemini-decision-1`, OpenRouter) and 6 writer calls
+  (`claude-opus-5-5` and `claude-haiku-5-5`, Anthropic) are live calls made on 2026-12-09.
+  Some were served from the recording's on-disk cache: they were made, byte for byte the same
+  prompts, by a first recording attempt minutes earlier that stopped at the ambiguous step
+  (the writers agreed on the question then scripted, so it was replaced). Their cost and
+  latency are those of the original calls.
+- `--cached-writers` makes no Anthropic call: a writer prompt the cache lacks leaves its step
+  marked "not recorded" rather than filled in.
 
 To record everything afresh with your own keys (a few cents; calls are cached in
 `~/.cache/shuttle-demo`, spend cap $0.50): `uv run shuttle demo record`. Record again after

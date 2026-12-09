@@ -17,6 +17,12 @@ decisions, so it shows what a repeat costs):
   cross-ask the same cross-store questions through `ask`, to check that the fallback hands
             them to the plan runner instead of serving one store's template.
 
+With `--writer` no gold template is seeded: the registry starts empty, the query writers
+(the configured pair, `SHUTTLE_WRITERS`) write each SQL-only question's query, and what they
+agree on is registered and reused by later passes and by the cross-store plans. "Right" is
+then rows equal to gold only (no template or parameter check); `--generate-cache` keeps the
+writer responses with their own spend cap.
+
 Prints the resolved configuration first. A live run needs --cache (kept outside the
 repository); the cache carries a hard spend cap. Nothing is written to the repository.
 """
@@ -37,18 +43,19 @@ from shuttle.demo.storeseed import seed_templates
 from shuttle.errors import ShuttleError
 from shuttle.evaluation import Meter, load_items, required_rows
 from shuttle.graph import Ledger
-from shuttle.pipeline import REGISTRY, AskSettings, Recorder, open_graph, open_sql
+from shuttle.misspath import WriterSettings
+from shuttle.pipeline import GENERATOR, REGISTRY, AskSettings, Recorder, open_graph, open_sql
 from shuttle.plan.cross import CrossSettings, ask_cross
 from shuttle.plan.model import CompoundAnswer
 from shuttle.providers import build_provider
-from shuttle.providers.layered import CachedDecisions
+from shuttle.providers.layered import CachedDecisions, CachedGenerations
 from shuttle.registry import RegistrySettings
 from shuttle.targets.mapping import map_stores
 from shuttle.targets.router import FALLBACK, SEVERAL, ask_routed, choose_target, joint_name
 
 
 class _Costed(Meter):
-    """A `Meter` that also totals what the decision calls of one question cost."""
+    """A `Meter` that also totals what the model calls of one question cost."""
 
     def reset(self) -> None:
         super().reset()
@@ -56,6 +63,11 @@ class _Costed(Meter):
 
     def decide(self, state, questions):
         result = super().decide(state, questions)
+        self.cost_usd += result.cost_usd
+        return result
+
+    def generate(self, prompt, schema):
+        result = super().generate(prompt, schema)
         self.cost_usd += result.cost_usd
         return result
 
@@ -81,6 +93,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, default=0, help="at most this many per set")
     parser.add_argument("--cache", help="decision cache file (required for a live run)")
     parser.add_argument("--max-spend", type=float, default=0.5, help="decision cap in USD")
+    parser.add_argument("--writer", action="store_true",
+                        help="seed nothing: the query writers write the queries")  # fmt: skip
+    parser.add_argument("--generate-cache", help="writer response cache (needed with --writer)")
+    parser.add_argument("--max-generate-spend", type=float, default=2.0, help="writer cap, USD")
     parser.add_argument("--out", help="write one JSON line per question and pass here")
     parser.add_argument("--dry-run", action="store_true", help="plan only: no calls, no writes")
     args = parser.parse_args(argv)
@@ -103,20 +119,23 @@ def _run(args: argparse.Namespace) -> int:
         graph_items = graph_items[: args.limit]
     print(settings.describe())
     print(f"questions {len(sql_items)} SQL-only, {len(graph_items)} graph, {len(cross_items)} "
-          f"cross-store; {args.passes} passes; no writer, no proposer")  # fmt: skip
+          f"cross-store; {args.passes} passes; "
+          + ("writers, nothing seeded" if args.writer else "no writer, no proposer"))  # fmt: skip
     if args.dry_run:
         print("dry run: nothing called, nothing written")
         return 0
     if settings.decide_backend == "openrouter" and not args.cache:
         raise ShuttleError("a live run needs --cache (outside the repository)")
+    if args.writer and settings.generate_backend == "anthropic" and not args.generate_cache:
+        raise ShuttleError("a live writer run needs --generate-cache (outside the repository)")
 
     graph, sql = open_graph(args.store), open_sql(args.sql)
     stores = [graph, sql]
     ledger_path = str(Path(tempfile.mkdtemp(prefix="shuttle-sql-eval-")) / "ledger.rl")
     ledger = Ledger.open(ledger_path)
     provider = build_provider(
-        dataclasses.replace(settings, generate_backend="fake"), ledger.iter_decisions(),
-        lazy_generate=True,
+        settings if args.writer else dataclasses.replace(settings, generate_backend="fake"),
+        ledger.iter_decisions(), lazy_generate=True,
     )  # fmt: skip
     cache = None
     if args.cache:
@@ -124,15 +143,34 @@ def _run(args: argparse.Namespace) -> int:
         cache = CachedDecisions(provider.decider, Path(args.cache).expanduser(),
                                 max_spend_usd=args.max_spend, stop_at_cap=True)  # fmt: skip
         provider.decider = cache
+    generations = None
+    if args.writer and args.generate_cache:
+        Path(args.generate_cache).expanduser().parent.mkdir(parents=True, exist_ok=True)
+        generations = CachedGenerations(
+            provider.generator, Path(args.generate_cache).expanduser(),
+            max_spend_usd=args.max_generate_spend, stop_at_cap=True,
+        )  # fmt: skip
+        provider.generator = generations
     map_stores(stores, ledger.conn)
-    seeded = seed_templates(graph, sql, ledger, _lines(data / SQL_QUESTIONS),
-                            _lines(data / CROSS_QUESTIONS))  # fmt: skip
+    seeded = {}
+    if not args.writer:
+        seeded = seed_templates(graph, sql, ledger, _lines(data / SQL_QUESTIONS),
+                                _lines(data / CROSS_QUESTIONS))  # fmt: skip
     print(f"registry  {len(seeded)} gold templates seeded over {graph.name} and {sql.name}")
+    writer = None
+    if args.writer:
+        writer = WriterSettings(
+            primary_model=settings.writer_primary, second_model=settings.writer_second,
+            second_prompt=settings.writer_second_prompt, mode=settings.writer_mode,
+            on_disagree=settings.on_disagree,
+        )  # fmt: skip
     meter = _Costed(provider)
     meter.embed, meter.embedding_model = provider.embed, provider.embedding_model
     knobs = AskSettings(
-        order=(REGISTRY,), registry=RegistrySettings(min_trust=settings.min_trust),
+        order=(REGISTRY, GENERATOR) if args.writer else (REGISTRY,),
+        registry=RegistrySettings(min_trust=settings.min_trust),
         statement_timeout_s=settings.statement_timeout_s, row_cap=max(settings.row_cap, 200),
+        writer=writer,
     )  # fmt: skip
     lines: list[str] = []
     summary: dict = {}
@@ -196,10 +234,15 @@ def _run(args: argparse.Namespace) -> int:
                 "fallback": answered and any(
                     ledger.get_decision(d).slot == FALLBACK for d in out.decision_ids
                 ),
-                "template_right": answered and out.template_id == seeded[item["shape_id"]].id,
-                "params_right": answered and dict(out.query.params) == item["params"],
+                # with --writer nothing is seeded: only the rows are checked
+                "template_right": answered and bool(seeded)
+                and out.template_id == seeded[item["shape_id"]].id,
+                "params_right": answered and bool(seeded)
+                and dict(out.query.params) == item["params"],
                 "correct": answered and _same(gold, out.rows, item["required"],
                                               item["question"], item["sql"]),
+                "outcome": type(out).__name__,
+                "query": out.query.text if answered else "",
                 "path": getattr(out, "path", ""), "trust": getattr(out, "trust", ""),
                 "refusal": out.reason.value if isinstance(out, Refusal) else "",
                 "detail": getattr(out, "detail", "")[:200] if isinstance(out, Refusal) else "",
@@ -213,6 +256,8 @@ def _run(args: argparse.Namespace) -> int:
             "answered_after_fallback": sum(r["fallback"] for r in rows),
             "planned": sum(r["planned"] for r in rows),
             "wrong": sum(r["answered"] and not r["correct"] for r in rows),
+            "outcomes": _count(r["outcome"] for r in rows),
+            "answered_by_path": _count(r["path"] for r in rows if r["answered"]),
             "refusals": _count(r["refusal"] for r in rows if r["refusal"]),
         }
 
@@ -224,13 +269,14 @@ def _run(args: argparse.Namespace) -> int:
             out, latency, cost = timed(
                 lambda q=item["question"]: ask_cross(q, stores, ledger, meter, cross)
             )
-            want = [seeded[s["template"]].id for s in item["steps"]]
+            want = [seeded[s["template"]].id for s in item["steps"]] if seeded else None
             gold = QueryRows(tuple(item["columns"]), tuple(tuple(r) for r in item["rows"]))
             joined = out.joins[0].rows if out.joins else None
             row = {
                 "measure": "cross", "pass": number, "id": item["id"], "shape": item["shape_id"],
                 "question": item["question"], "complete": out.complete,
-                "steps": len(out.steps), "plan_right": [s.template_id for s in out.steps] == want,
+                "steps": len(out.steps),
+                "plan_right": want is not None and [s.template_id for s in out.steps] == want,
                 "stores": [s.outcome.question.graph for s in out.steps if s.outcome is not None],
                 "joined": joined is not None,
                 "correct": joined is not None and _same(gold, joined, item["required"],
@@ -259,6 +305,9 @@ def _run(args: argparse.Namespace) -> int:
             "measure": "cross-ask", "id": item["id"], "shape": item["shape_id"],
             "question": item["question"], "planned": planned,
             "single_store_answer": isinstance(out, Answer),
+            # a one-store answer to a two-store question, scored on its own rows
+            "single_store_correct": isinstance(out, Answer)
+            and _same(gold, out.rows, item["required"], item["question"], ""),
             "correct": joined is not None and _same(gold, joined, item["required"],
                                                     item["question"], ""),
             "latency_s": latency, "cost_usd": cost,
@@ -268,6 +317,7 @@ def _run(args: argparse.Namespace) -> int:
     summary["cross via ask"] = _summary(rows) | {
         "planned": sum(r["planned"] for r in rows),
         "single_store_answer": sum(r["single_store_answer"] for r in rows),
+        "single_store_correct": sum(r["single_store_correct"] for r in rows),
     }
     if cache is not None:
         summary["spend"] = {
@@ -275,6 +325,12 @@ def _run(args: argparse.Namespace) -> int:
             "recorded_in_cache_usd": round(cache.spent_usd, 5),
             "cache_hits": cache.hits, "cache_misses": cache.misses,
             "rate_limited": getattr(provider.decider, "rate_limited", 0),
+        }  # fmt: skip
+    if generations is not None:
+        summary["spend_writers"] = {
+            "fresh_usd": round(generations.fresh_cost_usd, 5),
+            "recorded_in_cache_usd": round(generations.spent_usd, 5),
+            "cache_hits": generations.hits, "cache_misses": generations.misses,
         }  # fmt: skip
     if args.out:
         Path(args.out).write_text("\n".join(lines) + "\n", encoding="utf-8")

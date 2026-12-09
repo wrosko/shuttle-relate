@@ -65,12 +65,9 @@ class Script:
     correct_by: str
     correct_note: str
     sha256: str = ""
-    # schema notes for the graph (path relative to the script), or None for none. The demo
-    # company's notes ship as data/company.schema-notes.toml but are off in the committed
-    # script: they change the writer prompts, and the recording's writer responses cannot be
-    # re-recorded while the writer account is blocked.
-    # TODO(record): set "schema_notes": "../company.schema-notes.toml" in data/demo/script.json
-    # and run `uv run shuttle demo record` (live writers), then commit data/demo/.
+    # schema notes for the graph (path relative to the script), or None for none. The
+    # committed script uses the company's notes (data/company.schema-notes.toml); they change
+    # the writer prompts, so changing this means recording again (`shuttle demo record`).
     schema_notes: Path | None = None
 
 

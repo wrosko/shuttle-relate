@@ -115,11 +115,7 @@ def _finish(result: recording.DemoResult, as_json: bool) -> None:
                 f"--ledger {result.workdir / 'memory.rl'}`)"
             )
         if result.mode != recording.REPLAY:
-            print(
-                f"spent in this run: ${result.spent_usd:.4f}"
-                if result.mode == "record"
-                else "live run: see the cost lines above for what it spent"
-            )
+            print(f"spent in this run: ${result.spent_usd:.4f}")
         for path in result.written:
             print(f"wrote {path}")
         if not bad:

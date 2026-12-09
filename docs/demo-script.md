@@ -31,14 +31,14 @@ uv run shuttle ui --demo
 | --- | --- | --- | --- |
 | 1 | 0:00 | `uv run shuttle doctor` | "shuttle answers agents' questions over a Relate graph. No keys set: this whole demo replays a recorded run." |
 | 2 | 0:10 | Step 0 and step 1 of the demo output | "Empty memory. First question: two models each write a query, the rows match, so it is approved." |
-| 3 | 0:25 | Step 2, the "side by side" lines | "A paraphrase about another team reuses that query. Three calls became two cheap ones, under 3% of the cost." |
+| 3 | 0:25 | Step 2, the "side by side" lines | "A paraphrase about another team reuses that query: no writer, about 4% of the cost." |
 | 4 | 0:40 | Step 3, the two readings, then "resolve" | "This one is ambiguous. Both readings come back; the agent picks one, and the choice is remembered." |
 | 5 | 0:55 | Step 4 | "The graph has no salaries. Refused before any writer is paid, with the reason." |
-| 6 | 1:05 | Step 5 | "A compound question becomes a plan. Both steps reuse the stored query; asked again, zero model calls." |
+| 6 | 1:05 | Step 5 | "A compound question becomes a plan. Both steps reuse the stored query; asked again here, no new model call." |
 | 7 | 1:18 | Explorer, Memory graph: press Replay, then Play for a few steps | "All of that is one graph in Relate. Watch it grow as the questions arrive." |
 | 8 | 1:26 | Explorer, Ask timeline: click the second question | "Why this answer? One path query lights up its decisions, stored query, evidence and schema elements." |
-| 9 | 1:36 | Explorer: search `Employee.role`, pick it | "Impact: what would break if this property changed. One stored query, seven answers, two plans." |
-| 10 | 1:44 | Explorer: Store "Copy after the schema change", Schema drift tab | "Someone renames it. Drift infers the rename and demotes the stale query, with the reason kept as evidence." |
+| 9 | 1:36 | Explorer: search `Employee.role`, pick it | "Impact: what would break if this property changed. One stored query, its answers, two plans." |
+| 10 | 1:44 | Explorer: Store "Copy after the schema change", Schema drift tab | "Someone renames it. Drift infers the rename and demotes the stale query; the writers then write a new one." |
 | 11 | 1:52 | Terminal, step 8 | "A wrong decision is corrected. A path query finds both dependent answers and recomputes them. Nothing is deleted." |
 | 12 | 1:56 | Explorer, Ask timeline: the three tiles and the running-cost line | "Judgments are paid for once, kept in the graph, and reused. Every number here replays with zero model calls." |
 | 13 | 1:59 | `uv run shuttle mcp --help` (or the `.mcp.json` snippet in the README) | "Agents get all of this as eleven MCP tools." |
@@ -54,8 +54,8 @@ uv run shuttle ui --demo                       # or: --ledger data/demo-run/memo
 uv run shuttle mcp --help
 ```
 
-Numbers to quote come from the run itself (step 9): first asks 13 model calls, $0.0122, 13.6 s
-of model time; the same questions again 2 calls, $0.00015, 0.8 s. They are one recorded run of
+Numbers to quote come from the run itself (step 9): first asks 13 model calls, $0.0135, 13.6 s
+of model time; the same questions again 3 calls, $0.00023, 0.9 s. They are one recorded run of
 three question pairs; say "in this run", not "on average".
 
 The explorer's links carry ids that change on every replay, so navigate by clicking, not by

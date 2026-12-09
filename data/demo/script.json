@@ -3,7 +3,7 @@
   "first": "What is the current headcount per role in Data Pipeline?",
   "paraphrase": "Break down the active Support Tier 1 team by role.",
   "ambiguous": {
-    "question": "Who has no live subscription at the moment?",
+    "question": "Size up the portfolio of customer success manager Isana Wexlmere.",
     "choose": "1"
   },
   "unanswerable": "What is the salary of Tara Sablewick?",
@@ -15,7 +15,7 @@
     "label": "Employee",
     "from": "role",
     "to": "job_title",
-    "rewrite": false
+    "rewrite": true
   },
   "correct": {
     "step": 2,
@@ -24,6 +24,5 @@
     "by": "demo-user",
     "note": "the agent meant the Customer Success team"
   },
-  "schema_notes": null,
-  "schema_notes_todo": "TODO(record): set schema_notes to \"../company.schema-notes.toml\" and run `uv run shuttle demo record` once the writer account is back; the notes change writer prompts, so the committed recording was made without them"
+  "schema_notes": "../company.schema-notes.toml"
 }
