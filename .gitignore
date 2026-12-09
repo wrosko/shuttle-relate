@@ -1,0 +1,31 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# data that must not be committed: downloads, private or derived stores, run output
+raw/
+private/
+stores/
+*.rl
+*.rl.*
+results/
+*.jsonl.gz
+!data/**/*.jsonl.gz
+
+# node
+node_modules/
+
+# os / editor
+.DS_Store
+.idea/
+.vscode/
+.claude/settings.local.json
