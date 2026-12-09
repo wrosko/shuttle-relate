@@ -115,6 +115,9 @@ def _parser() -> argparse.ArgumentParser:
     command = add(sub, "impact", _templates_impact, "what a rename breaks", store=True,
                   dry_run=False)  # fmt: skip
     command.add_argument("element", help="a label, a relationship type, or Owner.property")
+
+    add(commands, "mcp", _mcp, "serve the tools to an AI agent over MCP (stdio)", store=True,
+        dry_run=False)  # fmt: skip
     return parser
 
 
@@ -303,6 +306,15 @@ def _correct(args: argparse.Namespace) -> None:
     for result in results:
         print(f"recompiled {result.old.id} ({result.old.question_text}):")
         _print_outcome(result.new)
+
+
+def _mcp(args: argparse.Namespace) -> None:
+    from shuttle.mcp_server import build_server
+
+    settings = load_settings()
+    ledger = _ledger(args, settings, write=True)
+    build_server(_graph(args), ledger, _provider(settings, ledger),
+                 _ask_settings(args, settings)).run("stdio")  # fmt: skip
 
 
 def _replay(args: argparse.Namespace) -> None:

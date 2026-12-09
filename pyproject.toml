@@ -7,6 +7,7 @@ requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.18.0",
     "httpx>=0.29.0",
+    "mcp>=2.3.0",
     "relate-db>=1.6.0",
 ]
 
