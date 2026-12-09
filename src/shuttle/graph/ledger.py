@@ -51,6 +51,7 @@ from shuttle.contracts import (
     QueryTarget,
     Question,
     Refusal,
+    SchemaNotes,
     Usage,
 )
 from shuttle.errors import LedgerError
@@ -145,6 +146,25 @@ _SAME_QUERY_ANSWERS = """
 MATCH (a:Answer)-[:FROM_QUERY]->(x:Query {fingerprint: $fingerprint})
 WHERE x.template_id = $template_id AND a.rows_digest <> ''
 RETURN a.id AS id, a.rows_digest AS digest
+ORDER BY a.at, a.id
+"""
+_SCHEMA_NOTES = """
+MATCH (e:SchemaElement {graph: $graph}) WHERE e.note IS NOT NULL
+RETURN e.kind AS kind, e.name AS name, e.note AS note ORDER BY kind, name
+"""
+_SET_SCHEMA_NOTE = """
+MERGE (e:SchemaElement {key: $key})
+ON CREATE SET e.graph = $graph, e.kind = $kind, e.name = $name
+SET e.note = $note
+"""
+_TEMPLATE_USES = """
+MATCH (q:Question)-[:GOT]->(a:Answer)-[:FROM_QUERY]->(x:Query)
+WHERE q.graph = $graph AND a.status = 'answered' AND x.template_id IS NOT NULL
+  AND ($as_of = '' OR a.at <= $as_of)
+  AND NOT EXISTS { MATCH (n:Answer)-[:RECOMPILED_FROM]->(a) WHERE $as_of = '' OR n.at <= $as_of }
+OPTIONAL MATCH (a)-[:USED]->(d:Decision)
+WITH q, a, x, collect(d.id) AS decision_ids
+RETURN q.text AS question, x.template_id AS template_id, x.params AS params, decision_ids
 ORDER BY a.at, a.id
 """
 _EXISTS = {
@@ -564,6 +584,36 @@ class Ledger:
         same parameter values, oldest first."""
         rows = self._run(_SAME_QUERY_ANSWERS, template_id=template_id, fingerprint=fingerprint)
         return tuple((row["id"], row["digest"]) for row in rows)
+
+    def schema_notes(self, graph: str) -> SchemaNotes:
+        """The meanings people recorded on this graph's SchemaElement nodes (their `note`
+        property, which schema snapshots never overwrite)."""
+        rows = self._run(_SCHEMA_NOTES, graph=graph)
+        tables: dict[str, dict[str, str]] = {"label": {}, "relationship": {}, "property": {}}
+        for row in rows:
+            if row["kind"] in tables and row["note"]:
+                tables[row["kind"]][row["name"]] = str(row["note"])
+        return SchemaNotes(tables["label"], tables["relationship"], tables["property"])
+
+    def set_schema_note(self, graph: str, kind: str, name: str, note: str) -> None:
+        """Record what a label, relationship type or property ("Owner.property") means."""
+        if kind not in ("label", "relationship", "property"):
+            raise LedgerError(f"unknown schema element kind {kind!r}")
+        self._run(_SET_SCHEMA_NOTE, key=f"{graph}|{kind}|{name}", graph=graph, kind=kind,
+                  name=name, note=" ".join(note.split()))  # fmt: skip
+
+    def template_uses(
+        self, graph: str, as_of: str = ""
+    ) -> tuple[tuple[str, str, dict[str, Any], tuple[str, ...]], ...]:
+        """(question text, template id, parameter values, decision ids it rested on) of every
+        answer served from a template on this graph and not since recompiled, oldest first;
+        `as_of` keeps those recorded (and recompiled) by then."""
+        rows = self._run(_TEMPLATE_USES, graph=graph, as_of=as_of)
+        return tuple(
+            (r["question"], r["template_id"], json.loads(r["params"]),
+             tuple(sorted(r["decision_ids"])))
+            for r in rows
+        )  # fmt: skip
 
     def affected_answers(self, decision_id: str) -> tuple[AnswerRecord, ...]:
         """Answers that rest on a decision or on anything in its correction chain.

@@ -7,13 +7,21 @@ parameters (`MATCH (x:$($label))`), never spliced into query text.
 
 from __future__ import annotations
 
+import tomllib
 from collections import Counter
+from pathlib import Path
 from typing import Any
 
 import relate
 
-from shuttle.contracts import NodeType, PropertyInfo, RelationshipType, SchemaSummary
-from shuttle.errors import StoreError
+from shuttle.contracts import (
+    NodeType,
+    PropertyInfo,
+    RelationshipType,
+    SchemaNotes,
+    SchemaSummary,
+)
+from shuttle.errors import ConfigError, StoreError
 from shuttle.graph.store import TARGET, Connection, plain
 
 LOW_CARDINALITY = 12  # a property with at most this many distinct values lists them all
@@ -140,3 +148,41 @@ def _property(name: str, type_name: str, values: list[Any], complete: bool) -> P
         return PropertyInfo(name, type_name, ordered, complete, minimum, maximum)
     examples = tuple(v for v, _ in sorted(counts.items(), key=lambda kv: (-kv[1], str(kv[0]))))
     return PropertyInfo(name, type_name, examples[:EXAMPLES], False, minimum, maximum)
+
+
+# --------------------------------------------------------------------------- schema notes
+
+NOTES_SECTIONS = ("labels", "relationships", "properties")
+
+
+def notes_beside(store: str | Path) -> Path | None:
+    """The schema notes file for a store: `<stem>.schema-notes.toml`, else
+    `schema-notes.toml`, in the store's folder; None when there is neither."""
+    path = Path(str(store))
+    for candidate in (path.with_name(f"{path.stem}.schema-notes.toml"),
+                      path.with_name("schema-notes.toml")):  # fmt: skip
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def load_schema_notes(path: str | Path) -> SchemaNotes:
+    """Read a schema notes file: TOML tables `[labels]`, `[relationships]` and `[properties]`
+    (keys "Owner.property"), each mapping a name to a one-line meaning. Text, never
+    instructions: it is shown to models as a description of the data."""
+    try:
+        raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f"schema notes {path} could not be read: {exc}") from None
+    unknown = sorted(set(raw) - set(NOTES_SECTIONS))
+    if unknown:
+        raise ConfigError(f"schema notes {path}: unknown tables {unknown}; use {NOTES_SECTIONS}")
+    tables: dict[str, dict[str, str]] = {}
+    for section in NOTES_SECTIONS:
+        table = raw.get(section, {})
+        if not isinstance(table, dict) or not all(
+            isinstance(v, str) and "\n" not in v.strip() for v in table.values()
+        ):
+            raise ConfigError(f"schema notes {path}: [{section}] maps names to one-line strings")
+        tables[section] = {k: " ".join(v.split()) for k, v in table.items() if v.strip()}
+    return SchemaNotes(tables["labels"], tables["relationships"], tables["properties"])

@@ -133,7 +133,9 @@ def ask_settings(settings: Settings) -> AskSettings:
         statement_timeout_s=settings.statement_timeout_s,
         row_cap=settings.row_cap,
         writer=WriterSettings(
-            primary_model=settings.writer_primary, second_model=settings.writer_second
+            primary_model=settings.writer_primary,
+            second_model=settings.writer_second,
+            second_prompt=settings.writer_second_prompt,
         ),
     )
 

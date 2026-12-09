@@ -1,6 +1,8 @@
 """The miss path end to end on tmp stores: writers, checks, repair, agreement, ambiguity and
 `resolve`, trust as evidence, contradiction, replay. FakeProvider only."""
 
+import dataclasses
+
 import pytest
 import relate
 
@@ -142,11 +144,17 @@ def test_agreement_serves_registers_and_is_reused(movies, ledger):
     assert again.reading == first.reading and again.template_id == record.id
     assert ask("Who directed Speed?", movies, ledger, reuse).rows.rows == ()
     assert reuse.generate_calls == []
-    # agreement plus three reuses without a contradiction is high trust
-    third = ask("Who was the director of The Matrix?", movies, ledger, FakeProvider(script))
-    assert third.trust == MEDIUM  # two reuses stood behind it when it was served
+    # agreement plus three reuses whose results passed the result check is high trust; the
+    # two confident matches above were not checked and count for nothing
+    checked = decisions(template=(record.id, 0.93), param_title="The Matrix", verify=0.9)
+    for paraphrase in ("Which person directed The Matrix?", "The Matrix was directed by whom?"):
+        assert ask(paraphrase, movies, ledger, FakeProvider(checked)).trust == MEDIUM
+    third = ask("Name the director of The Matrix.", movies, ledger, FakeProvider(checked))
+    assert third.trust == MEDIUM  # two checked reuses stood behind it when it was served
     fourth = ask("Who was the director of The Matrix?", movies, ledger, FakeProvider(script))
     assert fourth.trust == HIGH and "reused 3 times" in fourth.trust_reasons[-1]
+    # an exact repeat (no model call, no check) adds nothing
+    assert TemplateStore(ledger.conn).get(record.id).reuse_count == 3
 
 
 def test_disagreement_is_ambiguous_and_the_caller_resolves_it(movies, ledger):
@@ -292,12 +300,23 @@ def test_an_uncertain_registry_match_is_verified_and_falls_through_on_doubt(movi
     assert "Row count: 1" in state and 'director="Lana Wachowski"' in state
     assert "Graph schema" not in state  # minimal context
     assert isinstance(outcome, Answer) and outcome.path == "writer"
+    # the failed check demotes the template (medium to low): it is no longer served
+    store = TemplateStore(ledger.conn)
+    demoted = store.get(first.template_id)
+    assert demoted.trust == LOW and "failed the result check" in demoted.trust_reasons[-1]
+    store.approve(first.template_id, by="reviewer")  # a person approves it: high, less one
+    assert store.get(first.template_id).trust == MEDIUM
     # a confident match is not verified, and a passing verification serves the template
     sure = FakeProvider(decisions(template=first.template_id, param_title="The Matrix"))
-    assert ask(DIRECTOR, movies, ledger, sure).path == "registry"
+    assert ask("Who directed The Matrix, then?", movies, ledger, sure).path == "registry"
     assert "verify" not in [q.id for _, qs in sure.decide_calls for q in qs]
     passing = decisions(template=(first.template_id, 0.93), param_title="The Matrix", verify=0.85)
-    assert ask(DIRECTOR, movies, ledger, FakeProvider(passing)).path == "registry"
+    served = ask("The Matrix: who directed it?", movies, ledger, FakeProvider(passing))
+    assert served.path == "registry"
+    # one pass against one failure: still demoted; a second pass lifts it back to high
+    assert store.get(first.template_id).trust == MEDIUM
+    ask("Who directed the film The Matrix?", movies, ledger, FakeProvider(passing))
+    assert store.get(first.template_id).trust == HIGH
     # below the match threshold the template is not used at all
     low = FakeProvider(
         decisions(template=(first.template_id, 0.8)),
@@ -498,9 +517,14 @@ def test_a_writer_is_paid_once_per_prompt_and_replay_sees_the_registry_as_asked(
     written = ask(FILMS, movies, ledger, films, strict)
     assert written.trust == MEDIUM
     lenient = AskSettings(writer=WriterSettings())
-    script = decisions(template=written.template_id, param_name="Keanu Reeves")
-    for _ in range(3):
-        assert ask(FILMS, movies, ledger, FakeProvider(script), lenient).trust == MEDIUM
+    # three reuses whose results passed the result check (an exact repeat would not count)
+    script = decisions(template=(written.template_id, 0.93), param_name="Keanu Reeves", verify=0.9)
+    for paraphrase in (
+        "Keanu Reeves movies?",
+        "Films with Keanu Reeves?",
+        "Keanu Reeves acted in?",
+    ):
+        assert ask(paraphrase, movies, ledger, FakeProvider(script), lenient).trust == MEDIUM
     assert ask(FILMS, movies, ledger, FakeProvider(script), strict).trust == HIGH
     report = replay(movies, ledger)
     assert report.diverged == () and report.model_calls == 0
@@ -560,3 +584,223 @@ def test_writers_that_differ_only_in_the_columns_shown_agree(movies, ledger):
     assert "differ only in which columns they show" in outcome.trust_reasons[0]
     exact = AskSettings(writer=WriterSettings(agree_on_projection=False))
     assert isinstance(ask("Keanu Reeves films?", movies, ledger, pair(), exact), Ambiguous)
+
+
+def test_agreement_on_shared_columns_and_the_false_agreements_it_must_not_make():
+    from shuttle.compare import shared_columns_agree as agree
+    from shuttle.contracts import QueryRows
+
+    def t(columns, *rows):
+        return QueryRows(tuple(columns), tuple(tuple(r) for r in rows))
+
+    # the same people with since-dates; one shows an email, the other an on-call flag
+    a = t(("employee", "email", "on_call_since"), ("Ann", "a@x", "2025-01-01"),
+          ("Bo", "b@x", "2025-02-01"))  # fmt: skip
+    b = t(("employee", "currently_on_call", "since"), ("Bo", True, "2025-02-01"),
+          ("Ann", False, "2025-01-01"))  # fmt: skip
+    assert agree(a, b)
+    # one incident; different side columns, the same shared numbers
+    one = t(("id", "title", "resolved_at", "minutes"), ("INC-1", "x: y", "2025-01-01", 105))
+    other = t(("incident_id", "title", "status", "duration"), ("INC-1", "x: y", "resolved", 105))
+    assert agree(one, other)
+    # the same months; equal constant counts under different names are shared
+    months = t(("month", "tickets"), (7, 4), (8, 4))
+    assert agree(months, t(("m", "low_tickets"), (8, 4), (7, 4)))
+    # one side shows an extra measure: still the same answer
+    assert agree(t(("total_arr",), (21267.6,)), t(("total_arr", "customers"), (21267.6, 3)))
+    # different row counts (active only vs active or trial; an extra zero row)
+    six = t(("id", "name"), *[(f"C{i}", f"n{i}") for i in range(6)])
+    assert not agree(six, t(("id", "name"), *[(f"C{i}", f"n{i}") for i in range(5)]))
+    two = t(("service", "tickets"), ("orchard", 4), ("umbra", 0))
+    assert not agree(two, t(("service", "tickets"), ("orchard", 4)))
+    # a count that differs, grouped by something else
+    assert not agree(t(("service", "ticket_count"), ("nimbus", 9)),
+                     t(("product", "ticket_count"), ("Ledger", 31)))  # fmt: skip
+    # the same products, different revenue (same name or not), extra column or not
+    rev_a = t(("product", "revenue"), ("P1", 10.0), ("P2", 5.0))
+    assert not agree(rev_a, t(("product", "revenue", "subs"), ("P1", 120.0, 3), ("P2", 60.0, 2)))
+    assert not agree(rev_a, t(("product", "mrr", "subs"), ("P1", 120.0, 3), ("P2", 60.0, 2)))
+    # two different measures over the same groups
+    assert not agree(t(("service", "tickets"), ("a", 3), ("b", 1)),
+                     t(("service", "incidents"), ("a", 2), ("b", 5)))  # fmt: skip
+    # a different identity column cannot hide behind a shared low-information column
+    seg_a = t(("name", "segment"), ("Acme", "SMB"), ("Bolt", "SMB"))
+    seg_b = t(("customer", "segment"), ("Cora", "SMB"), ("Dune", "SMB"))
+    assert not agree(seg_a, seg_b)
+    # same-named columns must hold the same values
+    assert not agree(t(("name", "x"), ("Acme", "a"), ("Bolt", "b")),
+                     t(("name", "y"), ("Acme", "a"), ("Cora", "b")))  # fmt: skip
+    assert agree(t(("n",)), t(("m",)))  # both empty (the writer treats that as low trust)
+
+
+def test_a_likely_registry_template_skips_the_answerability_gate(movies, ledger):
+    first = ask(DIRECTOR, movies, ledger, agreeing())
+    films = writers(out(FILMS_1, name="Keanu Reeves"), out(FILMS_1, name="Keanu Reeves"))
+    # the closest template is too uncertain to serve but likely enough (p >= 0.4) that the
+    # question is about something the graph holds: no gate, the writers are asked
+    likely = FakeProvider(decisions(template=(first.template_id, 0.6), answerable=0.1), films)
+    outcome = ask(FILMS, movies, ledger, likely)
+    assert isinstance(outcome, Answer) and outcome.path == "writer"
+    assert "answerable" not in [q.id for _, qs in likely.decide_calls for q in qs]
+    # an unlikely closest template: the gate is asked and refuses below min_answerable
+    unlikely = FakeProvider(decisions(template=(first.template_id, 0.3), answerable=0.1), films)
+    outcome = ask("Which movies is Keanu in, by box office?", movies, ledger, unlikely)
+    assert isinstance(outcome, Refusal) and unlikely.generate_calls == []
+
+
+def test_a_value_the_question_does_not_state_stays_a_constant_of_the_template(movies, ledger):
+    from shuttle.registry.register import mentioned
+
+    since = (
+        "MATCH (p:Person {name: $name})-[:ACTED_IN]->(m:Movie) WHERE m.released >= $from "
+        "AND m.genres IS NOT NULL RETURN m.title AS title"
+    )
+    pair = writers(out(since, name="Keanu Reeves", **{"from": 1990}),
+                   out(since, name="Keanu Reeves", **{"from": 1990}))  # fmt: skip
+    first = ask(FILMS, movies, ledger, FakeProvider(decisions(), pair))
+    record = TemplateStore(ledger.conn).get(first.template_id)
+    specs = {p.name: p.fixed for p in record.parameters}
+    assert specs == {"name": False, "from": True}  # 1990 is not in the question
+    script = decisions(template=first.template_id, param_name="Carrie-Anne Moss")
+    provider = FakeProvider(script)
+    outcome = ask("Which movies is Carrie-Anne Moss in?", movies, ledger, provider)
+    assert outcome.path == "registry" and outcome.query.params == {
+        "name": "Carrie-Anne Moss",
+        "from": 1990,
+    }
+    asked = [q.id for _, qs in provider.decide_calls for q in qs]
+    assert asked == ["template", "param-name"]  # nothing asked about $from
+    assert mentioned(["open", "pending"], "open or pending tickets")
+    assert not mentioned(["open", "pending"], "tickets waiting on us")
+    assert not mentioned(False, "people who left") and mentioned(720, "slower than 720 minutes")
+    assert mentioned("2025-03-01", "since March 2025") and not mentioned("Speed", "speedy films")
+
+
+def test_an_exact_repeat_is_served_without_a_model_call_and_replays(movies, ledger):
+    first = ask(DIRECTOR, movies, ledger, agreeing())  # writers agree: a medium template
+    # the template's own question, asked again: no decision, the values it was written with
+    silent = FakeProvider({})
+    again = ask("  who directed   the matrix?", movies, ledger, silent)
+    assert silent.decide_calls == [] and silent.generate_calls == []
+    assert (again.path, again.reused, again.trust) == ("registry", True, MEDIUM)
+    assert again.query.params == {"title": "The Matrix"} and again.decision_ids == ()
+    assert "no model call" in again.trust_reasons[0]
+    assert ledger.get_answer(again.answer_id).decision_ids == ()
+    # a question answered from the template before is served with the values it got then
+    script = decisions(template=first.template_id, param_title="Speed")
+    asked = "Who was the director of Speed?"
+    matched = ask(asked, movies, ledger, FakeProvider(script))
+    assert matched.query.params == {"title": "Speed"}
+    repeat = ask(asked, movies, ledger, silent)
+    assert repeat.query.params == {"title": "Speed"} and silent.decide_calls == []
+    # a paraphrase still goes through the match decision
+    other = FakeProvider(script)
+    ask("Who was Speed's director?", movies, ledger, other)
+    assert [q.id for _, qs in other.decide_calls for q in qs] == ["template", "param-title"]
+    report = replay(movies, ledger)
+    assert report.diverged == () and report.model_calls == 0
+
+
+def test_an_evaluation_stand_in_for_the_caller_mints_no_trusted_template(movies, ledger):
+    from shuttle.evaluation import Item, evaluate
+
+    def pair():
+        return FakeProvider(
+            decisions(),
+            writers(
+                out(FILMS_1, "I read this as the titles.", name="Keanu Reeves"),
+                out(FILMS_2, "I read this as titles with years.", name="Keanu Reeves"),
+            ),
+        )
+
+    gold = "MATCH (p:Person {name: 'Keanu Reeves'})-[:ACTED_IN]->(m:Movie) RETURN m.title"
+    run = evaluate(movies, ledger, pair(), [Item("a", FILMS, gold, {}, True, "films")],
+                   SETTINGS, resolve_policy="primary")  # fmt: skip
+    result = run.results[0]
+    assert result.status == "ambiguous" and result.resolved_exact is True
+    resolved = next(a for a in ledger.iter_answers() if a.recompiled_from)
+    assert resolved.trust == LOW
+    choice = next(
+        ledger.get_decision(d) for d in resolved.decision_ids if ledger.get_decision(d).slot
+        == "resolve"
+    )  # fmt: skip
+    assert choice.by == "stand-in:primary"
+    record = next(
+        t for t in TemplateStore(ledger.conn).list("movies") if t.source_answer_id == resolved.id
+    )
+    assert record.trust == LOW and record.evidence == ()
+    # so a later question is not served from it: the registry offers no template
+    later = FakeProvider(decisions(template=record.id, param_name="Keanu Reeves"))
+    outcome = ask("Keanu Reeves films, please?", movies, ledger, later)
+    assert not isinstance(outcome, Answer)
+    assert "template" not in [q.id for _, qs in later.decide_calls for q in qs]
+    # a real caller's choice is high trust (see the disagreement test)
+
+
+def test_a_reused_template_reads_with_the_values_it_is_used_with(movies, ledger):
+    first = ask(DIRECTOR, movies, ledger, agreeing())
+    assert "The Matrix" not in first.reading  # the scripted reading names no film
+    from shuttle.pipeline import reading_for
+
+    record = TemplateStore(ledger.conn).get(first.template_id)
+    named = dataclasses.replace(record, reading="I read this as who directed The Matrix.")
+    assert reading_for(named, {"title": "Speed"}) == "I read this as who directed Speed."
+    assert reading_for(named, {"title": "The Matrix"}) == named.reading
+    script = decisions(template=first.template_id, param_title="Speed")
+    reused = ask("Who was the director of Speed?", movies, ledger, FakeProvider(script))
+    assert reused.reading.endswith("(the template's reading; values used now: title: Speed)")
+
+
+def test_one_model_twice_agrees_only_with_a_differently_worded_second_prompt(movies, ledger):
+    from shuttle.misspath.settings import INSTRUCTIONS, INSTRUCTIONS_ALTERNATE
+
+    with pytest.raises(ConfigError, match="differently worded"):
+        writer(WriterSettings(primary_model=HAIKU, second_model=HAIKU))
+    cheap = WriterSettings(primary_model=HAIKU, second_model=HAIKU, second_prompt="alternate")
+    writer(cheap)  # accepted
+    seen = []
+
+    def generate(prompt):
+        seen.append(prompt)
+        return out(DIRECTED_1 if len(seen) == 1 else DIRECTED_2, title="The Matrix", t="The Matrix")
+
+    answer = ask(DIRECTOR, movies, ledger, FakeProvider(decisions(), generate),
+                 AskSettings(writer=cheap))  # fmt: skip
+    assert isinstance(answer, Answer) and answer.trust == MEDIUM
+    first, second = seen
+    assert first.model == second.model == HAIKU
+    assert first.stable.startswith(INSTRUCTIONS) and second.stable.startswith(
+        INSTRUCTIONS_ALTERNATE
+    )
+    assert first.stable != second.stable and first.content == second.content
+    assert "(reworded)" in answer.trust_reasons[0]
+    # the default pair keeps one wording for both writers (the recorded prompts are unchanged)
+    assert WriterSettings().second_prompt == "same"
+
+
+def test_the_reworded_second_writer_sees_the_examples_in_the_reverse_order(
+    movies, ledger, monkeypatch
+):
+    import importlib
+
+    writer_module = importlib.import_module("shuttle.misspath.writer")
+
+    class Example:
+        def __init__(self, name):
+            self.canonical_question = f"question {name}?"
+            self.template = type("T", (), {"text": f"MATCH (n:{name}) RETURN n.x AS x"})()
+
+    monkeypatch.setattr(writer_module, "candidates",
+                        lambda *_a, **_k: (Example("A"), Example("B")))  # fmt: skip
+    seen = []
+
+    def generate(prompt):
+        seen.append(prompt.content)
+        return out(DIRECTED_1, title="The Matrix")
+
+    cheap = WriterSettings(primary_model=HAIKU, second_model=HAIKU, second_prompt="alternate",
+                           examples=2)  # fmt: skip
+    ask(DIRECTOR, movies, ledger, FakeProvider(decisions(), generate), AskSettings(writer=cheap))
+    first, second = seen[:2]
+    assert first.index("question A?") < first.index("question B?")
+    assert second.index("question B?") < second.index("question A?")

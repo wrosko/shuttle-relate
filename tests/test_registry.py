@@ -360,3 +360,19 @@ def test_shortlist_k_and_representation_are_settings(support_path, ledger):
     assert len(asked.options) == 3  # two candidates and "none"
     assert all("tickets" in o.description for o in asked.options[:2])
     assert "Cypher: MATCH (t:Ticket)" in asked.options[0].description
+
+
+def test_each_template_line_in_the_match_state_says_what_its_columns_hold(movies_path, ledger):
+    conn, schema, ground = setup(movies_path, "movies")
+    record = add(ledger, conn, schema, "Which movies did Keanu Reeves act in?", MOVIES_BY_ACTOR,
+                 literals=True)  # fmt: skip
+    templates = TemplateStore(ledger.conn).list("movies")
+    for returns, expected in ((True, True), (False, False)):
+        provider = FakeProvider({"template": "none"})
+        settings = RegistrySettings(state_returns=returns)
+        match_template("Who directed Speed?", templates, schema, provider.decide, ground, settings)
+        state = provider.decide_calls[0][0]
+        line = next(x for x in state.splitlines() if x.startswith(record.id))
+        assert ("[returns: " in line) is expected
+        if expected:
+            assert line.endswith("[returns: title = Movie.title]")

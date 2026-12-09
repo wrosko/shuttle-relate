@@ -256,6 +256,8 @@ def expand(
         mine: list[DecisionQuestion] = []
         ok = True
         for spec in record.parameters:
+            if spec.fixed:
+                continue  # a constant of the template: nothing to expand
             if spec.type == "LIST":
                 problems.append(f"{record.id}: a list parameter (${spec.name}) is not expanded")
                 ok = False
@@ -288,6 +290,9 @@ def expand(
         open_parameters: list[str] = []
         failed = ""
         for spec in record.parameters:
+            if spec.fixed:
+                per_parameter.append([(spec.name, spec.example)])
+                continue
             picked = chosen.get((index, spec.name), [])
             if not picked:
                 if spec.role == "limit" and spec.example is not None:

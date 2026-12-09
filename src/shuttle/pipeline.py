@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
+import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -29,6 +31,8 @@ from typing import Any
 
 from shuttle.compare import rows_digest
 from shuttle.contracts import (
+    EVIDENCE_CHECK_FAILED,
+    EVIDENCE_CHECKED,
     EVIDENCE_CONTRADICTION,
     EVIDENCE_CORRECTION,
     HIGH,
@@ -74,7 +78,7 @@ from shuttle.errors import (
 from shuttle.grammar import GrammarSettings, compile_question
 from shuttle.graph.ledger import Ledger, timestamp
 from shuttle.graph.registry import TemplateStore
-from shuttle.graph.schema import read_schema
+from shuttle.graph.schema import load_schema_notes, notes_beside, read_schema
 from shuttle.graph.store import Connection, connect, run_query
 from shuttle.graph.values import stored_values
 from shuttle.misspath import WriterSettings, writer
@@ -146,11 +150,33 @@ class Graph:
     schema: SchemaSummary
 
 
-def open_graph(path: str | Path, name: str | None = None) -> Graph:
-    """Open a store read-only and read its schema. The name defaults to the file's stem."""
+def open_graph(
+    path: str | Path, name: str | None = None, notes: str | Path | bool | None = None
+) -> Graph:
+    """Open a store read-only and read its schema. The name defaults to the file's stem.
+
+    Schema notes (what labels, relationship types and properties mean) are attached from
+    `notes`: a path; False for none; None to use `$SHUTTLE_SCHEMA_NOTES` if set ("off" for
+    none), else a `<stem>.schema-notes.toml` or `schema-notes.toml` beside the store. No notes
+    file means the schema text is exactly what it was before notes existed."""
     conn = connect(path)
     graph_name = name if name is not None else Path(str(path)).stem
-    return Graph(conn, graph_name, read_schema(conn, graph_name))
+    schema = read_schema(conn, graph_name)
+    if notes is None:
+        configured = os.environ.get("SHUTTLE_SCHEMA_NOTES", "").strip()
+        notes = False if configured.lower() == "off" else (configured or notes_beside(path))
+    if notes:
+        schema = schema.with_notes(load_schema_notes(notes))
+    return Graph(conn, graph_name, schema)
+
+
+def with_ledger_notes(graph: Graph, ledger: Ledger) -> Graph:
+    """The graph with notes recorded on the memory store's SchemaElement nodes attached
+    (they take precedence over a notes file); the graph itself when there are none."""
+    notes = ledger.schema_notes(graph.name)
+    if not notes:
+        return graph
+    return dataclasses.replace(graph, schema=graph.schema.with_notes(notes))
 
 
 class Recorder:
@@ -260,6 +286,7 @@ def ask(
     built_in = generator is None and settings.writer is not None
     if built_in:
         generator = writer(settings.writer)
+    graph = with_ledger_notes(graph, ledger)  # notes people recorded in the memory store
     asked = Question(question, graph.name)
     asked_at = timestamp()
     started = time.perf_counter()
@@ -270,6 +297,8 @@ def ask(
         settings_id = ledger.record_settings(settings_json(settings))
     declined: list[tuple[str, Declined]] = []
     templates = TemplateStore(ledger.conn, read_only=True).list(graph.name, as_of=as_of)
+    repeats = settings.registry.exact_repeats and recompiled_from is None  # re-derive on recompile
+    uses = ledger.template_uses(graph.name, as_of) if repeats else ()
     templates = shortlist_templates(
         question, templates, ledger.conn, provider, settings.retrieval,
         writable=record and not ledger.read_only,
@@ -283,6 +312,7 @@ def ask(
         and GENERATOR in order[order.index(REGISTRY) :]
     )
     answerable: float | None = None
+    registry_settings = dataclasses.replace(settings.registry, exact_repeats=repeats)
 
     def ground(kind: str, owner: str, prop: str, text: str) -> tuple[Any, ...]:
         return stored_values(graph.conn, kind, owner, prop, text, content_tokens(text))
@@ -300,10 +330,12 @@ def ask(
             if rung == REGISTRY:
                 result = match_template(
                     question, templates, graph.schema, recorder.decide, ground,
-                    settings.registry, ask_answerable=gate,
+                    registry_settings, ask_answerable=gate, uses=uses,
                 )  # fmt: skip
                 answerable = result.answerable
                 matched = result if isinstance(result, Matched) else None
+                if matched is not None and matched.repeat:  # rests on what the earlier did
+                    recorder.decision_ids.extend(matched.decision_ids)
                 outcome = result.query if isinstance(result, Matched) else result
             elif rung == GRAMMAR:
                 compiled = compile_question(
@@ -355,6 +387,7 @@ def ask(
             except StoreError as exc:
                 declined.append((rung, Declined(RefusalReason.INVALID_QUERY, str(exc))))
                 continue
+            checked = False
             if (
                 matched is not None
                 and rows.rows
@@ -367,7 +400,13 @@ def ask(
                         f"(p={0.0 if p is None else p:.2f})"
                     )
                     declined.append((rung, Declined(RefusalReason.LOW_CONFIDENCE, detail)))
+                    if record and not ledger.read_only:  # a failed reuse demotes the template
+                        TemplateStore(ledger.conn).add_evidence(
+                            matched.template.id, EVIDENCE_CHECK_FAILED, by="result-check",
+                            note=f"{question[:200]} (p={0.0 if p is None else p:.2f})",
+                        )  # fmt: skip
                     continue
+                checked = True
             answer = Answer(
                 question=asked,
                 query=outcome,
@@ -380,8 +419,9 @@ def ask(
             if not record:
                 return answer
             return _record_answer(
-                answer, graph, ledger, settings, settings_id, written, recompiled_from, asked_at
-            )
+                answer, graph, ledger, settings, settings_id, written, recompiled_from, asked_at,
+                checked=checked,
+            )  # fmt: skip
     except QuotaError:
         raise  # the provider is out of budget: not an answer to this question, so no refusal
     except ProviderError as exc:
@@ -412,16 +452,49 @@ def ask(
     return dataclasses.replace(refusal, answer_id=stored.id)
 
 
+def reading_for(template: TemplateRecord, params: Mapping[str, Any]) -> str:
+    """A template's reading for the values it was used with now: each value it was written
+    with is replaced in the sentence where it occurs; a changed value that does not occur is
+    listed after it, so the reading never names the first question's values as this one's."""
+    text = template.reading or template.template.description
+    unplaced = []
+    for spec in template.parameters:
+        if spec.name not in params or params[spec.name] == spec.example:
+            continue
+        old, new = _shown(spec.example), _shown(params[spec.name])
+        pattern = rf"(?<!\w){re.escape(old)}(?!\w)"
+        if old and re.search(pattern, text, flags=re.I):
+            text = re.sub(pattern, lambda _m, v=new: v, text, flags=re.I)
+        else:
+            unplaced.append(f"{(spec.property or spec.name).replace('_', ' ')}: {new}")
+    if unplaced:
+        text += f" (the template's reading; values used now: {'; '.join(unplaced)})"
+    return text
+
+
+def _shown(value: Any) -> str:
+    if value is None or isinstance(value, bool):
+        return "" if value is None else str(value).lower()
+    if isinstance(value, list | tuple):
+        return ", ".join(_shown(v) for v in value)
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
 def _standing(rung: str, matched: Matched | None, written: Written | None) -> dict[str, Any]:
     """Path, reuse, reading and trust of an answer, from the rung that produced it."""
     if matched is not None:
         template = matched.template
+        reasons = matched.trust.reasons
+        if matched.repeat:
+            reasons = ("a question this template answered before: no model call", *reasons)
         return {
             "path": PATH_REGISTRY,
             "reused": True,
-            "reading": template.reading or template.template.description,
+            "reading": reading_for(template, matched.query.params),
             "trust": matched.trust.level,
-            "trust_reasons": matched.trust.reasons,
+            "trust_reasons": reasons,
             "template_id": template.id,
         }
     if rung == GRAMMAR:
@@ -447,10 +520,13 @@ def _record_answer(
     written: Written | None,
     recompiled_from: str | None,
     asked_at: str = "",
+    *,
+    checked: bool = False,
 ) -> Answer:
     """Write an answer to the ledger and update the evidence it bears on: a registry answer
     that differs from the last one for the same template and parameters is a contradiction
-    (the template is demoted and this answer is low trust); a writer's answer becomes a
+    (the template is demoted and this answer is low trust); a registry answer whose result
+    passed the result check (`checked`) is a checked reuse; a writer's answer becomes a
     template, with agreement evidence when two writers agreed."""
     store = TemplateStore(ledger.conn)
     query = answer.query
@@ -479,6 +555,10 @@ def _record_answer(
             by="pipeline",
             note=f"answers {earlier[-1][0]} and {stored.id} differ for the same parameters",
             answer_ids=(earlier[-1][0], stored.id),
+        )
+    if checked and not contradicts and query.template_id:
+        store.add_evidence(
+            query.template_id, EVIDENCE_CHECKED, by="result-check", answer_ids=(stored.id,)
         )
     if written is not None:
         template_id = _register(
@@ -587,6 +667,7 @@ def resolve(
     *,
     by: str = "caller",
     note: str = "",
+    stand_in: bool = False,
 ) -> Answer | Refusal:
     """Record the caller's choice between the readings of an ambiguous question and serve it.
 
@@ -595,7 +676,14 @@ def resolve(
     ambiguous outcome, and its template is registered with the approver "caller" (high
     trust). "none" records a refusal. Limits come from the settings the question was asked
     with unless `settings` is given.
+
+    `stand_in=True` marks a choice made by an evaluation's stand-in for the caller (for
+    example "always the primary writer's reading"), not by a caller: it is recorded under
+    `by` (default "stand-in"), the answer is low trust and the template is registered with no
+    approval, so it is not served to later questions.
     """
+    if stand_in and by == "caller":
+        by = "stand-in"
     old = ledger.get_answer(answer_id)
     if old.status is not AnswerStatus.AMBIGUOUS:
         raise ShuttleError(f"answer {answer_id} is not ambiguous: there is nothing to resolve")
@@ -649,8 +737,12 @@ def resolve(
         latency_s=time.perf_counter() - started,
         path=PATH_WRITER,
         reading=chosen["reading"],
-        trust=HIGH,
-        trust_reasons=(f"the caller chose this reading ({by})",),
+        trust=LOW if stand_in else HIGH,
+        trust_reasons=(
+            f"an evaluation stand-in for the caller picked this reading ({by}); no caller did"
+            if stand_in
+            else f"the caller chose this reading ({by})",
+        ),
     )
     stored = ledger.record_answer(
         answer,
@@ -660,8 +752,9 @@ def resolve(
         rows_digest="" if rows.truncated else rows_digest(rows),
     )
     draft = Draft(chosen["model"], chosen["reading"], query, rows)
+    approver = "" if stand_in else "caller"
     template_id = _register(
-        TemplateStore(ledger.conn), ledger, graph, stored.id, draft, "caller", settings
+        TemplateStore(ledger.conn), ledger, graph, stored.id, draft, approver, settings
     )
     return dataclasses.replace(answer, answer_id=stored.id, template_id=template_id)
 
@@ -846,6 +939,8 @@ def replay(
             generator=generator,
             record=False,
             as_of=origin.asked_at or origin.at,
+            # a recompiled answer re-derived its decisions: no exact-repeat shortcut, as then
+            recompiled_from=old.recompiled_from if origin is old else None,
         )
         if origin is not old and isinstance(new, Ambiguous):
             new = _apply_choice(new, _recorded_choice(ledger, old), graph, used)

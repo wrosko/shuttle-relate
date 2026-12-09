@@ -124,6 +124,7 @@ def _run(args: argparse.Namespace) -> int:
         writer = WriterSettings(
             primary_model=settings.writer_primary, second_model=settings.writer_second,
             mode=settings.writer_mode, on_disagree=settings.on_disagree,
+            second_prompt=settings.writer_second_prompt,
         )  # fmt: skip
     knobs = CompoundSettings(
         ask=AskSettings(

@@ -138,6 +138,53 @@ def parse(
     return ParsedQuery(text, params, specs, labels_t, rels_t, props_t, returns, tuple(unknown))
 
 
+def returned(text: str) -> tuple[str, ...]:
+    """What each column of the final RETURN holds, with variables replaced by their label or
+    relationship type: `i.title AS title` -> "title = Incident.title", `count(DISTINCT t) AS n`
+    -> "n = count(DISTINCT Ticket)". Pure text; for showing a template to a decision model."""
+    bare = normalise(text).replace("`", "")
+    owner_of: dict[str, str] = {}
+    for variable, label in _NODE.findall(bare):
+        if variable:
+            owner_of.setdefault(variable, label)
+    for variable, types in _REL.findall(bare):
+        names = [t.strip().lstrip(":") for t in types.split("|")]
+        if variable and len(names) == 1:
+            owner_of.setdefault(variable, names[0])
+    clause = _RETURN.search(bare)
+    if not clause:
+        return ()
+    out = []
+    for column in _split(clause.group(1)):
+        column = re.sub(r"^\s*DISTINCT\s+", "", column.strip(), flags=re.I)
+        alias = re.search(rf"\s+AS\s+({_IDENT})\s*$", column, re.I)
+        expression = column[: alias.start()] if alias else column
+        source = re.sub(
+            rf"(?<![\w.$])({_IDENT})\b(?!\s*\()",
+            lambda m: owner_of.get(m.group(1), m.group(1)),
+            expression.strip(),
+        )
+        name = alias.group(1) if alias else expression.strip()
+        out.append(name if source == name else f"{name} = {source}")
+    return tuple(out)
+
+
+def _split(clause: str) -> list[str]:
+    columns, depth, current = [], 0, ""
+    for char in clause:
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        if char == "," and depth == 0:
+            columns.append(current)
+            current = ""
+        else:
+            current += char
+    columns.append(current)
+    return [c for c in columns if c.strip()]
+
+
 def describe(parsed: ParsedQuery) -> str:
     """A short deterministic description of what a template returns and takes."""
     parts = []

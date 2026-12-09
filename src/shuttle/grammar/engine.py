@@ -138,8 +138,9 @@ def describe_schema(schema: SchemaSummary) -> str:
     for rel in schema.relationships:
         props = ", ".join(_property_text(p) for p in rel.properties)
         inner = f"{rel.type} {{{props}}}" if props else rel.type
+        note = f" -- {rel.description}" if rel.description else ""
         for start, end in rel.endpoints:
-            lines.append(f"- ({start})-[{inner}]->({end})")
+            lines.append(f"- ({start})-[{inner}]->({end}){note}")
     return "\n".join(lines)
 
 

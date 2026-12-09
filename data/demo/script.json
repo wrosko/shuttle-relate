@@ -23,5 +23,7 @@
     "choice": "Customer Success",
     "by": "demo-user",
     "note": "the agent meant the Customer Success team"
-  }
+  },
+  "schema_notes": null,
+  "schema_notes_todo": "TODO(record): set schema_notes to \"../company.schema-notes.toml\" and run `uv run shuttle demo record` once the writer account is back; the notes change writer prompts, so the committed recording was made without them"
 }

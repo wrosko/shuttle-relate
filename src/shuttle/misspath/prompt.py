@@ -44,14 +44,16 @@ OUT_SCHEMA: dict[str, Any] = {
 
 def describe_schema(schema: SchemaSummary) -> str:
     """The schema as the writer sees it: `SchemaSummary.describe()` (types, value lists, ranges
-    and examples) plus one line per relationship pattern saying how to read it and how many
-    there are. Deterministic."""
+    and examples) plus one line per relationship pattern saying how to read it (its schema note
+    when there is one) and how many there are. Deterministic; without notes the bytes are what
+    they were before notes existed."""
     lines = [schema.describe(), "How to read the relationships:"]
     for r in schema.relationships:
         verb = r.type.replace("_", " ").lower()
+        meaning = r.description or None
         for start, end in r.endpoints:
             lines.append(
-                f"- (:{start})-[:{r.type}]->(:{end}): a {start} {verb} a {end} "
+                f"- (:{start})-[:{r.type}]->(:{end}): {meaning or f'a {start} {verb} a {end}'} "
                 f"({r.count} :{r.type} relationships in all)"
             )
     return "\n".join(lines)

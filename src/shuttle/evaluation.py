@@ -15,10 +15,21 @@ query shape share it). Scoring per question:
 Rows are compared as values only (column names and column order are ignored); row order
 matters only when the gold query has an ORDER BY. `lenient` additionally accepts a result that
 equals the gold rows after dropping columns from either side, as sets.
+
+The headline scorer is `required`: the answer must hold the values of the columns the question
+asks for (the gold result's *required* columns), matched by value; extra columns are fine,
+order matters only when the question asks for one, and a superlative question ("the most ...")
+also passes with the gold top row. Required columns come from the question file (`required`
+per question), else from a sidecar `<questions>.required.json` (`{"shapes": {shape: [cols]},
+"questions": {id: [cols]}}`), else the scorer falls back to `exact`. A refused unanswerable
+question is correct under every scorer. An ambiguous outcome is reported three ways: as the
+stand-in caller resolved it, unresolved (not answered), and by an oracle that picks the better
+reading.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import random
 import re
@@ -63,19 +74,31 @@ class Item:
     params: Mapping[str, Any]
     answerable: bool
     shape: str
+    required: tuple[str, ...] = ()  # gold columns the answer must hold; () -> exact scoring
 
 
 def load_items(path: str | Path) -> list[Item]:
     """Read a questions file. Records whose gold is marked as failed (`status` other than
-    "ok") are skipped."""
+    "ok") are skipped. Required columns: the record's `required`, else the sidecar
+    `<file stem>.required.json` beside it (per question id, then per shape), else none."""
+    path = Path(path)
+    sidecar = path.with_suffix(".required.json")
+    by_question: dict[str, list[str]] = {}
+    by_shape: dict[str, list[str]] = {}
+    if sidecar.is_file():
+        raw_sidecar = json.loads(sidecar.read_text(encoding="utf-8"))
+        by_question = raw_sidecar.get("questions") or {}
+        by_shape = raw_sidecar.get("shapes") or {}
     items = []
-    for number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
         raw = json.loads(line)
         if raw.get("status", "ok") != "ok":
             continue
         item_id = str(raw.get("id", number))
+        shape = str(raw.get("shape_id", item_id))
+        required = raw.get("required") or by_question.get(item_id) or by_shape.get(shape) or ()
         items.append(
             Item(
                 id=item_id,
@@ -83,7 +106,8 @@ def load_items(path: str | Path) -> list[Item]:
                 cypher=normalise(raw.get("cypher") or ""),
                 params=raw.get("params") or {},
                 answerable=bool(raw.get("answerable", True)),
-                shape=str(raw.get("shape_id", item_id)),
+                shape=shape,
+                required=tuple(required),
             )
         )
     return items
@@ -155,6 +179,174 @@ def plan(
 
 def is_ordered(cypher: str) -> bool:
     return re.search(r"\bORDER\s+BY\b", cypher, re.I) is not None
+
+
+# --------------------------------------------------------------------------- required columns
+
+# Evaluation-only heuristics over the question's wording (English): does it ask for an order,
+# or for "the most" without a count?
+ASKS_ORDER = re.compile(
+    r"\brank|\bin order\b|\bfirst\b|walk me up|shortest (dependency )?(chain|path)", re.I
+)
+SUPERLATIVE = re.compile(r"\b(most|best|top|biggest|largest|heaviest|highest)\b", re.I)
+EXPLICIT_K = re.compile(r"\b(top|the)\s+(\d+|five|three|ten)\b|\b\d+\s+[a-z]+s\b", re.I)
+_ROUND = re.compile(r"round\((.+?),\s*(\d+)\)\s+AS\s+(\w+)", re.I)
+MAX_COLUMN_ORDERS = 20000
+
+
+def _norm(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value).strip().strip("'\"").casefold())
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        return float(value)
+    text = str(value).strip().replace(",", "").replace("$", "").rstrip("%").strip()
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _day(text: str) -> tuple[str, str]:
+    """(date, minute) parts of an ISO-like string, or ("", "")."""
+    m = re.match(r"(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?", text.strip())
+    return (m.group(1), m.group(2) or "") if m else ("", "")
+
+
+def cell_equal(got: Any, gold: Any, digits: int | None = None) -> bool:
+    """One answer cell against one gold cell: numbers within 1e-6 (or equal after the gold
+    query's own rounding), text case- and space-insensitive, dates by day (or minute)."""
+    if isinstance(gold, bool):
+        return got is gold or _norm(got) in (("true", "yes") if gold else ("false", "no"))
+    if isinstance(gold, int | float):
+        number = _number(got)
+        if number is None:
+            return False
+        if digits is not None and abs(round(number, digits) - gold) <= 1e-9:
+            return True
+        return abs(number - gold) <= max(1e-6, 1e-6 * abs(gold))
+    if isinstance(gold, list):
+        if isinstance(got, list):
+            return [_norm(x) for x in got] == [_norm(x) for x in gold]
+        hay, at = _norm(got), 0
+        for part in (_norm(x) for x in gold):
+            at = hay.find(part, at)
+            if at < 0:
+                return False
+            at += len(part)
+        return True
+    if gold is None:
+        return got is None or _norm(got) in ("", "null", "none")
+    gold_day, gold_minute = _day(str(gold))
+    if gold_day:
+        got_day, got_minute = _day(str(got))
+        return got_day == gold_day and (not gold_minute or got_minute == gold_minute)
+    return _norm(got) == _norm(gold)
+
+
+def _rows_equal(got: list[tuple], gold: list[tuple], ordered: bool, digits: list) -> bool:
+    if len(got) != len(gold):
+        return False
+
+    def same(a: tuple, g: tuple) -> bool:
+        return all(cell_equal(x, y, d) for x, y, d in zip(a, g, digits, strict=True))
+
+    if ordered:
+        return all(same(a, g) for a, g in zip(got, gold, strict=True))
+    left = list(got)
+    for g in gold:
+        hit = next((i for i, a in enumerate(left) if same(a, g)), None)
+        if hit is None:
+            return False
+        del left[hit]
+    return True
+
+
+def _distinct(rows: list[tuple]) -> list[tuple]:
+    seen, out = set(), []
+    for row in rows:
+        key = tuple(_norm(x) for x in row)
+        if key not in seen:
+            seen.add(key)
+            out.append(row)
+    return out
+
+
+def required_rows(
+    gold: QueryRows, got: QueryRows, required: Sequence[str], question: str, gold_cypher: str = ""
+) -> bool | None:
+    """The answer holds the required gold columns, matched by value (extra columns are fine).
+
+    Order counts only when the question asks for one. When every required column is an
+    entity (no numbers) duplicate rows collapse on both sides. A superlative question without
+    a count also passes when the answer holds the gold top row (or one tied with it) and no
+    row contradicts the gold. None when a required column is not in the gold result (the
+    caller falls back to exact scoring). Ported from the head-to-head harness's scorer.
+    """
+    names = list(gold.columns)
+    if not required or any(c not in names for c in required):
+        return None
+    index = [names.index(c) for c in required]
+    rounded = {m.group(3): int(m.group(2)) for m in _ROUND.finditer(gold_cypher)}
+    digits = [rounded.get(c) for c in required]
+    wanted = [tuple(row[i] for i in index) for row in gold.rows]
+    if not got.rows or not got.columns:
+        return not wanted and not got.rows
+    numeric = [any(_number(r[k]) is not None and not isinstance(r[k], str) for r in wanted)
+               for k in range(len(required))]  # fmt: skip
+    entity_only = not any(numeric)
+    if entity_only:
+        wanted = _distinct(wanted)
+    ordered = ASKS_ORDER.search(question) is not None
+    width = len(got.columns)
+    if width < len(required):
+        return False
+    orders = itertools.permutations(range(width), len(required))
+    for order in itertools.islice(orders, MAX_COLUMN_ORDERS):
+        rows = [tuple(row[j] for j in order) for row in got.rows]
+        if entity_only:
+            rows = _distinct(rows)
+        if _rows_equal(rows, wanted, ordered, digits):
+            return True
+    if len(wanted) == 1 and len(got.rows) == 1 and _values_in_row(got.rows[0], wanted[0], digits):
+        return True
+    if SUPERLATIVE.search(question) and not EXPLICIT_K.search(question) and wanted:
+        return _top_row(got, wanted, numeric, digits)
+    return False
+
+
+def _values_in_row(row: tuple, wanted: tuple, digits: list) -> bool:
+    """A one-row answer that holds every required value, a text value possibly inside a
+    longer cell (a service named in an incident's title)."""
+
+    def held(value: Any, digit: int | None) -> bool:
+        if any(cell_equal(cell, value, digit) for cell in row):
+            return True
+        return isinstance(value, str) and any(_norm(value) in _norm(cell) for cell in row)
+
+    return all(held(v, d) for v, d in zip(wanted, digits, strict=True))
+
+
+def _top_row(got: QueryRows, wanted: list[tuple], numeric: list[bool], digits: list) -> bool:
+    top = wanted[0]
+    tied = [w for w in wanted if all(w[k] == top[k] for k in range(len(top)) if numeric[k])]
+    width = len(top)
+    for order in itertools.islice(itertools.permutations(range(len(got.columns)), width), 5000):
+        rows = [tuple(row[j] for j in order) for row in got.rows]
+        if not any(all(cell_equal(a, b, d) for a, b, d in zip(r, t, digits, strict=True))
+                   for r in rows for t in tied):  # fmt: skip
+            continue
+        if all(
+            all(cell_equal(a, b, d) for a, b, d in zip(r, w, digits, strict=True))
+            for r in rows
+            for w in wanted
+            if cell_equal(r[0], w[0], digits[0])
+        ):
+            return True
+    return False
 
 
 # --------------------------------------------------------------------------- running
@@ -232,10 +424,45 @@ class Result:
     resolved_exact: bool | None = None  # ambiguous: the stand-in caller's pick equals the gold
     resolved_lenient: bool | None = None  # ... ignoring extra or renamed columns
     detail: str = ""
+    required: bool = False  # the headline scorer (falls back to exact without required columns)
+    scorer: str = ""  # "required" or "exact" (no required columns known for the question)
+    candidates_required: tuple[bool, ...] = ()
+    candidates_lenient: tuple[bool, ...] = ()
+    candidates_overlap: tuple[bool, ...] = ()
+    resolved_required: bool | None = None
+    resolved_overlap: bool | None = None
+
+    @property
+    def refused_correctly(self) -> bool:
+        return self.status == "refused" and not self.item.answerable
 
     @property
     def correct(self) -> bool:
-        return self.status == "answered" and self.item.answerable and self.exact
+        """Exact rows, or a refused unanswerable question."""
+        return self.refused_correctly or (
+            self.status == "answered" and self.item.answerable and self.exact
+        )
+
+    def scored(self, scorer: str, ambiguous: str = "unresolved") -> bool:
+        """Right under one scorer ("required", "exact", "lenient", "overlap"). An ambiguous
+        outcome counts as `ambiguous`: "unresolved" (not answered: wrong), "resolved" (as
+        the stand-in caller resolved it) or "oracle" (either reading right)."""
+        if self.refused_correctly:
+            return True
+        if not self.item.answerable:
+            return False
+        if self.status == "answered":
+            return {"required": self.required, "exact": self.exact,
+                    "lenient": self.lenient, "overlap": self.overlap}[scorer]  # fmt: skip
+        if self.status != "ambiguous" or ambiguous == "unresolved":
+            return False
+        if ambiguous == "resolved":
+            return bool({"required": self.resolved_required, "exact": self.resolved_exact,
+                         "lenient": self.resolved_lenient,
+                         "overlap": self.resolved_overlap}[scorer])  # fmt: skip
+        return any({"required": self.candidates_required, "exact": self.candidates_exact,
+                    "lenient": self.candidates_lenient,
+                    "overlap": self.candidates_overlap}[scorer])  # fmt: skip
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -261,6 +488,10 @@ class Result:
             "resolved_exact": self.resolved_exact,
             "resolved_lenient": self.resolved_lenient,
             "detail": self.detail,
+            "required": self.required,
+            "scorer": self.scorer,
+            "candidates_required": list(self.candidates_required),
+            "resolved_required": self.resolved_required,
         }
 
 
@@ -299,6 +530,31 @@ def seed_registry(graph: Graph, ledger: Ledger, items: Sequence[Item], *, litera
     return run
 
 
+@dataclass(frozen=True)
+class Scores:
+    """One result against the gold under every scorer (all False when nothing ran)."""
+
+    exact: bool = False
+    lenient: bool = False
+    overlap: bool = False
+    required: bool = False
+
+
+def score_rows(item: Item, gold: QueryRows | None, got: QueryRows, ordered: bool) -> Scores:
+    if gold is None:
+        return Scores()
+    exact = same_rows(gold, got, ordered=ordered)
+    lenient = exact or lenient_rows(gold, got)
+    overlap = lenient or overlap_rows(gold, got)
+    required = required_rows(gold, got, item.required, item.question, item.cypher)
+    return Scores(exact, lenient, overlap, exact if required is None else required)
+
+
+def _scorer(item: Item, gold: QueryRows | None) -> str:
+    known = gold is not None and item.required and set(item.required) <= set(gold.columns)
+    return "required" if known else "exact"
+
+
 def evaluate(
     graph: Graph,
     ledger: Ledger,
@@ -315,8 +571,10 @@ def evaluate(
     """Ask every question, run its gold query on the same store, and score the outcome.
 
     `resolve_policy="primary"` stands in for the calling agent on an ambiguous outcome: it
-    always picks candidate 1 (the primary writer's reading), which records the choice and
-    registers that template. `progress`, if given, is called with each Result.
+    always picks candidate 1 (the primary writer's reading). The choice is recorded as a
+    stand-in's ("stand-in:primary"), never as a caller's: the served answer is low trust and
+    the template it registers has no approval, so the stand-in mints nothing that later
+    questions are served from. `progress`, if given, is called with each Result.
     """
     run = run or Run()
     templates = run.templates
@@ -360,24 +618,30 @@ def evaluate(
                     bool(expected),
                     expected,
                     detail=outcome.detail[:300],
+                    scorer=_scorer(item, gold),
                 )  # fmt: skip
             )
         elif isinstance(outcome, Ambiguous):
-            exact = []
+            scores = []
             for candidate in outcome.candidates:
                 try:
                     got = run_query(graph.conn, candidate.query, row_cap=gold_row_cap,
                                     timeout_s=settings.statement_timeout_s)  # fmt: skip
                 except StoreError:
-                    exact.append(False)
+                    scores.append(Scores())
                     continue
-                exact.append(gold is not None and same_rows(gold, got, ordered=ordered))
-            resolved = resolved_lenient = None
+                scores.append(score_rows(item, gold, got, ordered))
+            resolved: Scores | None = None
             if resolve_policy == "primary":
-                chosen = resolve(outcome.answer_id, "1", graph, ledger, settings)
-                usable = isinstance(chosen, Answer) and gold is not None
-                resolved = usable and same_rows(gold, chosen.rows, ordered=ordered)
-                resolved_lenient = resolved or (usable and lenient_rows(gold, chosen.rows))
+                chosen = resolve(
+                    outcome.answer_id, "1", graph, ledger, settings,
+                    by="stand-in:primary", stand_in=True,
+                )  # fmt: skip
+                resolved = (
+                    score_rows(item, gold, chosen.rows, ordered)
+                    if isinstance(chosen, Answer)
+                    else Scores()
+                )
             run.results.append(
                 Result(
                     item,
@@ -390,22 +654,27 @@ def evaluate(
                     latency,
                     bool(expected),
                     expected,
-                    candidates_exact=tuple(exact),
-                    resolved_exact=resolved,
-                    resolved_lenient=resolved_lenient,
+                    candidates_exact=tuple(s.exact for s in scores),
+                    resolved_exact=None if resolved is None else resolved.exact,
+                    resolved_lenient=None if resolved is None else resolved.lenient,
                     query=" | ".join(c.query.text for c in outcome.candidates),
+                    scorer=_scorer(item, gold),
+                    candidates_required=tuple(s.required for s in scores),
+                    candidates_lenient=tuple(s.lenient for s in scores),
+                    candidates_overlap=tuple(s.overlap for s in scores),
+                    resolved_required=None if resolved is None else resolved.required,
+                    resolved_overlap=None if resolved is None else resolved.overlap,
                 )  # fmt: skip
             )
         else:
-            exact_rows = gold is not None and same_rows(gold, outcome.rows, ordered=ordered)
-            lenient = exact_rows or (gold is not None and lenient_rows(gold, outcome.rows))
+            got = score_rows(item, gold, outcome.rows, ordered)
             run.results.append(
                 Result(
                     item,
                     "answered",
                     str(outcome.query.source),
-                    exact_rows,
-                    lenient,
+                    got.exact,
+                    got.lenient,
                     "",
                     outcome.cost_usd,
                     latency,
@@ -415,7 +684,9 @@ def evaluate(
                     outcome.query.text,
                     outcome.trust,
                     outcome.reused,
-                    lenient or (gold is not None and overlap_rows(gold, outcome.rows)),
+                    got.overlap,
+                    required=got.required,
+                    scorer=_scorer(item, gold),
                 )  # fmt: skip
             )
         if progress is not None:
@@ -423,38 +694,60 @@ def evaluate(
     return run
 
 
+SCORERS = ("required", "exact", "lenient", "overlap")
+AMBIGUOUS_COUNTED = ("resolved", "unresolved", "oracle")
+
+
 def summarise(results: Sequence[Result]) -> dict[str, Any]:
-    """The headline numbers. Rates are fractions of all n questions unless named otherwise."""
+    """The headline numbers. Rates are fractions of all n questions unless named otherwise.
+
+    `headline` is the required-columns scorer with ambiguous outcomes counted three ways;
+    `scores` gives every scorer the same way. A refused unanswerable question counts as
+    correct in every accuracy figure."""
     n = len(results)
     if n == 0:
         return {"n": 0}
     answered = [r for r in results if r.status == "answered"]
     ambiguous = [r for r in results if r.status == "ambiguous"]
-    correct = [r for r in answered if r.correct]
+    correct = [r for r in results if r.correct]
+    answered_correct = [r for r in answered if r.correct]
     wrong = [r for r in answered if not r.correct]
     answerable = [r for r in results if r.item.answerable]
     unanswerable = [r for r in results if not r.item.answerable]
+    refused_right = sum(r.refused_correctly for r in results)
     latencies = sorted(r.latency_s for r in results)
     paths = Counter(r.path for r in results)
+    scores = {
+        scorer: {how: sum(r.scored(scorer, how) for r in results) / n for how in AMBIGUOUS_COUNTED}
+        for scorer in SCORERS
+    }
     return {
         "n": n,
         "answerable": len(answerable),
         "unanswerable": len(unanswerable),
+        "headline": {"scorer": "required", **scores["required"]},
+        "scores": scores,
+        "scored_by_required_columns": sum(r.scorer == "required" for r in answerable),
         "coverage_answered": len(answered) / n,
         "accuracy_correct": len(correct) / n,
-        "accuracy_of_answerable": len(correct) / len(answerable) if answerable else 0.0,
-        "precision_of_answered": len(correct) / len(answered) if answered else 0.0,
-        "lenient_correct": sum(r.lenient and r.item.answerable for r in answered) / n,
-        "silent_wrong": (len(answered) - len(correct)) / n,
+        "accuracy_of_answerable": len(answered_correct) / len(answerable) if answerable else 0.0,
+        "precision_of_answered": len(answered_correct) / len(answered) if answered else 0.0,
+        "lenient_correct": (sum(r.lenient and r.item.answerable for r in answered) + refused_right)
+        / n,
+        "silent_wrong": len(wrong) / n,
         "wrong_by_trust": dict(sorted(Counter(r.trust or "none" for r in wrong).items())),
         "answered_by_trust": dict(sorted(Counter(r.trust or "none" for r in answered).items())),
+        "wrong_required_by_trust": dict(
+            sorted(Counter(r.trust or "none" for r in answered if not r.scored("required")).items())
+        ),
         "ambiguous": len(ambiguous),
         "ambiguous_rate": len(ambiguous) / n,
         "ambiguous_first_candidate_correct": sum(
             bool(r.candidates_exact and r.candidates_exact[0]) for r in ambiguous
         ),
         "ambiguous_any_candidate_correct": sum(any(r.candidates_exact) for r in ambiguous),
-        "overlap_correct": sum(r.overlap for r in answered if r.item.answerable) / n,
+        "overlap_correct": (sum(r.overlap for r in answered if r.item.answerable) + refused_right)
+        / n,
         "wrong_overlap_by_trust": dict(
             sorted(Counter(r.trust or "none" for r in answered if not r.overlap).items())
         ),
@@ -469,7 +762,7 @@ def summarise(results: Sequence[Result]) -> dict[str, Any]:
         "refused_answerable": sum(r.status == "refused" for r in answerable),
         "registry_hit_share": paths.get("registry", 0) / n,
         "paths": dict(sorted(Counter(r.path or r.status for r in results).items())),
-        "correct_by_path": dict(sorted(Counter(r.path for r in correct).items())),
+        "correct_by_path": dict(sorted(Counter(r.path or r.status for r in correct).items())),
         "refusal_reasons": dict(sorted(Counter(r.reason for r in results if r.reason).items())),
         "cost_mean_usd": sum(r.cost_usd for r in results) / n,
         "cost_total_usd": sum(r.cost_usd for r in results),

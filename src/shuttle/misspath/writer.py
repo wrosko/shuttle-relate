@@ -34,7 +34,15 @@ from shuttle.contracts import (
 from shuttle.errors import ConfigError, NotReadOnlyError, QueryTimeoutError, StoreError
 from shuttle.graph.store import run_query
 from shuttle.misspath.prompt import OUT_SCHEMA, parse_output, repair_prompt, writer_prompt
-from shuttle.misspath.settings import AGREEMENT, AMBIGUOUS, SERVE_PRIMARY, SINGLE, WriterSettings
+from shuttle.misspath.settings import (
+    AGREEMENT,
+    ALTERNATE,
+    AMBIGUOUS,
+    SAME,
+    SERVE_PRIMARY,
+    SINGLE,
+    WriterSettings,
+)
 from shuttle.registry.match import RegistrySettings, candidates
 from shuttle.registry.parse import normalise, parse
 
@@ -51,9 +59,21 @@ def check_settings(settings: WriterSettings) -> None:
         raise ConfigError(
             f"on_disagree must be {AMBIGUOUS} or {SERVE_PRIMARY}, got {settings.on_disagree!r}"
         )
-    if settings.mode == AGREEMENT and settings.primary_model == settings.second_model:
+    if settings.second_prompt not in (SAME, ALTERNATE):
         raise ConfigError(
-            "agreement needs two different writer models; set a second model or use single mode"
+            f"second_prompt must be {SAME} or {ALTERNATE}, got {settings.second_prompt!r}"
+        )
+    independent = settings.second_prompt == ALTERNATE and (
+        settings.second_instructions != settings.instructions
+    )
+    if (
+        settings.mode == AGREEMENT
+        and settings.primary_model == settings.second_model
+        and not independent
+    ):
+        raise ConfigError(
+            "agreement needs two different writer models, or one model with a differently "
+            "worded second prompt (second_prompt=alternate); or use single mode"
         )
 
 
@@ -82,8 +102,10 @@ def write(context: RungContext, settings: WriterSettings) -> Written | Declined:
             return Declined(RefusalReason.INVALID_QUERY, f"the written query {primary.problem}")
         return Written((primary,), trust=LOW, reasons=("one writer; nothing has confirmed it",))
 
-    second = _draft(context, settings.second_model, settings)
+    second = _draft(context, settings.second_model, settings, second=True)
     pair = f"{settings.primary_model}+{settings.second_model}"
+    if settings.second_prompt == ALTERNATE:
+        pair += "(reworded)"
     if not primary.usable and not second.usable:
         return Declined(
             RefusalReason.INVALID_QUERY,
@@ -122,13 +144,21 @@ def write(context: RungContext, settings: WriterSettings) -> Written | Declined:
     return Written((primary, second), trust=LOW, reasons=(reason,))
 
 
-def _draft(context: RungContext, model: str, settings: WriterSettings) -> Draft:
-    """One writer's attempt: write, check, and at most one repair turn."""
+def _draft(
+    context: RungContext, model: str, settings: WriterSettings, second: bool = False
+) -> Draft:
+    """One writer's attempt: write, check, and at most one repair turn. The second writer
+    with `second_prompt` "alternate" gets the other wording and the examples reversed."""
+    alternate = second and settings.second_prompt == ALTERNATE
     examples = ()
     if settings.examples > 0:
         nearest = RegistrySettings(representation="canonical+description",
                                    shortlist_k=settings.examples)  # fmt: skip
         examples = candidates(context.question.text, context.templates, nearest)
+        if alternate:
+            examples = tuple(reversed(examples))
+    if alternate:
+        settings = dataclasses.replace(settings, instructions=settings.second_instructions)
     prompt = writer_prompt(context.graph.schema, context.question.text, model, settings, examples)
     draft, output = _attempt(context, prompt, model, settings)
     needs_repair = draft.answerable and (not draft.usable or draft.empty)

@@ -5,12 +5,15 @@ import json
 from shuttle.contracts import QueryRows
 from shuttle.evaluation import (
     Item,
+    Result,
+    cell_equal,
     evaluate,
     is_ordered,
     lenient_rows,
     load_items,
     plan,
     recorded_generator,
+    required_rows,
     same_rows,
     seed_registry,
     summarise,
@@ -134,8 +137,69 @@ def test_evaluate_scores_registry_generator_and_refusals(movies_path, ledger, tm
 
     summary = summarise(run.results)
     assert summary["n"] == 4 and summary["answerable"] == 3
-    assert summary["coverage_answered"] == 0.75 and summary["accuracy_correct"] == 0.5
+    # the refused unanswerable question (e4) counts as correct: 2 right answers + 1 refusal
+    assert summary["coverage_answered"] == 0.75 and summary["accuracy_correct"] == 0.75
+    assert summary["precision_of_answered"] == 2 / 3 and summary["accuracy_of_answerable"] == 2 / 3
+    assert summary["headline"]["unresolved"] == 0.75
     assert summary["silent_wrong"] == 0.25 and summary["refusal"] == 0.25
     assert summary["refused_unanswerable"] == 1 and summary["registry_hit_share"] == 0.5
     assert summary["paths"] == {"generated": 1, "refused": 1, "registry": 2}
     assert summarise([]) == {"n": 0}
+
+
+def test_required_columns_scorer_matches_asked_for_columns_by_value():
+    gold = rows(["id", "name", "arr"], ["C1", "Acme", 10.0], ["C2", "Bolt", 20.0])
+    # the answer leaves out the id, renames the columns and adds one: still right
+    got = rows(["customer", "total", "region"], ["Bolt", 20, "EMEA"], ["Acme", 10, "NA"])
+    assert required_rows(gold, got, ("name", "arr"), "Which customers have ARR?") is True
+    assert not same_rows(gold, got, ordered=False)  # exact would call it wrong
+    wrong = rows(["customer", "total"], ["Bolt", 21], ["Acme", 10])
+    assert required_rows(gold, wrong, ("name", "arr"), "Which customers have ARR?") is False
+    # order counts only when the question asks for one
+    flipped = rows(["c", "t"], ["Bolt", 20], ["Acme", 10])
+    assert required_rows(gold, flipped, ("name", "arr"), "List customers by ARR")
+    assert not required_rows(gold, flipped, ("name", "arr"), "Rank customers by ARR")
+    # entity-only answers collapse duplicates (one row per ticket still names the customers)
+    dup = rows(["c", "ticket"], ["Acme", "T1"], ["Acme", "T2"], ["Bolt", "T3"])
+    assert required_rows(gold, dup, ("name",), "Which customers wrote in?")
+    # a superlative without a count passes with the gold top row
+    top = rows(["c", "t"], ["Bolt", 20])
+    ranked = rows(["name", "arr"], ["Bolt", 20.0], ["Acme", 10.0])
+    assert required_rows(ranked, top, ("name", "arr"), "Who has the most ARR?")
+    assert not required_rows(ranked, top, ("name", "arr"), "Show the top 2 by ARR")
+    # unknown required column: the caller falls back to exact
+    assert required_rows(gold, got, ("nope",), "q") is None
+    assert cell_equal("2025-06-01T10:00:00", "2025-06-01") and cell_equal(" acme ", "Acme")
+    assert cell_equal(3.1416, 3.14, 2) and not cell_equal(3.1416, 3.14)
+    assert not cell_equal(True, 1) and cell_equal(1, 1.0)
+
+
+def test_ambiguous_outcomes_are_counted_resolved_unresolved_and_by_oracle():
+    item = Item("a", "q", "MATCH (n) RETURN n", {}, True, "s")
+    ambiguous = Result(
+        item, "ambiguous", "", False, False, "", 0.0, 0.0, False,
+        candidates_exact=(False, True), resolved_exact=False, resolved_lenient=False,
+        candidates_required=(False, True), resolved_required=False,
+    )  # fmt: skip
+    refused = Result(Item("u", "u", "", {}, False, "u"), "refused", "", False, False, "x", 0, 0,
+                     False)  # fmt: skip
+    summary = summarise([ambiguous, refused])
+    assert summary["headline"] == {"scorer": "required", "resolved": 0.5, "unresolved": 0.5,
+                                   "oracle": 1.0}  # fmt: skip
+    assert summary["scores"]["exact"]["oracle"] == 1.0 and refused.correct
+
+
+def test_required_columns_come_from_the_record_or_a_sidecar(tmp_path):
+    path = tmp_path / "q.jsonl"
+    lines = [
+        {"id": "A", "shape_id": "s1", "question": "a", "cypher": "X", "required": ["x"]},
+        {"id": "B", "shape_id": "s1", "question": "b", "cypher": "X"},
+        {"id": "C", "shape_id": "s2", "question": "c", "cypher": "X"},
+        {"id": "D", "shape_id": "s3", "question": "d", "cypher": "X"},
+    ]
+    path.write_text("\n".join(json.dumps(line) for line in lines))
+    (tmp_path / "q.required.json").write_text(
+        json.dumps({"shapes": {"s1": ["s"], "s2": ["t"]}, "questions": {"C": ["c"]}})
+    )
+    got = {i.id: i.required for i in load_items(path)}
+    assert got == {"A": ("x",), "B": ("s",), "C": ("c",), "D": ()}

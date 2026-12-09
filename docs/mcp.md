@@ -28,7 +28,7 @@ shuttle mcp --store GRAPH.rl --ledger LEDGER.rl [--graph NAME]
 ## What trust means
 
 - `high`: the caller chose the reading, or a named approver approved it, or two writers agreed
-  and it was reused 3 times without contradiction.
+  and it was reused 3 times, each passing the result check, without contradiction.
 - `medium`: two independent query writers returned the same rows.
 - `low`: nothing confirms it, or a contradiction, correction or schema change is newer than the
   confirmation. Treat it as unconfirmed and say so.

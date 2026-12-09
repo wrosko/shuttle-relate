@@ -219,6 +219,7 @@ def _ask_settings(args: argparse.Namespace, settings: Settings) -> AskSettings:
         writer = WriterSettings(
             primary_model=settings.writer_primary,
             second_model=settings.writer_second,
+            second_prompt=settings.writer_second_prompt,
             mode=settings.writer_mode,
             on_disagree=settings.on_disagree,
         )

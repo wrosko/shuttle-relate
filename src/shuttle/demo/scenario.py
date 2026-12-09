@@ -65,6 +65,13 @@ class Script:
     correct_by: str
     correct_note: str
     sha256: str = ""
+    # schema notes for the graph (path relative to the script), or None for none. The demo
+    # company's notes ship as data/company.schema-notes.toml but are off in the committed
+    # script: they change the writer prompts, and the recording's writer responses cannot be
+    # re-recorded while the writer account is blocked.
+    # TODO(record): set "schema_notes": "../company.schema-notes.toml" in data/demo/script.json
+    # and run `uv run shuttle demo record` (live writers), then commit data/demo/.
+    schema_notes: Path | None = None
 
 
 def load_script(path: Path) -> Script:
@@ -92,6 +99,7 @@ def load_script(path: Path) -> Script:
             correct_by=raw["correct"].get("by", "demo-user"),
             correct_note=raw["correct"].get("note", ""),
             sha256=hashlib.sha256(text.encode()).hexdigest(),
+            schema_notes=(path.parent / raw["schema_notes"]) if raw.get("schema_notes") else None,
         )
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ConfigError(f"demo script {path} is not valid: {exc!r}") from None
@@ -460,7 +468,7 @@ def _drift(run: Run, step: Step) -> None:
     step.lines.append(
         f"  on a copy of the graph: {element} renamed to {script.drift_to} ({changed} nodes)"
     )
-    graph = open_graph(graph_copy, run.graph.name)
+    graph = open_graph(graph_copy, run.graph.name, run.script.schema_notes or False)
     ledger = Ledger.open(ledger_copy)
     try:
         report = drift.check_drift(graph.conn, ledger.conn, graph.name)
@@ -653,7 +661,7 @@ def run_scenario(
     ledger_path = workdir / "memory.rl"
     if ledger_path.exists():
         raise ConfigError(f"{ledger_path} exists: give an empty --workdir")
-    graph = open_graph(graph_path, script.graph)
+    graph = open_graph(graph_path, script.graph, script.schema_notes or False)
     meter = Metered(provider)
     run = Run(
         script, graph, graph_path, Ledger.open(ledger_path), ledger_path, workdir, meter,

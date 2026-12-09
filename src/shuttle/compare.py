@@ -43,25 +43,104 @@ def agreeing_rows(a: QueryRows, b: QueryRows, *, projection: bool = False) -> bo
     columns of one are put in some single order (names are ignored, row order is ignored).
 
     Stricter than `same_rows`, which sorts the values inside each row and so would call
-    {(x, y), (p, q)} and {(y, x), (p, q)} equal. With `projection` the two may differ in
-    width: the narrower one must equal a selection of the wider one's columns, row for row
-    (the writers found the same things and chose to show more or less about each).
+    {(x, y), (p, q)} and {(y, x), (p, q)} equal. With `projection` the two need only agree on
+    the columns they share (see `shared_columns_agree`).
     """
-    wide, narrow = (a, b) if len(a.columns) >= len(b.columns) else (b, a)
-    width = len(narrow.columns)
-    if len(a.rows) != len(b.rows) or width == 0:
+    if projection:
+        return shared_columns_agree(a, b)
+    width = len(a.columns)
+    if len(a.rows) != len(b.rows) or width == 0 or len(b.columns) != width:
         return False
-    if len(wide.columns) != width and not projection:
-        return False
-    rows_wide, rows_narrow = _rows(wide), _rows(narrow)
-    target = Counter(rows_narrow)
-    in_narrow = [Counter(row[i] for row in rows_narrow) for i in range(width)]
-    in_wide = [Counter(row[j] for row in rows_wide) for j in range(len(wide.columns))]
-    # column i of the narrow table can only be a wide column that holds the same values
-    fits = [[j for j, held in enumerate(in_wide) if held == in_narrow[i]] for i in range(width)]
+    rows_a, rows_b = _rows(a), _rows(b)
+    target = Counter(rows_b)
+    in_b = [Counter(row[i] for row in rows_b) for i in range(width)]
+    in_a = [Counter(row[j] for row in rows_a) for j in range(width)]
+    fits = [[j for j, held in enumerate(in_a) if held == in_b[i]] for i in range(width)]
     orders = (order for order in itertools.product(*fits) if len(set(order)) == width)
     for order in itertools.islice(orders, MAX_PROJECTIONS):
-        if Counter(tuple(row[j] for j in order) for row in rows_wide) == target:
+        if Counter(tuple(row[j] for j in order) for row in rows_a) == target:
+            return True
+    return False
+
+
+def _numeric(column: list[Any]) -> bool:
+    present = [v for v in column if v is not None]
+    return bool(present) and all(
+        isinstance(v, int | float) and not isinstance(v, bool) for v in present
+    )
+
+
+def _name(column: str) -> str:
+    return column.strip().strip("`").casefold()
+
+
+def shared_columns_agree(a: QueryRows, b: QueryRows) -> bool:
+    """Two results agree on the columns they share, and nothing they disagree on matters.
+
+    A column of one result is shared with a column of the other when both have the same
+    name, or when their values prove it: the same values, and either more than one distinct
+    value, a one-row result or numbers. Names are left out only where the values prove the
+    match. They agree when, for one pairing of shared columns,
+
+    - both have the same number of rows (and some columns);
+    - the rows are equal on the shared columns (as multisets);
+    - same-named columns are shared and hold the same values;
+    - the numeric columns are shared, except extra measures shown by one side only: when
+      both sides have a numeric column the other cannot match, they computed different
+      things (a count of tickets against a count of incidents);
+    - the shared columns tell the rows apart as well as the whole result does, so an
+      unshared column is only a side attribute of the rows both found (a different
+      identity column cannot hide behind a shared low-information one).
+    """
+    if len(a.rows) != len(b.rows) or not a.columns or not b.columns:
+        return False
+    if not a.rows:
+        return True  # both empty: the same (non-)answer, which confirms nothing by itself
+    rows_a, rows_b = _rows(a), _rows(b)
+    cols_a = [[row[i] for row in a.rows] for i in range(len(a.columns))]
+    cols_b = [[row[j] for row in b.rows] for j in range(len(b.columns))]
+    held_a = [Counter(row[i] for row in rows_a) for i in range(len(a.columns))]
+    held_b = [Counter(row[j] for row in rows_b) for j in range(len(b.columns))]
+    one_row = len(a.rows) == 1
+    named: dict[int, int] = {}
+    for i, name in enumerate(a.columns):
+        for j, other in enumerate(b.columns):
+            if _name(name) == _name(other):
+                if held_a[i] != held_b[j]:
+                    return False  # the same column, different values
+                named[i] = j
+    proven = [
+        [
+            j
+            for j in range(len(b.columns))
+            if held_a[i] == held_b[j]
+            and (one_row or len(held_a[i]) > 1 or (_numeric(cols_a[i]) and _numeric(cols_b[j])))
+        ]
+        for i in range(len(a.columns))
+    ]
+    numeric_a = {i for i, column in enumerate(cols_a) if _numeric(column)}
+    numeric_b = {j for j, column in enumerate(cols_b) if _numeric(column)}
+    # for each column of a: its forced partner, else any proven partner, else unshared (None)
+    choices = []
+    for i in range(len(a.columns)):
+        if i in named:
+            choices.append([named[i]])
+        else:
+            options: list[int | None] = [j for j in proven[i] if j not in named.values()]
+            choices.append([*options, None])
+    distinct_a, distinct_b = len(set(rows_a)), len(set(rows_b))
+    for pairing in itertools.islice(itertools.product(*choices), MAX_PROJECTIONS):
+        pairs = [(i, j) for i, j in enumerate(pairing) if j is not None]
+        partners = [j for _, j in pairs]
+        if not pairs or len(set(partners)) != len(partners):
+            continue
+        if numeric_a - {i for i, _ in pairs} and numeric_b - set(partners):
+            continue  # each side has a measure the other does not match
+        left = Counter(tuple(row[i] for i, _ in pairs) for row in rows_a)
+        right = Counter(tuple(row[j] for _, j in pairs) for row in rows_b)
+        if left != right:
+            continue
+        if len(left) == distinct_a and len(right) == distinct_b:
             return True
     return False
 

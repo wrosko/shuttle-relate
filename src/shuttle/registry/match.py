@@ -5,14 +5,16 @@
                 for, one yes/no question: can the schema answer this at all?
     slots       one call: a value for every parameter, from options drawn from the graph
                 (stored values), the schema (enumerations) or the question (numbers, dates,
-                words); each with "none of these"
+                words); each with "none of these". A fixed parameter keeps its value and is
+                not asked about.
 
 Returns `Matched` or `Declined`. Only templates at or above `min_trust` are candidates (see
 `shuttle.trust`). The layout, the instruction texts and the thresholds are named settings; the
 defaults follow the owner's decision-model prompting experiment ("spike-e", 2026-12-09,
 google/gemini-decision-1 on a company graph, held-out test split, n = 136 questions):
 
-- all templates in the state, one per line as "id: question with <holes> (description)",
+- all templates in the state, one per line as "id: question with <holes> (description)"
+  (since then each line also lists what its columns hold: `state_returns`),
   compact schema first, bare ids as options, no keyword shortlist: 95.6% right, and at
   p >= 0.90 113 of 136 accepted with none wrong. A BM25 shortlist of 15 had 89% recall and
   capped accuracy, so the shortlist is used only above `shortlist_above` templates.
@@ -28,13 +30,14 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from shuttle.contracts import (
     MEDIUM,
     CompiledQuery,
+    DecisionAnswer,
     DecisionQuestion,
     DecisionResult,
     DecisionType,
@@ -48,6 +51,7 @@ from shuttle.contracts import (
     SchemaSummary,
     TemplateRecord,
 )
+from shuttle.registry.parse import returned
 from shuttle.registry.shortlist import shortlist
 from shuttle.text import content_tokens, dates_in, numbers_in
 from shuttle.trust import Trust, assess, at_least, drift
@@ -113,10 +117,14 @@ class RegistrySettings:
     min_match_probability: float = 0.9  # (spike-e) below this the template choice is not trusted
     answerable_instructions: str = ANSWERABLE_INSTRUCTIONS  # (spike-e)
     answerable_gate: bool = True  # ask it (only when a writer would otherwise be called)
-    # below this p(answerable) no writer is called. Chosen on the dev split (n=151: no false
-    # refusal and no false accept between 0.33 and 0.36); a false refusal costs more than a
-    # writer call, and the writers decline unanswerable questions themselves.
-    min_answerable: float = 0.35
+    # below this p(answerable) no writer is called. Chosen on the dev split (seed 7, n=151:
+    # 139 answerable, lowest p 0.373; 12 unanswerable, highest p 0.317): every threshold in
+    # (0.317, 0.373] makes no mistake there, and the lowest one is taken because a false
+    # refusal costs more than a writer call (the writers decline unanswerable questions).
+    min_answerable: float = 0.32
+    # a registry template this likely (though below the match threshold) means the question
+    # is about something the graph holds: skip the answerability question then
+    skip_gate_above: float = 0.4
     verify_below: float = 0.97  # verify the result of a match less certain than this (0: off)
     verify_min: float = 0.7  # (spike-e) below this p(the result answers the question): decline
     verify_instructions: str = VERIFY_INSTRUCTIONS  # (spike-e, minus "or returned no rows")
@@ -126,17 +134,76 @@ class RegistrySettings:
     serve_proposed: bool = False  # serve templates at any trust level (overrides min_trust)
     min_trust: str = MEDIUM  # templates below this trust level are not served
     reuse_for_high: int = 3  # reuses that lift an agreement-approved template to high trust
+    exact_repeats: bool = True  # serve a question asked before (or a canonical one) directly
+    # each template line in the match state also lists what its columns hold, so a question
+    # about releases does not match a template that returns incidents (unmeasured on dev)
+    state_returns: bool = True
 
 
 @dataclass(frozen=True)
 class Matched:
-    """A template matched and every parameter was filled."""
+    """A template matched and every parameter was filled. `repeat`: the question is one the
+    template already answered, served with the same values and no model call."""
 
     template: TemplateRecord
     query: CompiledQuery
     trust: Trust = Trust(MEDIUM)
     probability: float = 1.0
     answerable: float | None = None
+    repeat: bool = False
+    decision_ids: tuple[str, ...] = ()  # a repeat: the decisions the earlier answer rested on
+
+
+def same_question(a: str, b: str) -> bool:
+    """Equal after case and spacing are normalised."""
+
+    def norm(text: str) -> str:
+        return " ".join(text.casefold().split())
+
+    return norm(a) == norm(b)
+
+
+def exact_repeat(
+    question: str,
+    templates: Sequence[TemplateRecord],
+    uses: Sequence[tuple[str, str, Mapping[str, Any], tuple[str, ...]]],
+    schema: SchemaSummary | None,
+    settings: RegistrySettings,
+) -> Matched | None:
+    """A servable template whose canonical question is this question (served with the values
+    it was written with), or that answered this very question before (served with the values
+    it was answered with, resting on the decisions that answer rested on, so a correction of
+    one of them reaches the repeat too). Needs no decision."""
+    servable = {
+        t.id: t
+        for t in templates
+        if settings.serve_proposed
+        or at_least(template_trust(t, schema, settings).level, settings.min_trust)
+    }
+    found: tuple[TemplateRecord, dict[str, Any], tuple[str, ...]] | None = None
+    for asked, template_id, params, decision_ids in reversed(uses):  # the latest use first
+        if template_id in servable and same_question(asked, question):
+            found = (servable[template_id], dict(params), tuple(decision_ids))
+            break
+    if found is None:
+        record = next(
+            (t for t in servable.values() if same_question(t.canonical_question, question)), None
+        )
+        if record is None:
+            return None
+        found = (record, {spec.name: spec.example for spec in record.parameters}, ())
+    record, params, decision_ids = found
+    if set(params) != {spec.name for spec in record.parameters}:
+        return None
+    query = CompiledQuery(
+        text=record.template.text,
+        params=params,
+        target=record.template.target,
+        source=QuerySource.REGISTRY,
+        template_id=record.id,
+    )
+    trust = template_trust(record, schema, settings)
+    return Matched(record, query, trust, 1.0, None, True, decision_ids)
 
 
 def template_trust(
@@ -155,12 +222,25 @@ def with_holes(record: TemplateRecord) -> str:
     """The canonical question with the values it was written with replaced by <holes>."""
     text = record.canonical_question
     for spec in record.parameters:
+        if spec.fixed:
+            continue
         value = "" if spec.example is None or isinstance(spec.example, bool) else str(spec.example)
         if len(value) < 2 and not value.isdigit():
             continue
         hole = f"<{(spec.property or spec.name).replace('_', ' ')}>"
         text = re.sub(rf"(?<!\w){re.escape(value)}(?!\w)", lambda _m, h=hole: h, text, flags=re.I)
     return text
+
+
+def state_line(record: TemplateRecord, settings: RegistrySettings) -> str:
+    """One template as a line of the match state: id, question with holes, description and,
+    with `state_returns`, what its columns hold."""
+    line = f"{record.id}: {represent(record, STATE)}"
+    if settings.state_returns:
+        columns = returned(record.template.text)
+        if columns:
+            line += f" [returns: {'; '.join(columns)}]"
+    return line
 
 
 def represent(record: TemplateRecord, representation: str) -> str:
@@ -208,6 +288,7 @@ def match_template(
     settings: RegistrySettings | None = None,
     *,
     ask_answerable: bool = False,
+    uses: Sequence[tuple[str, str, Mapping[str, Any], tuple[str, ...]]] = (),
 ) -> Matched | Declined:
     """Answer a question from the registry, or say why not.
 
@@ -216,14 +297,22 @@ def match_template(
     for the caller to decide whether a writer is worth calling. It is a separate call with
     its own state (schema and question only): asked in the match call, the template list and
     the none-rule pulled p(answerable) below 0.5 for most answerable questions.
+
+    `uses` lists (question, template id, values, decisions) of earlier registry answers: an
+    exact repeat of one of them, or of a template's canonical question, is served without a
+    model call (`exact_repeat`).
     """
     settings = settings or RegistrySettings()
+    if settings.exact_repeats:
+        repeat = exact_repeat(question, templates, uses, schema, settings)
+        if repeat is not None:
+            return repeat
     shortlisted = candidates(question, templates, settings, schema)
     questions: list[DecisionQuestion] = []
     if settings.representation == STATE:
         parts = [schema.compact()]
         if shortlisted:
-            lines = [f"{t.id}: {represent(t, STATE)}" for t in shortlisted]
+            lines = [state_line(t, settings) for t in shortlisted]
             parts.append("\n".join([STATE_HEADER, *lines]))
             parts.append(settings.match_instructions)
         parts.append(f"User question: {question}")
@@ -246,17 +335,17 @@ def match_template(
     result = decide(state, tuple(questions)) if questions else None
 
     def gate() -> float | None:
-        if not ask_answerable:
+        if not ask_answerable or top_template(answer) >= settings.skip_gate_above:
             return None
         return answerable_probability(question, schema, decide, settings)
 
+    answer = result.answer("template") if result is not None else None
     if not shortlisted:
         return Declined(
             RefusalReason.NOT_APPROVED,
             "the registry has no approved template",
             answerable=gate(),
         )
-    answer = result.answer("template") if result is not None else None
     if answer is None or answer.declined or answer.choice == NONE:
         return Declined(
             RefusalReason.NOT_APPROVED,
@@ -286,6 +375,13 @@ def match_template(
         answer.probability,
         None,
     )
+
+
+def top_template(answer: DecisionAnswer | None) -> float:
+    """The highest probability the template choice gave any template (not "none")."""
+    if answer is None:
+        return 0.0
+    return max((p for option, p in answer.probabilities if option != NONE), default=0.0)
 
 
 def answerable_probability(
@@ -347,6 +443,8 @@ def fill_parameters(
     meanings: dict[str, dict[str, Any]] = {}
     lists: dict[str, list[tuple[str, Any]]] = {}
     for spec in record.parameters:
+        if spec.fixed:
+            continue
         info = _property(schema, spec)
         usage = _usage(spec)
         if spec.type == "LIST":
@@ -384,8 +482,9 @@ def fill_parameters(
                 tuple(options),
             )
         )
+    constants = {spec.name: spec.example for spec in record.parameters if spec.fixed}
     if not questions:
-        return {}
+        return constants
     state = json.dumps(
         {
             "task": SLOT_TASK,
@@ -396,8 +495,10 @@ def fill_parameters(
         ensure_ascii=False,
     )
     result = decide(state, tuple(questions))
-    params: dict[str, Any] = {}
+    params: dict[str, Any] = dict(constants)
     for spec in record.parameters:
+        if spec.fixed:
+            continue
         if spec.name in lists:
             chosen = []
             for slot, value in lists[spec.name]:

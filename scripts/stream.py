@@ -57,6 +57,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=("agreement", "single"), default="agreement")
     parser.add_argument("--primary", default="claude-opus-5-5")
     parser.add_argument("--second", default="claude-haiku-5-5")
+    parser.add_argument(
+        "--second-prompt",
+        choices=("same", "alternate"),
+        default="same",
+        help="alternate: the second writer gets reworded instructions",
+    )
     parser.add_argument("--on-disagree", choices=("ambiguous", "serve_primary"),
                         default="ambiguous")  # fmt: skip
     parser.add_argument("--resolve", choices=("primary", "none"), default="primary")
@@ -125,6 +131,7 @@ def _curve(results: list[Result], size: int) -> list[dict]:
                 "writer_share": round(sum(r.path == "generated" for r in chunk) / len(chunk), 3),
                 "ambiguous": sum(r.status == "ambiguous" for r in chunk),
                 "correct": sum(r.correct for r in chunk),
+                "right_required": sum(r.scored("required") for r in chunk),
                 "cost_per_question_usd": round(sum(r.cost_usd for r in chunk) / len(chunk), 5),
             }
         )
@@ -147,6 +154,7 @@ def _run(args: argparse.Namespace) -> int:
         writer=WriterSettings(
             primary_model=args.primary,
             second_model=args.second,
+            second_prompt=args.second_prompt,
             mode=args.mode,
             on_disagree=args.on_disagree,
         ),  # fmt: skip

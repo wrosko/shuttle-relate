@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
 
@@ -78,6 +78,7 @@ class PropertyInfo:
     values_complete: bool = False
     minimum: Any = None
     maximum: Any = None
+    description: str = ""  # optional meaning, from schema notes; not part of the fingerprint
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,7 @@ class NodeType:
     label: str
     count: int = 0
     properties: tuple[PropertyInfo, ...] = ()
+    description: str = ""  # optional meaning, from schema notes
 
     def property(self, name: str) -> PropertyInfo | None:
         return next((p for p in self.properties if p.name == name), None)
@@ -98,6 +100,7 @@ class RelationshipType:
     count: int = 0
     endpoints: tuple[tuple[str, str], ...] = ()
     properties: tuple[PropertyInfo, ...] = ()
+    description: str = ""  # optional meaning ("ticket was caused by the incident")
 
     def property(self, name: str) -> PropertyInfo | None:
         return next((p for p in self.properties if p.name == name), None)
@@ -147,12 +150,15 @@ class SchemaSummary:
         """Deterministic text rendering for prompts (stable bytes: safe before a cache marker)."""
         lines = [f"Target: {self.target.kind} ({self.target.dialect})", "Node labels:"]
         for n in self.nodes:
-            lines.append(f"- {n.label} ({n.count} nodes): {_describe_props(n.properties)}")
+            lines.append(
+                f"- {n.label} ({n.count} nodes){_note(n.description)}: "
+                f"{_describe_props(n.properties)}"
+            )
         lines.append("Relationships:")
         for r in self.relationships:
             props = f" {{{_describe_props(r.properties)}}}" if r.properties else ""
             for start, end in r.endpoints:
-                lines.append(f"- (:{start})-[:{r.type}{props}]->(:{end})")
+                lines.append(f"- (:{start})-[:{r.type}{props}]->(:{end}){_note(r.description)}")
         return "\n".join(lines)
 
     def compact(self) -> str:
@@ -160,19 +166,78 @@ class SchemaSummary:
         decision models did best with."""
         lines = ["Graph schema. Nodes (properties):"]
         for n in self.nodes:
-            lines.append(f"- {n.label}({', '.join(p.name for p in n.properties)})")
+            names = ", ".join(p.name + _note(p.description) for p in n.properties)
+            lines.append(f"- {n.label}({names}){_note(n.description)}")
         lines.append("Relationships:")
         for r in self.relationships:
             props = f" {{{', '.join(p.name for p in r.properties)}}}" if r.properties else ""
             for start, end in r.endpoints:
-                lines.append(f"- (:{start})-[:{r.type}{props}]->(:{end})")
+                lines.append(f"- (:{start})-[:{r.type}{props}]->(:{end}){_note(r.description)}")
         return "\n".join(lines)
+
+    @property
+    def described(self) -> bool:
+        """True when any label, relationship type or property carries a description."""
+        owners = (*self.nodes, *self.relationships)
+        return any(o.description for o in owners) or any(
+            p.description for o in owners for p in o.properties
+        )
+
+    def with_notes(self, notes: SchemaNotes) -> SchemaSummary:
+        """This schema with the notes' descriptions attached (unknown names are ignored, an
+        empty description keeps whatever was there). The fingerprint does not change."""
+
+        def props(owner: str, properties: tuple[PropertyInfo, ...]) -> tuple[PropertyInfo, ...]:
+            return tuple(
+                replace(p, description=notes.properties.get(f"{owner}.{p.name}", p.description))
+                for p in properties
+            )
+
+        return replace(
+            self,
+            nodes=tuple(
+                replace(n, description=notes.labels.get(n.label, n.description),
+                        properties=props(n.label, n.properties))
+                for n in self.nodes
+            ),
+            relationships=tuple(
+                replace(r, description=notes.relationships.get(r.type, r.description),
+                        properties=props(r.type, r.properties))
+                for r in self.relationships
+            ),
+        )  # fmt: skip
+
+
+@dataclass(frozen=True)
+class SchemaNotes:
+    """What labels, relationship types and properties mean, in one line each: read from a
+    `schema-notes.toml` beside the store or from the memory store's SchemaElement nodes.
+    Properties are keyed "Owner.property"."""
+
+    labels: Mapping[str, str] = field(default_factory=dict)
+    relationships: Mapping[str, str] = field(default_factory=dict)
+    properties: Mapping[str, str] = field(default_factory=dict)
+
+    def __bool__(self) -> bool:
+        return bool(self.labels or self.relationships or self.properties)
+
+    def merged(self, over: SchemaNotes) -> SchemaNotes:
+        """These notes with `over`'s entries taking precedence."""
+        return SchemaNotes(
+            {**self.labels, **over.labels},
+            {**self.relationships, **over.relationships},
+            {**self.properties, **over.properties},
+        )
+
+
+def _note(description: str) -> str:
+    return f" -- {description}" if description else ""
 
 
 def _describe_props(props: tuple[PropertyInfo, ...]) -> str:
     out = []
     for p in props:
-        text = f"{p.name} {p.type}"
+        text = f"{p.name} {p.type}" + (f" ({p.description})" if p.description else "")
         if p.values_complete and p.values:
             text += " one of " + json.dumps(list(p.values), ensure_ascii=False, default=str)
         elif p.minimum is not None and p.type != "STRING":
@@ -552,7 +617,9 @@ class ParameterSpec:
     `role` is "compare" (compared with `owner.property` using `operator`), "limit" or "other".
     `owner` is a label or relationship type. `type` is a schema type name (STRING, INTEGER,
     FLOAT, BOOLEAN, DATE, LOCAL DATETIME, ZONED DATETIME, LIST). `example` is the value the
-    template was approved with.
+    template was approved with. A `fixed` parameter keeps `example` on every use: its value was
+    not in the question the template was written for (a `false` flag, a list of statuses), so it
+    is part of what the template means, not a slot to fill.
     """
 
     name: str
@@ -562,6 +629,7 @@ class ParameterSpec:
     property: str = ""
     operator: str = ""
     example: Any = None
+    fixed: bool = False
 
 
 EVIDENCE_APPROVAL = "approval"  # a person or a named approver confirmed the template
@@ -569,6 +637,10 @@ EVIDENCE_AGREEMENT = "agreement"  # two independent writers' result sets matched
 EVIDENCE_CALLER = "caller"  # the calling agent chose this reading (`resolve`)
 EVIDENCE_CONTRADICTION = "contradiction"  # same template + parameters gave a different result
 EVIDENCE_CORRECTION = "correction"  # a decision the template rests on was corrected
+# a reuse of the template whose result the result check passed (counts towards high trust)
+# or failed (demotes it); neither approves nor contradicts the template by itself
+EVIDENCE_CHECKED = "checked"
+EVIDENCE_CHECK_FAILED = "check_failed"
 POSITIVE_EVIDENCE = (EVIDENCE_APPROVAL, EVIDENCE_AGREEMENT, EVIDENCE_CALLER)
 NEGATIVE_EVIDENCE = (EVIDENCE_CONTRADICTION, EVIDENCE_CORRECTION)
 
@@ -607,7 +679,7 @@ class TemplateRecord:
     source_decision_ids: tuple[str, ...] = ()
     at: str = ""
     usage_count: int = 0
-    reuse_count: int = 0  # uses since the standing approval; what trust counts
+    reuse_count: int = 0  # checked reuses since the standing approval; what trust counts
     evidence: tuple[Evidence, ...] = ()
     trust: str = LOW
     trust_reasons: tuple[str, ...] = ()

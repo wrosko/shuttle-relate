@@ -9,7 +9,9 @@ template has no evidence yet, so its trust is low and it is not served by defaul
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -27,6 +29,27 @@ from shuttle.graph.ledger import Ledger
 from shuttle.graph.registry import LABEL, PROPERTY, RELATIONSHIP, TemplateStore
 from shuttle.graph.store import Connection, check_read_only, run_query
 from shuttle.registry.parse import ParsedQuery, describe, parse
+from shuttle.text import dates_in, numbers_in
+
+
+def mentioned(value: Any, question: str) -> bool:
+    """Does the question state this value? Text case-insensitively as a whole phrase, numbers
+    as numbers, ISO dates as any date the question names, a list only when every item is
+    stated. A boolean or a missing value is never stated."""
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, list | tuple):
+        return bool(value) and all(mentioned(v, question) for v in value)
+    if isinstance(value, int | float):
+        return any(float(n) == float(value) for n in numbers_in(question))
+    text = str(value).strip()
+    if not text:
+        return False
+    if re.match(r"\d{4}-\d{2}-\d{2}", text) and any(
+        text.startswith(c.iso) for c in dates_in(question)
+    ):
+        return True
+    return re.search(rf"(?<!\w){re.escape(text)}(?!\w)", question, re.I) is not None
 
 
 def build_template(
@@ -38,14 +61,23 @@ def build_template(
     literals: bool = False,
     description: str = "",
     source: QuerySource = QuerySource.HUMAN,
+    fix_unmentioned: bool = False,
 ) -> tuple[TemplateRecord, ParsedQuery]:
     """A proposed TemplateRecord for a query, without touching any store (pure).
 
     `params` are the values the query was written with. `literals=True` also turns inline
-    literals in comparisons, pattern maps and LIMIT into parameters. Raises RegistryError when
-    the query names something the schema does not have.
+    literals in comparisons, pattern maps and LIMIT into parameters. `fix_unmentioned` keeps
+    every parameter whose value the question does not state as a constant of the template
+    (`ParameterSpec.fixed`). Raises RegistryError when the query names something the schema
+    does not have.
     """
     parsed = parse(text, dict(params), schema, literals=literals)
+    if fix_unmentioned:
+        fixed = tuple(
+            dataclasses.replace(p, fixed=not mentioned(parsed.params.get(p.name), question))
+            for p in parsed.parameters
+        )
+        parsed = dataclasses.replace(parsed, parameters=fixed)
     if parsed.unknown:
         raise RegistryError("the query uses " + ", ".join(parsed.unknown) + ", not in the schema")
     missing = [p.name for p in parsed.parameters if p.name not in parsed.params]
@@ -90,6 +122,7 @@ def register_template(
     reading: str = "",
     timeout_s: int = 10,
     dry_run: bool = False,
+    fix_unmentioned: bool = False,
 ) -> TemplateRecord:
     """Check a query against the graph and store it as a template.
 
@@ -106,6 +139,7 @@ def register_template(
         literals=literals,
         description=description,
         source=source,
+        fix_unmentioned=fix_unmentioned,
     )
     check = check_read_only(conn, parsed.text, parsed.params)
     if not check.ok:
@@ -155,6 +189,7 @@ def register_from_answer(
 
     The template points back at the answer and at the decisions (or generation) that produced
     the query. `proposed_by` defaults to the query's source ("grammar", "generated", ...).
+    A value the answered question does not state stays a constant of the template.
     """
     answer = ledger.get_answer(answer_id)
     if answer.query_id is None:
@@ -179,4 +214,5 @@ def register_from_answer(
         reading=reading or answer.reading,
         timeout_s=timeout_s,
         dry_run=dry_run,
+        fix_unmentioned=True,
     )

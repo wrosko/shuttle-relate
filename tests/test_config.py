@@ -128,3 +128,24 @@ def test_order_is_a_setting_and_is_checked(tmp_path):
     assert "registry -> grammar -> refuse" in custom.describe()
     with pytest.raises(ConfigError, match="SHUTTLE_ORDER"):
         load_settings({**base, "SHUTTLE_ORDER": "registry,magic"}, cwd=tmp_path)
+
+
+def test_writer_pairs_are_presets_and_one_model_needs_a_reworded_second_prompt(tmp_path):
+    base = {"HOME": str(tmp_path)}
+    default = load_settings(base, cwd=tmp_path)
+    assert (default.writer_primary, default.writer_second, default.writer_second_prompt) == (
+        "claude-opus-5-5", "claude-haiku-5-5", "same",
+    )  # fmt: skip
+    cheap = load_settings({**base, "SHUTTLE_WRITERS": "cheap"}, cwd=tmp_path)
+    assert (cheap.writer_primary, cheap.writer_second, cheap.writer_second_prompt) == (
+        "claude-haiku-5-5", "claude-haiku-5-5", "alternate",
+    )  # fmt: skip
+    assert "(alternate prompt)" in cheap.describe()
+    own = load_settings({**base, "SHUTTLE_WRITERS": "cheap", "SHUTTLE_WRITER_PRIMARY": "m"},
+                        cwd=tmp_path)  # fmt: skip
+    assert (own.writer_primary, own.writer_second) == ("m", "claude-haiku-5-5")
+    with pytest.raises(ConfigError, match="SHUTTLE_WRITERS"):
+        load_settings({**base, "SHUTTLE_WRITERS": "fast"}, cwd=tmp_path)
+    with pytest.raises(ConfigError, match="SHUTTLE_SECOND_PROMPT=alternate"):
+        load_settings({**base, "SHUTTLE_WRITERS": "cheap", "SHUTTLE_SECOND_PROMPT": "same"},
+                      cwd=tmp_path)  # fmt: skip

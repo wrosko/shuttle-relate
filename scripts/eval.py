@@ -63,6 +63,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--min-match", type=float, help="registry match threshold")
     parser.add_argument("--min-slot", type=float, help="registry parameter threshold")
     parser.add_argument("--serve-proposed", action="store_true")
+    parser.add_argument(
+        "--no-returns",
+        action="store_true",
+        help="match state without each template's returned columns (before fix 6)",
+    )
     parser.add_argument("--min-expressible", type=float, help="grammar gate threshold")
     parser.add_argument("--min-faithful", type=float, help="grammar verification threshold")
     parser.add_argument("--min-probability", type=float, help="grammar choice threshold")
@@ -96,6 +101,7 @@ def _run(args: argparse.Namespace) -> int:
             min_match_probability=args.min_match,
             min_slot_probability=args.min_slot,
             serve_proposed=args.serve_proposed or None,
+            state_returns=False if args.no_returns else None,
         ),  # fmt: skip
         grammar=_override(
             GrammarSettings(),

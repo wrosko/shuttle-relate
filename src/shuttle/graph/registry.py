@@ -43,7 +43,7 @@ from shuttle.contracts import (
 )
 from shuttle.errors import RegistryError
 from shuttle.graph.store import Connection
-from shuttle.trust import assess, at_least, reuses_since_approval
+from shuttle.trust import assess, at_least, checked_reuses
 
 LABEL, RELATIONSHIP, PROPERTY = "label", "relationship", "property"
 
@@ -323,6 +323,7 @@ def _spec_dict(spec: ParameterSpec) -> dict[str, Any]:
         "property": spec.property,
         "operator": spec.operator,
         "example": spec.example,
+        "fixed": spec.fixed,
     }
 
 
@@ -333,7 +334,7 @@ def _record(row: dict[str, Any], evidence: tuple[Evidence, ...], as_of: str) -> 
     if as_of:
         evidence = tuple(e for e in evidence if e.at <= as_of)
         used_at = [at for at in used_at if at <= as_of]
-    reuse = reuses_since_approval(evidence, used_at)
+    reuse = checked_reuses(evidence)
     trust = assess(evidence, reuse)
     return TemplateRecord(
         template=QueryTemplate(

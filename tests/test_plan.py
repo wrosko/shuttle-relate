@@ -16,7 +16,7 @@ from shuttle.plan.decompose import instantiate, substitute
 from shuttle.plan.model import StepAnswer
 from shuttle.plan.run import compound_settings_from_json, compound_settings_json
 from shuttle.providers import FakeProvider
-from shuttle.registry import register_template
+from shuttle.registry import RegistrySettings, register_template
 
 TIER = "MATCH (c:Customer {name: 'Acme'}) RETURN c.tier AS tier, c.score AS score"
 RAISED = (
@@ -104,8 +104,10 @@ def test_two_entities_become_the_same_lookup_twice(support, ledger, registry):
     assert all(s.reused and s.outcome.path == "registry" for s in out.steps)
     assert out.trust == "high" and out.synthesis == ""
     assert not provider.generate_calls  # routed entirely by decisions
-    # route + expand, then match + slots per step
-    assert dict(out.model_calls) == {"decide": 6, "generate": 0}
+    # route + expand, then match + slots for the second step; the first sub-question is the
+    # template's own canonical question, served without a model call (an exact repeat)
+    assert dict(out.model_calls) == {"decide": 4, "generate": 0}
+    assert "no model call" in out.steps[0].outcome.trust_reasons[0]
     bundle = out.bundle
     assert bundle["complete"] and [s["rows"] for s in bundle["steps"]] == [
         [["gold", 4.5]],
@@ -281,9 +283,12 @@ def test_why_impact_and_recompute_are_single_read_statements(support, ledger, re
     provider = FakeProvider(
         script(registry, steps=("raised", "team"), values=("Acme",), opens={"open-2-p1": "T-1"})
     )
+    # exact repeats off: the first sub-question is a canonical question, and this test reads
+    # the decisions behind it
+    no_repeats = CompoundSettings(ask=AskSettings(registry=RegistrySettings(exact_repeats=False)))
     out = ask_compound(
         "Which tickets did Acme raise, and which team is that ticket assigned to?",
-        support, ledger, provider,
+        support, ledger, provider, no_repeats,
     )  # fmt: skip
     first, second = (s.outcome for s in out.steps)
     for statement in (prov._WHY, prov._WHY_GRAPH, prov._IMPACT, prov._RECOMPUTE, prov._PLAN_DAG):

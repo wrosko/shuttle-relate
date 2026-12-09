@@ -11,8 +11,13 @@ it, and the level is derived from them by one rule:
             contradicts it; also the ceiling while the graph's schema differs from the one the
             template was written against, even if every element it uses still exists
     high    a person or a named approver approved it, or the calling agent chose it when asked
-            (`resolve`), or writer agreement plus at least `reuse_for_high` later answers
-            served from it with no contradiction
+            (`resolve`; an evaluation's stand-in for the caller is not a caller and approves
+            nothing), or writer agreement plus at least `reuse_for_high` later reuses whose
+            results passed the result check, with no contradiction
+
+Only checked reuse counts: a reuse whose result was not checked (a confident match, an exact
+repeat) is no evidence. A template whose checked reuses since its standing approval failed at
+least as often as they passed is demoted one level (high to medium, medium to low).
 
 Positive evidence older than the latest negative one does not count: a contradicted template
 stays low until someone or something confirms it again. Pure functions; no I/O.
@@ -25,6 +30,8 @@ from dataclasses import dataclass
 
 from shuttle.contracts import (
     EVIDENCE_AGREEMENT,
+    EVIDENCE_CHECK_FAILED,
+    EVIDENCE_CHECKED,
     HIGH,
     LOW,
     MEDIUM,
@@ -82,9 +89,21 @@ def reuses_since_approval(evidence: Sequence[Evidence], used_at: Sequence[str]) 
     return sum(at > held[0].at for at in used_at) if held else 0
 
 
+def checked_reuses(evidence: Sequence[Evidence]) -> int:
+    """Reuses whose result passed the result check since the standing approval: the reuse
+    that counts towards high trust."""
+    return reuses_since_approval(evidence, [e.at for e in evidence if e.kind == EVIDENCE_CHECKED])
+
+
+def failed_checks(evidence: Sequence[Evidence]) -> int:
+    """Reuses whose result failed the result check since the standing approval."""
+    failed = [e.at for e in evidence if e.kind == EVIDENCE_CHECK_FAILED]
+    return reuses_since_approval(evidence, failed)
+
+
 def assess(
     evidence: Sequence[Evidence],
-    reuse_count: int = 0,
+    reuse_count: int = 0,  # checked reuses since the standing approval (`checked_reuses`)
     *,
     reuse_for_high: int = 3,
     schema_drift: str = "",
@@ -109,6 +128,10 @@ def assess(
         reasons += (f"reused {reuse_count} times without contradiction",)
     else:
         level = MEDIUM
+    failed = failed_checks(evidence)
+    if failed and failed >= checked_reuses(evidence) and level != LOW:
+        level = LEVELS[LEVELS.index(level) - 1]
+        reasons += (f"{failed} reuse(s) failed the result check",)
     if schema_drift == DRIFT_CHANGED and level == HIGH:
         level = MEDIUM
         reasons += ("the graph schema changed since it was written",)

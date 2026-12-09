@@ -155,7 +155,7 @@ flowchart LR
 
 Trust is computed each time a template is served, from the `Evidence` nodes about it: `medium`
 when two writers agreed, `high` when the caller chose the reading (or after three reuses
-without contradiction), `low` when a contradiction, a correction or a schema change is newer
+that passed the result check, without contradiction), `low` when a contradiction, a correction or a schema change is newer
 than the confirmation. Templates below `medium` are not served. Details are under
 [How a question is answered](#how-a-question-is-answered).
 
@@ -257,6 +257,7 @@ from a ledger store and needs no key. A provider that is out of budget raises a 
 `QuotaError` naming it; it is never retried in a loop and never recorded as a refusal. After a
 change to a prompt, a decision state or `data/demo/script.json`, record the demo again
 (`uv run shuttle demo record`): `tests/test_demo_run.py` replays the shipped recording.
+Needing a writer (Anthropic) run, not yet measured: the 51 + 23 stream questions after the accuracy fixes (`uv run python scripts/stream.py --store data/company.rl --questions data/questions.jsonl --split test --sample 51 --phases cold,again --cache-dir ~/.cache/shuttle-stream`; add `--primary claude-haiku-5-5 --second-prompt alternate` for the cheap pair) and the demo with schema notes (set `schema_notes` in `data/demo/script.json`, then `uv run shuttle demo record`).
 
 ## Demo data
 
@@ -327,7 +328,7 @@ a template, and the trust level is computed from it each time the template is se
 | --- | --- |
 | low | no positive evidence stands (none yet, or a contradiction or correction is newer than all of it), or a schema element the template uses is gone |
 | medium | two independent writers agreed on the result |
-| high | the caller chose this reading with `resolve`, or a named approver recorded an approval, or writer agreement plus 3 reuses since then without a contradiction; capped at medium if the schema changed since it was written |
+| high | the caller chose this reading with `resolve`, or a named approver recorded an approval, or writer agreement plus 3 reuses since then that passed the result check, without a contradiction; capped at medium if the schema changed since it was written |
 
 Negative evidence: a **contradiction** (two answers from the same template and parameter
 values differ) and a **correction** (`correct` on a decision the template came from). Either
