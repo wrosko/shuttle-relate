@@ -130,6 +130,51 @@ def test_headline_is_one_figure_or_a_row_count():
     assert web.headline({"rows": [["Acme", 3, 12.5]]}) == "12.50"
     assert web.headline({"rows": [["Acme"]]}) == "Acme"
     assert web.headline({"rows": [[1], [2]]}) == "2 rows" and web.headline({"rows": []}) == "0 rows"
+    # several rows: the name of the top one (a description before a code)
+    assert web.headline({"rows": [["85123A", "WHITE HANGING HEART", 9], ["22423", "X", 3]]}) == (
+        "top: WHITE HANGING HEART · 9"
+    )
+
+
+def test_a_correction_of_what_rows_are_ranked_by_reads_as_the_two_rankings():
+    ranked = {
+        **RECALL,
+        "query": "MATCH (p:Product) RETURN p.code AS code, sum(p.qty) AS UnitsSold "
+        "ORDER BY UnitsSold DESC LIMIT $n",
+        "opinions": [],
+        "corrected_by": [
+            {
+                "by": "you",
+                "written_for": [],
+                "query": "MATCH (p:Product) RETURN p.code AS code, sum(p.qty * p.price) AS "
+                "Revenue ORDER BY Revenue DESC LIMIT $n",
+            }
+        ],
+        "recompute": {
+            "recomputed": [
+                {
+                    "answer": "a1",
+                    "question": "What sells best?",
+                    "agents": ["merch-a"],
+                    "params": {"n": 10, "prefix": "C"},
+                    "filled": [],
+                    "old_rows": 10,
+                    "new_rows": 10,
+                    "new_first": ["P2", "RABBIT NIGHT LIGHT", 47513.37],
+                }
+            ],
+            "skipped": [],
+        },
+    }
+    # the session's own run of the correcting query had other parameters: not used
+    answers = {
+        "a1": {"rows": [["P1", "POPCORN HOLDER", 900], ["P3", "X", 1]], "params": {"n": 10}},
+        "run": {"rows": [["P9", "SOMETHING ELSE", 1.0]], "params": {"p1": 10}},
+    }
+    said = web.correction(Step("recall", {"correct_with": "new", "note": "n"}, ranked), answers)
+    assert (said["was"], said["now"]) == ("ranked by units sold", "ranked by revenue")
+    assert said["rerun"][0]["was"] == "top: POPCORN HOLDER · 900"
+    assert said["rerun"][0]["now"] == "top: RABBIT NIGHT LIGHT · 47,513.37"
 
 
 def test_the_shelf_says_which_item_each_one_replaced():
@@ -151,3 +196,27 @@ def test_the_shelf_says_which_item_each_one_replaced():
     assert by_id["t2"]["replaces"] == "t1" and by_id["t1"]["replaces"] == ""
     assert by_id["f2"]["replaces"] == "f1" and by_id["f1"]["replaces"] == ""
     assert by_id["t1"]["state"] == "corrected" and by_id["f1"]["state"] == "replaced"
+
+
+def test_the_shelf_counts_answers_a_correction_reran_and_names_a_reading_for_some_askers():
+    graph = {
+        "nodes": [
+            {"label": "Template", "id": "t1", "question": "Q", "served": True, "at": "1"},
+            {"label": "Template", "id": "t2", "question": "Q", "served": True, "at": "2"},
+            {"label": "Query", "id": "q2"},
+            {"label": "Answer", "id": "old", "path": "registry"},
+            {"label": "Answer", "id": "new1"},
+            {"label": "Answer", "id": "new2"},
+        ],
+        "edges": [
+            {"start": "t2", "type": "ALTERNATIVE_TO", "end": "t1"},
+            {"start": "q2", "type": "INSTANCE_OF", "end": "t2"},
+            {"start": "new1", "type": "FROM_QUERY", "end": "q2"},
+            {"start": "new1", "type": "RECOMPILED_FROM", "end": "old"},
+            {"start": "new2", "type": "FROM_QUERY", "end": "q2"},
+            {"start": "new2", "type": "RECOMPILED_FROM", "end": "old"},
+        ],
+    }  # fmt: skip
+    by_id = {item["id"]: item for item in graphview.shelf(graph)}
+    assert by_id["t2"]["reran"] == 2 and by_id["t2"]["reused"] == 0 and by_id["t1"]["reran"] == 0
+    assert by_id["t2"]["alternative_to"] == "t1" and by_id["t1"]["alternative_to"] == ""

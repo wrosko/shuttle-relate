@@ -265,7 +265,12 @@ def shelf(
         start: ends[0] for (start, kind), ends in out_of.items() if kind == "INSTANCE_OF"
     }
     reused: dict[str, list[str]] = {}
+    reran: dict[str, int] = {}  # stored query -> earlier answers run again with it
     for node in graph["nodes"]:
+        if node["label"] == "Answer" and out_of.get((node["id"], "RECOMPILED_FROM")):
+            for query in out_of.get((node["id"], "FROM_QUERY"), []):
+                if template_of.get(query):
+                    reran[template_of[query]] = reran.get(template_of[query], 0) + 1
         if node["label"] != "Answer" or node.get("path") != "registry":
             continue
         for query in out_of.get((node["id"], "FROM_QUERY"), []):
@@ -305,7 +310,10 @@ def shelf(
                 "taught_by": ", ".join(a for a in by if a),
                 "reused_by": sorted(set(again)),
                 "reused": len(again),
+                "reran": reran.get(node["id"], 0),
                 "at": str(node.get("at") or ""),
+                # a reading of another stored query, for some askers (a correction for them)
+                "alternative_to": (out_of.get((node["id"], "ALTERNATIVE_TO")) or [""])[0],
                 # the stored query this one corrects, or the conclusion this one replaced
                 "replaces": (
                     out_of.get((node["id"], "CORRECTS"))

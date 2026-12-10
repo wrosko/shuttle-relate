@@ -33,9 +33,13 @@ question, "same as", the stored question, who taught it and how often it was reu
 struck through, is what this answer did not have to do, counted against the question that
 taught it: lookups, queries written, checks, model turns, statements on the data.
 A quiet "how it matched" link under it opens numbered stages: Search, Judge, Values, Run,
-Check and Path, each with the numbers it recorded and, one click further, the exact Relate
-statement with Copy. "Why this answer" shows the same stages. A stage that was not recorded
-is left out. When the words have more than one reading, a tag says whose this one is ("your
+Check and Path, each with the numbers it recorded. One click further, Search (when an index
+search ran), Run and Path show the exact Relate statement with Copy; Judge, Values and Check
+are model decisions and show what was recorded (choice, p, the other options, model, decision
+id). An answer from a stored conclusion adds the conclusion's stages after the stored-query
+search found none: Search (the conclusion search statement), Judge (`finding_fits`), Fresh
+(its queries run again) and Serve. "Why this answer" shows the same stages. A stage that was
+not recorded is left out. When the words have more than one reading, a tag says whose this one is ("your
 reading: plan tier", "everyone's reading: ...") and a quiet line says how another agent reads
 it. "Wrong reading?" asks "for <agent>" or "for everyone".
 

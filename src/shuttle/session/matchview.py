@@ -17,6 +17,12 @@ A stage is a dict: `key`, `label` (two to four words), `fact` (one line), option
     run     rows, ms, statement
     check   ran, p, passed, below, min, model, reason
     path    statement, features, ms (only with `why`)
+
+A `find` step (a stored conclusion) has stages of its own, `target` "conclusions": search
+(the conclusion search statement, its arms and candidates), judge (`finding_fits`: p, model,
+or "same words" with no call), fresh (its queries run again: status, checks, changed) and
+serve (the conclusion was returned as current). Judge, values, check and fresh carry
+`recorded`: [name, value] pairs of the decision or check as recorded, for the page to open.
 """
 
 from __future__ import annotations
@@ -27,7 +33,10 @@ from typing import Any
 from shuttle.graph.trace import Statement, headline
 from shuttle.matchlog import (
     CHECK,
+    CONCLUSION_SEARCH,
     DECISION,
+    FINDING_FIT,
+    FRESHNESS,
     MATCH_SHORTLIST,
     REPEAT,
     SHORTLIST,
@@ -113,6 +122,7 @@ def search_stage(step: Step, questions: Mapping[str, str], embedder: str) -> dic
             "purpose": run.purpose,
             "arms": list(run.arms),
             "ms": round(run.ms, 1),
+            "ranked": len(run.hits),
             "candidates": [
                 {
                     "id": hit.id,
@@ -203,6 +213,7 @@ def judge_stage(
     if others:
         option, q = max(others, key=lambda pair: pair[1])
         stage["runner_up"] = {"id": option, "question": questions.get(option, ""), "p": _p(q)}
+    stage["recorded"] = _decision_pairs(record, str(judged.get("decision_id")), questions)
     who = f"the decision model ({model})" if model else "the decision model"
     if choice == NONE or not choice:
         fact = f"{who} found none of the {seen} stored queries fits" + (
@@ -273,7 +284,20 @@ def values_stage(step: Step, decisions: Mapping[str, Mapping[str, Any]]) -> dict
                 said += f" (p={item['p']:.2f})"
             parts.append(said)
         fact = "; ".join(parts)
-    return {"key": "values", "label": "Bind the values", "values": out, "fact": fact}
+    recorded = [
+        [f"${item['name']}", f"{item['value']} · {item['how']}"
+         + (f" · p {item['p']:.2f}" if "p" in item else "")
+         + (f" · taught {item['taught']}" if "taught" in item and item["taught"] != item["value"]
+            else "")]
+        for item in out
+    ]  # fmt: skip
+    return {
+        "key": "values",
+        "label": "Bind the values",
+        "values": out,
+        "fact": fact,
+        "recorded": recorded,
+    }
 
 
 def run_stage(step: Step) -> dict[str, Any] | None:
@@ -311,6 +335,17 @@ def check_stage(step: Step, decisions: Mapping[str, Mapping[str, Any]]) -> dict[
         if model:
             stage["model"] = model
         verdict = "passed" if check.get("passed") else "failed"
+        stage["recorded"] = [["decision", "rows answer the question?"]] + [
+            pair
+            for pair in (
+                ["p", f"{p:.2f}"] if p is not None else None,
+                ["needs", f"{float(check.get('min') or 0):.2f}"],
+                ["verdict", verdict],
+                ["model", model] if model else None,
+                ["decision id", str(verify[-1].get("decision_id"))] if verify else None,
+            )
+            if pair
+        ]
         stage["fact"] = (
             "the decision model judged the rows answer the question: "
             + (f"p={p:.2f}" if p is not None else "no answer")
@@ -368,6 +403,175 @@ def match_stages(
         check_stage(step, decisions) if hit or _ran_check(step) else None,
     ]
     return [s for s in stages if s is not None]
+
+
+def _decision_pairs(
+    record: Mapping[str, Any], decision_id: str, questions: Mapping[str, str]
+) -> list[list[str]]:
+    """A recorded decision as name/value pairs: its choice, p, the other options' p (best
+    first, three at most), the model, whether it was asked now or replayed, its id."""
+    said = lambda option: "none fits" if option == NONE else questions.get(option, option)  # noqa: E731
+    pairs = [["choice", said(str(record.get("choice") or NONE))]]
+    p = _p(record.get("probability"))
+    if p is not None:
+        pairs.append(["p", f"{p:.2f}"])
+    chosen = str(record.get("choice") or "")
+    others = sorted(
+        ((str(o), q) for o, q in record.get("probabilities") or () if str(o) != chosen),
+        key=lambda pair: -float(pair[1] or 0),
+    )
+    pairs += [[f"p {float(q or 0):.2f}", said(o)] for o, q in others[:3]]
+    if record.get("model"):
+        pairs.append(["model", str(record["model"])])
+    if record.get("method"):
+        pairs.append(["method", str(record["method"])])
+    pairs.append(["decision id", decision_id])
+    return pairs
+
+
+def conclusion_stages(
+    step: Step, decisions: Mapping[str, Mapping[str, Any]], titles: Mapping[str, str]
+) -> list[dict[str, Any]]:
+    """The stages of one `find` step, as recorded: the conclusion search, the judgment on the
+    conclusion it found, the freshness check, and whether it was served as current. Empty when
+    no conclusion search ran (a `find` by filters alone)."""
+    if step.tool != "find" or step.error:
+        return []
+    runs = searches(step, CONCLUSION_SEARCH)
+    if not runs:
+        return []
+    run = runs[-1]
+    stages: list[dict[str, Any]] = [
+        {
+            "key": "search",
+            "target": "conclusions",
+            "label": "Search conclusions",
+            "how": "search",
+            "statement": run.statement.strip(),
+            "purpose": run.purpose,
+            "arms": list(run.arms),
+            "ms": round(run.ms, 1),
+            "found": len(run.hits),
+            "candidates": [
+                {
+                    "id": hit.id,
+                    "question": titles.get(hit.id, ""),
+                    "rank": hit.rank,
+                    "score": round(hit.score, 4),
+                    "arms": list(hit.arms),
+                }
+                for hit in run.hits[:TOP]
+            ],
+            "fact": f"one statement fused {len(run.arms)} searches ({', '.join(run.arms)}) and "
+            f"ranked {len(run.hits)} stored {_plural(len(run.hits), 'conclusion', 'conclusions')}",
+        }
+    ]
+    # each judgment, with the decision recorded just before it
+    fits: list[tuple[Event, Event | None]] = []
+    last: Event | None = None
+    for record in step.observed:
+        if not isinstance(record, Event):
+            continue
+        if record.kind == DECISION and record.get("slot") == "finding_fits":
+            last = record
+        elif record.kind == FINDING_FIT:
+            fits.append((record, last if record.get("how") == "judged" else None))
+            last = None
+    if not fits:
+        return stages
+    fit, decided = next(((f, d) for f, d in fits if f.get("accepted")), fits[-1])
+    finding_id = str(fit.get("finding_id") or "")
+    title = titles.get(finding_id, "")
+    judge: dict[str, Any] = {
+        "key": "judge",
+        "target": "conclusions",
+        "label": "Judge the conclusion",
+        "finding_id": finding_id,
+        "title": title,
+        "how": fit.get("how"),
+        "accepted": bool(fit.get("accepted")),
+        "judged": len(fits),
+    }
+    if fit.get("how") == "same words":
+        judge["fact"] = "written for these very words: accepted with no model call"
+        judge["recorded"] = [["conclusion", title], ["how", "same words, no model call"]]
+    elif fit.get("how") == "declined":
+        judge["fact"] = "the decision model declined to judge it"
+        judge["recorded"] = [["conclusion", title], ["how", "declined"]]
+    else:
+        record = decisions.get(str(decided.get("decision_id"))) if decided else None
+        p = _p(fit.get("p"))
+        floor = _p(fit.get("min"))
+        model = str((record or {}).get("model") or "")
+        judge |= {"p": p, "min": floor}
+        if model:
+            judge["model"] = model
+        who = f"the decision model ({model})" if model else "the decision model"
+        verdict = "answers the question" if judge["accepted"] else "does not answer it"
+        judge["fact"] = f"{who} judged the stored conclusion {verdict}" + (
+            f": p={p:.2f}" if p is not None else ""
+        ) + (f" (needs {floor:.2f})" if floor is not None else "")  # fmt: skip
+        judge["recorded"] = [
+            pair
+            for pair in (
+                ["decision", "finding_fits: does the conclusion answer it?"],
+                ["conclusion", title],
+                ["p", f"{p:.2f}"] if p is not None else None,
+                ["needs", f"{floor:.2f}"] if floor is not None else None,
+                ["verdict", "fits" if judge["accepted"] else "does not fit"],
+                ["model", model] if model else None,
+                ["method", str(record.get("method"))] if record and record.get("method") else None,
+                ["decision id", str(decided.get("decision_id"))] if decided else None,
+            )
+            if pair
+        ]
+    stages.append(judge)
+    if not judge["accepted"]:
+        return stages
+    fresh = next(
+        (e for e in _events(step, FRESHNESS) if str(e.get("finding_id")) == finding_id), None
+    )
+    if fresh is not None:
+        status = str(fresh.get("status") or "")
+        checks, changed = int(fresh.get("checks") or 0), int(fresh.get("changed") or 0)
+        stages.append(
+            {
+                "key": "fresh",
+                "target": "conclusions",
+                "label": "Check freshness",
+                "status": status,
+                "checks": checks,
+                "changed": changed,
+                "fact": f"its {checks} {_plural(checks, 'query', 'queries')} ran again: "
+                + (
+                    "the same rows"
+                    if status == "supported"
+                    else f"{changed} returned other rows"
+                    if status == "rows_changed"
+                    else status.replace("_", " ")
+                ),
+                "recorded": [
+                    ["queries run again", str(checks)],
+                    ["rows changed", str(changed)],
+                    ["status", status.replace("_", " ")],
+                ],
+            }
+        )
+    served = [
+        f for f in (step.data or {}).get("findings") or [] if f.get("finding_id") == finding_id
+    ]
+    if served and (fresh is None or fresh.get("status") == "supported"):
+        stages.append(
+            {
+                "key": "serve",
+                "target": "conclusions",
+                "label": "Serve",
+                "finding_id": finding_id,
+                "title": title,
+                "fact": "returned to the agent as current",
+            }
+        )
+    return stages
 
 
 def _ran_check(step: Step) -> bool:

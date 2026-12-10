@@ -16,8 +16,9 @@ run the session's prepared commands; it cannot send Cypher.
 from __future__ import annotations
 
 import json
+import re
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -42,7 +43,7 @@ from shuttle.session.tours import EDITS
 HOST = "127.0.0.1"
 PORT = 8766
 PAGE = "page.html"
-ROWS_SHOWN = 8
+ROWS_SHOWN = 50  # rows sent to the page; it shows what fits and opens the rest in place
 NESTED_SHOWN = 12  # rows of a list held in one cell
 SAID = {"why": "why this answer", "correct": "a correction", "change": "a change to the data"}
 ACTIONS = ("next", "step", "ask", "why", "correct", "change", "edit")
@@ -64,14 +65,39 @@ LOCAL = ("127.0.0.1", "localhost")
 
 
 def headline(answer: Mapping[str, Any] | None) -> str:
-    """An answer's rows in a word or two: the last number of a single row, or how many rows."""
+    """An answer's rows in a word or two: the last number of a single row; of several rows,
+    the name of the top one and its last number ("top: RABBIT NIGHT LIGHT · 18,669"), or how
+    many rows."""
     if not answer:
         return ""
     rows = answer.get("rows") or []
     if len(rows) != 1:
-        return f"{len(rows)} rows"
+        top = _top_name(rows[0]) if rows else ""
+        if not top:
+            return f"{len(rows)} rows"
+        last = [v for v in rows[0] if isinstance(v, int | float) and not isinstance(v, bool)]
+        return f"top: {top} · {narrate.value(last[-1])}" if last else f"top: {top}"
     numbers = [v for v in rows[0] if isinstance(v, int | float) and not isinstance(v, bool)]
     return narrate.value(numbers[-1]) if numbers else narrate.value(rows[0][-1])
+
+
+def _top_name(row: Sequence[Any]) -> str:
+    """The cell that names a row: the text with the most letters (a description before a
+    code), cut to 28 characters; empty when the row holds no text."""
+    texts = [v for v in row if isinstance(v, str) and re.search(r"[A-Za-z]", v)]
+    if not texts:
+        return ""
+    best = max(texts, key=lambda v: sum(c.isalpha() for c in v)).strip()
+    return best if len(best) <= 28 else best[:27] + "…"
+
+
+def _ranked_by(query: str) -> str:
+    """What a query ranks its rows by, from its first ORDER BY key: "units sold"."""
+    found = re.search(r"\bORDER\s+BY\s+([A-Za-z_][\w.]*)", query or "", re.IGNORECASE)
+    if not found:
+        return ""
+    name = found.group(1).split(".")[-1]
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name).replace("_", " ").lower()
 
 
 def _reading(pairs: list[tuple[str, Any]]) -> str:
@@ -107,12 +133,17 @@ def correction(step: Step, answers: Mapping[str, Mapping[str, Any]]) -> dict[str
         read_as, read_now = str(opinion["field"]), str(opinion["other_field"])
     else:
         read_as, read_now = "", note
-    rerun = []
+    rerun, queries = [], []
     for item in done:
         fresh = next(
             (a for a in reversed(list(answers.values())) if a.get("params") == item.get("params")),
             None,
         )
+        if item.get("new_first") is not None:  # the recomputed answer's own top row
+            count = int(item.get("new_rows") or 0)
+            fresh = {"rows": [item["new_first"]] * max(count, 1), "query": ""}
+        if fresh is not None:
+            queries.append(str(fresh.get("query") or ""))
         rerun.append(
             {
                 "who": ", ".join(item.get("agents") or []),
@@ -123,6 +154,11 @@ def correction(step: Step, answers: Mapping[str, Mapping[str, Any]]) -> dict[str
                 "new_rows": int(item.get("new_rows") or 0),
             }
         )
+    if not read_as:  # the filters agree: what the rows are ranked by, when that changed
+        new_query = str(by.get("query") or "") or next(iter(q for q in queries if q), "")
+        old_rank, new_rank = _ranked_by(str(data.get("query") or "")), _ranked_by(new_query)
+        if old_rank and new_rank and old_rank != new_rank:
+            read_as, read_now = f"ranked by {old_rank}", f"ranked by {new_rank}"
     return {
         "phrase": str(opinion.get("reads") or "").strip('"'),
         "was": read_as,
@@ -449,6 +485,10 @@ class WebShell(Shell):
                 event["match"] = self._match_stages(payload)
                 if event.get("answer_id"):
                     self._matches[event["answer_id"]] = event["match"]
+            if payload.tool == "find" and not payload.error:
+                found = self._conclusion_stages(payload)
+                if found:
+                    event["match"] = found
             self.emit(event)
             self.memory_event(payload, who=self._asking)
         elif kind == "says":
@@ -487,6 +527,28 @@ class WebShell(Shell):
         embedder = str(getattr(self.toolbox.provider, "embedding_model", "") or "")
         return matchview.match_stages(step, decisions, questions, embedder)
 
+    def _conclusion_stages(self, step: Step) -> list[dict[str, Any]]:
+        """How a `find` step found its stored conclusion (`matchview.conclusion_stages`), with
+        the decisions and the conclusions' titles read off the memory outside the trace."""
+        titles = {
+            str(n["id"]): str(n.get("title") or "")
+            for n in (self._graph or {}).get("nodes") or []
+            if n.get("label") == "Finding"
+        }
+        data = step.data or {}
+        for f in [*(data.get("findings") or []), *(data.get("nearby") or [])]:
+            titles[str(f.get("finding_id"))] = str(f.get("title") or "")
+        try:
+            if self._reader is None:
+                self._reader = Ledger(self.toolbox.memory_conn, read_only=True)
+            decisions = {}
+            for decision_id in matchview.decision_ids(step):
+                record = self._reader.get_decision(decision_id)
+                decisions[decision_id] = {"model": record.model, "method": str(record.method)}
+        except ShuttleError:
+            decisions = {}
+        return matchview.conclusion_stages(step, decisions, titles)
+
     def _keep_answer(self, step: Step, raw: dict[str, Any] | None) -> None:
         """Keep a step's rows as they came, with the labels and relationships its query names,
         so a row can be opened to the records behind it."""
@@ -502,6 +564,7 @@ class WebShell(Shell):
             "labels": [t["name"] for t in names if t["kind"] == "label"],
             "types": [t["name"] for t in names if t["kind"] == "relationship"],
             "values": records.literals(raw["query"], raw["params"]) if raw else [],
+            "query": raw["query"] if raw else "",
             "params": dict(raw["params"] or {}) if raw else None,
         }
 

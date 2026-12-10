@@ -260,6 +260,7 @@ def test_recompute_runs_the_correcting_query_for_each_answer_with_no_model_call(
         assert len(done["recomputed"]) == 4 and done["skipped"] == []
         for item in done["recomputed"]:
             assert item["new_answer"] and item["new_rows"] == 3 and item["old_rows"] == 2
+            assert isinstance(item["new_first"], list) and item["new_first"]  # the top row
             assert item["params"] == {} and item["agents"]
         assert {i["answer"] for i in done["recomputed"]} == {
             mem.answers["taught"], *mem.answers["served"],

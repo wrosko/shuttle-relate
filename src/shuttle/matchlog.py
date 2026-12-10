@@ -22,12 +22,16 @@ from typing import Any
 # what a search was run for
 MATCH_SHORTLIST = "match shortlist"  # narrows the stored queries the decision model is shown
 BRIEF_EXAMPLES = "brief examples"  # finds nearby stored queries for a miss brief
+CONCLUSION_SEARCH = "conclusion search"  # finds stored conclusions (`find`); hits are findings
 
 # event kinds
 SHORTLIST = "shortlist"  # facts: ran, templates, above, kept
 DECISION = "decision"  # facts: slot, decision_id, method, options
 REPEAT = "repeat"  # facts: template_id, of ("asked": these words before; "canonical")
 CHECK = "check"  # facts: ran, reason, p, passed (when it ran), decision_id
+FINDING_FIT = "finding fit"  # facts: finding_id, how ("same words" | "judged" | "declined"),
+#   p and accepted (when judged)
+FRESHNESS = "freshness"  # facts: finding_id, status, checks, changed (queries run again)
 
 
 @dataclass(frozen=True)

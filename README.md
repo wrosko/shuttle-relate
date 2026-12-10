@@ -32,7 +32,7 @@ uv run shuttle try --web                 # opens http://127.0.0.1:8766/
 The page shows the data's schema on the left, the current question and its answer on the
 right, and one line about the memory under it. "Run" on the black band runs the next suggested
 step with a real agent. Nothing is recorded, so wording and timings vary from run to run. The
-ten suggested steps cost about $0.015; the session stops at $1 (`--budget`). After the ten
+ten suggested steps cost about $0.013; the session stops at $1 (`--budget`). After the ten
 steps, "More to try" (in "n of N") lists further questions grouped by what should happen.
 `uv run shuttle doctor` says which keys are set, never their values, and prints
 "try        ready" once both are; its lines under "optional" are for the keyless recording and
@@ -49,13 +49,13 @@ commands, your own questions and your own Relate store: [docs/session.md](docs/s
 Without keys, a recorded replay: [docs/demo-memory.md](docs/demo-memory.md). From Claude Code
 or another MCP client: [docs/mcp.md](docs/mcp.md).
 
-![Step 1: a memory miss; the query the agent wrote, lit on the data; 26 rows; the first mark in the memory line](docs/img/live-worked-out.jpg)
+![Step 1: a memory miss, worked out on the data; 26 rows; the new stored query lit in the memory graph with the fields it reads](docs/img/live-worked-out.jpg)
 
 ![Step 2: another agent's wording matched to the stored question, with the work it skipped struck through](docs/img/live-from-memory.jpg)
 
-![After an invoice was marked paid: the same question again, "Changed"](docs/img/live-changed.jpg)
+![After one invoice was marked paid: the same stored query on the changed data, "Changed", the old figure struck through beside the new one](docs/img/live-changed.jpg)
 
-![The memory after 25 questions: stored queries, the fields they read, the askers and questions](docs/img/live-memory.jpg)
+![The memory after 24 questions: stored queries, conclusions, the fields they read, the askers and questions](docs/img/live-memory.jpg)
 
 ## Why a graph
 
@@ -88,7 +88,7 @@ fourteen of them, to paste into a Relate shell: [docs/memory-queries.md](docs/me
 | --- | --- | --- |
 | 1 | support-agent asks which customers have overdue invoices. The memory is empty. | "Worked out now": the labels the query names lit on the data, the rows, a mark in the memory line; the left panel switches to Memory and lights the new stored query with the fields it reads. |
 | 2 | finance-agent asks the same in other words. | "From memory": "same as" the stored question, who taught it, the work it skipped struck through; in the memory graph the asker, question, stored query and its fields light green. |
-| 3 | Why this answer. | "Path in memory": numbered stages in the right column (Search, Judge, Values, Run, Check, Path), each opening to its Relate statement; the left panel switches to Memory and lights the path from the asker through the question to the stored query and the fields it reads. |
+| 3 | Why this answer. | "Path in memory": numbered stages in the right column (Search, Judge, Values, Run, Check, Path); Run and Path open to their Relate statement, Judge, Values and Check to the decision as recorded; the left panel switches to Memory and lights the path from the asker through the question to the stored query and the fields it reads. |
 | 4 | finance-agent asks about "enterprise accounts": a customer segment and also a plan tier in this data. | "Worked out now", and under it "read as segment = Enterprise" or the other reading: the one the agent stored. |
 | 5 | ops-agent asks the same in other words. | "From memory": the same "read as" line, right or wrong. |
 | 6 | A person says the other reading was meant. The agent stores it; the answers that used the old query are marked and rerun, none deleted. | "Corrected": the phrase, "read as" and "now" with both figures, the earlier answers run again; in the memory graph the two stored queries joined by CORRECTS, the new one plum and the old one hollow. |
@@ -145,7 +145,7 @@ not rerun. Detail and caveats: [docs/measurements.md](docs/measurements.md).
 - Single questions against a plain agent with the full schema: within a few questions of it (59 to 61 of 70 first asks against 62), and not cheaper.
 - Against Relate's stock MCP server: 59 to 61 of 70 against 54, because its sampled schema missed a rare relationship.
 - Badly named schema: 77 of 100 with drafted field meanings against 60, at $0.0094 per question against $0.0017.
-- Live sessions of 2026-12-09 and 10 ([docs/live-demo.md](docs/live-demo.md)): an answer from memory took 2.8 to 5.0 s, one worked out with a single query 6.6 to 9.6 s.
+- Live sessions ([docs/live-demo.md](docs/live-demo.md)): an answer from memory took 2.0 to 4.8 s, one worked out with a single query 4.2 to 9.1 s (five live sessions on 2026-12-10, three data sets).
 
 Limits: memory repeats a mistake until someone corrects it; 28 to 43% of reworded questions
 came from memory; a correction is another reading, not ground truth; the benchmarks cover one
@@ -163,7 +163,7 @@ embedders. Claude Code wrote the code, tests and documentation, and ran the meas
 
 ## Tests, licence, data
 
-`uv run pytest` prints "856 passed, 4 skipped" on a fresh clone, with no key and no network
+`uv run pytest` prints "879 passed, 4 skipped" on a fresh clone, with no key and no network
 (the 4 download weights or call models and are opt-in). The agent benchmark is in
 [bench/](bench/README.md). Every command and file: [docs/reference.md](docs/reference.md).
 

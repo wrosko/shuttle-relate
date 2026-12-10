@@ -53,6 +53,10 @@ prepared in it and what is not, and how it was checked: [live-demo.md](live-demo
   every answer and agent that used it. A correction adds a `CORRECTS` relationship in place of
   a delete, and each rerun answer points back to the old one by `RECOMPILED_FROM`. A
   conclusion refreshed after its data changed `SUPERSEDES` the old one (`graph/findings.py`).
+- **Readings per asker** (`graph/readings.py`): one wording can have several stored queries.
+  Another reading is a stored query linked by `ALTERNATIVE_TO`; an agent or a team that reads
+  the words that way has a `READS_AS` relationship to it, and one statement walks the family
+  of readings (`ALTERNATIVE_TO|CORRECTS*0..8`) to serve each asker its own.
 - **`COLLECT {}`, `COUNT {}` and `EXISTS {}` subqueries**: the whole memory (agent, question,
   answer, stored query) as one statement (`graph/weave.py`), overlap between stored queries
   (`graph/teach.py`), what may be served (`graph/retrieval.py`).
@@ -99,8 +103,8 @@ figures on 2026-12-09 and 10.
   not beat it and cost more per first ask.
 - Multi-step tasks (14 tasks, 42 follow-ons): with stored findings, follow-ons had about 5
   points more facts right in fewer tool calls, at about twice the cost.
-- Live session timing (2026-12-09 and 10, [live-demo.md](live-demo.md)): an answer
-  from memory took 2.8 to 5.0 s, one worked out with a single query 6.6 to 9.6 s.
+- Live session timing ([live-demo.md](live-demo.md)): an answer
+  from memory took 2.0 to 4.8 s, one worked out with a single query 4.2 to 9.1 s (five live sessions on 2026-12-10, three data sets).
 
 Limits: memory repeats a mistake until something notices; a correction is another reading,
 not ground truth; one synthetic company plus one public data set, mostly single runs, no real
@@ -114,7 +118,7 @@ uv sync && cp .env.example .env          # the two keys
 uv run shuttle try --web                 # the live session; all ten steps cost about $0.013
 uv run shuttle try --web --data ntsb     # the same on real public data (NTSB, 2022)
 uv run shuttle try                       # the same session in the terminal
-uv run pytest                            # 811 passed, 4 skipped (opt-in); no key, no network
+uv run pytest                            # 879 passed, 4 skipped (opt-in); no key, no network
 ```
 
 Without keys, a recording: `uv run shuttle demo setup && uv run shuttle demo run`, or

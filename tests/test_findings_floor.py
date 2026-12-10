@@ -311,6 +311,53 @@ def test_the_judge_decides_what_words_cannot(commits, ledger):
     assert slots == 3  # every call is a decision on record, the declined one too
 
 
+def test_a_judged_conclusion_records_each_stage_and_the_page_shows_them(commits, ledger):
+    """With a recording open, `find` keeps the conclusion search, the judgment and the
+    freshness check as they happened, and the session's stages are built from those alone."""
+    from shuttle import matchlog
+    from shuttle.session import matchview
+    from shuttle.session.model import Step
+
+    def judge(state, question):
+        return 0.9 if question.id == "finding_fits" else None
+
+    provider = FakeProvider(judge)
+    answer = ran(commits, ledger, TOUCHED, {"who": "ada"})
+    findings.note("ada touched src/app.py and src/db.py.", "The files ada changes", commits,
+                  ledger, provider, answer_ids=[answer], caller="ada-agent")  # fmt: skip
+    with matchlog.recording() as log:
+        hits = findings.find("Where does ada spend her time?", commits, ledger, provider,
+                             judge=True)  # fmt: skip
+    runs = [r for r in log if isinstance(r, matchlog.SearchRun)]
+    assert [r.purpose for r in runs] == [matchlog.CONCLUSION_SEARCH]
+    assert runs[0].hits[0].id == hits[0].finding.id and "text" in runs[0].arms
+    kinds = [r.kind for r in log if isinstance(r, matchlog.Event)]
+    assert kinds == [matchlog.DECISION, matchlog.FINDING_FIT, matchlog.FRESHNESS]
+    data = findings.found_dict(hits)
+    decided = next(r for r in log if isinstance(r, matchlog.Event) and r.kind == "decision")
+    decisions = {decided.get("decision_id"): {"model": "judge-1", "method": "model"}}
+    step = Step("find", {}, data, observed=tuple(log))
+    got = matchview.conclusion_stages(step, decisions, {hits[0].finding.id: "The files"})
+    assert [s["key"] for s in got] == ["search", "judge", "fresh", "serve"]
+    assert all(s["target"] == "conclusions" for s in got)
+    assert got[0]["statement"] == runs[0].statement.strip()
+    assert got[0]["candidates"][0]["question"] == "The files"
+    assert got[1]["p"] == 0.9 and got[1]["accepted"] and got[1]["model"] == "judge-1"
+    assert ["model", "judge-1"] in got[1]["recorded"]
+    assert got[2]["status"] == "supported" and got[2]["changed"] == 0
+    # judged not to fit: search and judge only, nothing served
+    with matchlog.recording() as log:
+        findings.find("Where does ada spend her time?", commits, ledger,
+                      FakeProvider(lambda state, q: 0.1), judge=True)  # fmt: skip
+    got = matchview.conclusion_stages(Step("find", {}, {}, observed=tuple(log)), {}, {})
+    assert [s["key"] for s in got] == ["search", "judge"] and not got[1]["accepted"]
+    # the very words it was written for: no model call, said so
+    with matchlog.recording() as log:
+        findings.find(QUESTION, commits, ledger, provider, judge=True)
+    got = matchview.conclusion_stages(Step("find", {}, {}, observed=tuple(log)), {}, {})
+    assert got[1]["how"] == "same words" and "no model call" in got[1]["fact"]
+
+
 def test_a_judge_that_fails_leaves_the_verdict_by_words(commits, ledger):
     from shuttle.errors import ProviderError
 

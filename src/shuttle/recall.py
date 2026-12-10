@@ -208,6 +208,7 @@ def _corrected_by(
             {
                 **link,
                 "written_by": new.proposed_by or "",
+                "query": new.template.text,
                 "written_for": by_field(new, {p.name: p.example for p in new.parameters}),
                 "filled": filled,
             }
@@ -459,6 +460,8 @@ def recompute(
                 skipped.append({"answer": row["answer"], "question": row["question"], "why": why})
                 continue
             item.update(new_answer=outcome.answer_id, new_rows=len(outcome.rows.rows))
+            if outcome.rows.rows:  # the top row, for a reader that shows old -> new
+                item["new_first"] = list(outcome.rows.rows[0])
         done.append(item)
     return {"old": old.id, "new": new.id, "recomputed": done, "skipped": skipped,
             "already": already, "dry_run": dry_run}  # fmt: skip

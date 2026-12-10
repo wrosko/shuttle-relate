@@ -2051,7 +2051,9 @@ def test_the_page_is_told_each_stage_of_a_question_as_it_runs(commits_path, tmp_
             "taught_by": "agent-a",
             "reused_by": [],
             "reused": 0,
+            "reran": 0,
             "at": str(template["at"]),
+            "alternative_to": "",
             "replaces": "",
         }
 

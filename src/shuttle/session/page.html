@@ -288,6 +288,7 @@ svg .hit { cursor: pointer; }
 .gn.k-question.lit text.nm, .gn.k-question.hov text.nm { display: block; }
 .gn text.nm.off { display: none; } .gn.lit text.nm.off, .gn.hov text.nm.off { display: block; }
 .gn text.bd { font: 600 9px var(--mono); fill: var(--soft); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
+.gn text.bd.off { display: none; } .gn.lit text.bd.off, .gn.hov text.bd.off { display: block; } .gn text.under { display: none; }
 .gn.st-unverified .s { stroke-dasharray: 3 2; }
 .gn.old .s { fill: var(--bg); stroke: var(--line-strong); stroke-dasharray: 2 2; }
 .gn.old text.nm { fill: var(--mute); }
@@ -318,6 +319,8 @@ svg .hit { cursor: pointer; }
 .stage > button svg { flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; transition: transform 150ms; align-self: center; }
 .stage > button[aria-expanded="true"] svg { transform: rotate(180deg); }
 .stage .more { padding: 0 4px 10px 30px; display: flex; flex-direction: column; gap: 6px; }
+.stage .more dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; font: 12px/18px var(--mono); }
+.stage .more dt { color: var(--soft); } .stage .more dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .stage .cand { display: flex; flex-wrap: wrap; gap: 0 10px; margin-bottom: 4px; align-items: baseline; font: 12px/17px var(--mono); }
 .stage .cand .r { width: 18px; flex: none; color: var(--soft); }
 .stage .cand .q { flex: 1; min-width: 0; font: 600 13px/17px var(--sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -346,8 +349,8 @@ svg .hit { cursor: pointer; }
 #gkey .gn .s { stroke-dasharray: none; }
 #dkey i { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--line-strong); background: var(--node); }
 #dkey i.big { width: 14px; height: 14px; margin-left: -3px; }
-#dkey b { width: 14px; height: 14px; border-radius: 50%; background: var(--worked); color: #FFFFFF; font: 600 9px/14px var(--mono); text-align: center; }
-#dkey u { width: 14px; border-top: 2px dashed var(--worked); margin: 0 -3px; }
+#dkey b { width: 14px; height: 14px; border-radius: 50%; background: var(--trail, var(--worked)); color: #FFFFFF; font: 600 9px/14px var(--mono); text-align: center; }
+#dkey u { width: 14px; border-top: 2px dashed var(--trail, var(--worked)); margin: 0 -3px; }
 .shelf button.child { padding-left: 28px; }
 .shelf button.child .t { text-decoration: line-through; font-weight: 400; color: var(--soft); }
 .shelf .x.now { width: auto; color: var(--memory); font-weight: 600; }
@@ -366,8 +369,8 @@ svg .hit { cursor: pointer; }
 .row { display: flex; align-items: center; gap: 12px; height: 44px; padding: 0 4px 0 6px; border-top: 1px solid var(--line); }
 .row:first-child { border-top-color: transparent; }
 .row .n { width: 14px; flex: none; font: 11px var(--mono); color: var(--soft); }
-.row .nm { flex: 1; min-width: 0; font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row .mid { flex: none; width: 124px; text-align: right; font: 13px var(--mono); color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .nm { flex: 1; min-width: 104px; font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .mid { flex: 0 1 124px; min-width: 64px; text-align: right; font: 13px var(--mono); color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .val { flex: none; font: 500 20px var(--mono); white-space: nowrap; width: 150px; text-align: right; overflow: hidden; text-overflow: ellipsis; }
 .row.diff .val { width: auto; min-width: 150px; }
 .wordy .row .val { width: 220px; }
@@ -379,6 +382,8 @@ svg .hit { cursor: pointer; }
 .row.fact .val { flex: 1; width: auto; white-space: normal; text-align: left; font: 13px/19px var(--mono); overflow: visible; }
 .row .was { font: 14px var(--mono); color: var(--soft); text-decoration: line-through; margin-right: 10px; }
 .row.diff { background: var(--changed-tint); }
+.row.stale .val, .row.stale .mid { color: var(--soft); text-decoration: line-through; }
+.stalenote { font: 600 11px/18px var(--mono); color: var(--changed); padding: 2px 0 4px 34px; }
 .row.diff .val { color: var(--changed); font-weight: 600; }
 .row.gone .nm { text-decoration: line-through; color: var(--soft); }
 .row .exp { flex: none; width: 28px; height: 28px; padding: 0; border: 1px solid transparent; background: transparent; display: flex; align-items: center; justify-content: center; }
@@ -407,6 +412,8 @@ svg .hit { cursor: pointer; }
 .link:hover { color: var(--ink); }
 .prose { font-size: 16px; line-height: 24px; padding: 10px 2px 0; white-space: pre-line; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 7; -webkit-box-orient: vertical; cursor: pointer; }
 .prose.err { color: var(--error); font-weight: 600; }
+.unheld { text-decoration: underline dotted var(--error) 2px; text-underline-offset: 3px; }
+.sf .unheld { font: 600 11px var(--mono); color: var(--error); text-decoration: none; }
 
 /* one line about the memory */
 .mem { flex: none; margin: 24px 32px 0; padding: 14px 0 24px; border-top: 1px solid var(--ink); }
@@ -420,6 +427,7 @@ svg .hit { cursor: pointer; }
 .mk.changed { background: var(--changed-mark); border-color: var(--changed-mark); }
 .mk.used { background: var(--memory); border-color: var(--memory); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--memory); margin: 0 4px; }
 .mk.new { animation: land 520ms cubic-bezier(.2, 1.4, .4, 1) both; background: var(--worked); border-color: var(--worked); }
+.mk.corrected.new { background: var(--corrected); border-color: var(--corrected); }
 .mk.storing { border: 2px dashed var(--worked); background: var(--worked-tint); color: var(--worked); }
 .mk.storing .dot { width: 6px; height: 6px; border-radius: 0; }
 @keyframes land { from { transform: translateY(-22px) scale(.3); opacity: 0; } to { transform: none; opacity: 1; } }
@@ -577,14 +585,35 @@ function crossings(at, links) {
   }
   return n;
 }
+function blocks(p, x, y, own) {
+  // 2 if (x, y) is under circle p, 1 if under its name and count, 0 if clear; a line's own end
+  // circles are not counted, their names are
+  if (!own && Math.hypot(x - p.x, y - p.y) < p.r + 6) return 2;
+  return Math.abs(x - p.x) < p.name.length * 3.6 + 6 && y > p.y + p.r && y < p.y + p.r + 34 ? 1 : 0;
+}
+function passes(at, links) {
+  // how much the lines run under circles (and names) they do not connect
+  let n = 0;
+  links.forEach((k) => {
+    const a = at.get(k.start), b = at.get(k.end);
+    if (!a || !b || a === b) return;
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    at.forEach((p) => {
+      let worst = 0;
+      for (let s = a.r; s < len - b.r; s += 4) worst = Math.max(worst, blocks(p, a.x + (b.x - a.x) * s / len, a.y + (b.y - a.y) * s / len, p === a || p === b));
+      n += worst === 2 ? 3 : worst;
+    });
+  });
+  return n;
+}
 
 function layoutSchema(labels, links, W, H) {
   // A small force layout, run to rest from several fixed starts; the start with the fewest
-  // crossing lines is kept. The same schema gives the same picture.
+  // crossing lines, and lines under other circles, is kept. The same schema gives the same picture.
   let best = null, least = Infinity;
   for (let start = 1; start <= 40; start++) {
     const at = layoutOnce(labels, links, W, H, start * 7919);
-    const n = crossings(at, links);
+    const n = crossings(at, links) + passes(at, links);
     if (n < least) { least = n; best = at; }
   }
   return best;
@@ -667,23 +696,42 @@ function buildData() {
       lx = a.x + r + o * 1.1 + 22; ly = a.y - r - o * .45;
     } else {
       const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
-      const bend = (nth % 2 ? 1 : -1) * (10 + 14 * Math.floor((nth - 1) / 2)) * (k.start < k.end ? 1 : -1);
+      const base = (nth % 2 ? 1 : -1) * (10 + 14 * Math.floor((nth - 1) / 2)) * (k.start < k.end ? 1 : -1);
       const sx = a.x + ux * (a.r + 2), sy = a.y + uy * (a.r + 2), ex = b.x - ux * (b.r + 4), ey = b.y - uy * (b.r + 4);
+      // a line that would run under a circle it does not connect bends round it: the first bend that clears
+      const under = (bend) => {
+        const mx = (sx + ex) / 2 - uy * bend, my = (sy + ey) / 2 + ux * bend;
+        let n = 0;
+        for (let t = 0; t <= 1; t += .02) {
+          const x = (1 - t) * (1 - t) * sx + 2 * t * (1 - t) * mx + t * t * ex, y = (1 - t) * (1 - t) * sy + 2 * t * (1 - t) * my + t * t * ey;
+          at.forEach((p) => { const hit = p === a || p === b ? 0 : blocks(p, x, y); n += hit === 2 ? 3 : hit; });
+        }
+        return n;
+      };
+      let bend = base, least = under(base);
+      for (const extra of [30, -30, 60, -60, 90, -90, 130, -130]) {
+        if (!least) break;
+        const n = under(base + extra);
+        if (n < least) { least = n; bend = base + extra; }
+      }
       const mx = (sx + ex) / 2 - uy * bend, my = (sy + ey) / 2 + ux * bend;
       d = "M" + sx + "," + sy + " Q" + mx + "," + my + " " + ex + "," + ey;
       lx = (sx + ex) / 2 - uy * bend * .5; ly = (sy + ey) / 2 + ux * bend * .5 - 3;
     }
-    // the relationship's name is moved off any circle and off the names already placed
+    // the relationship's name is moved off any circle, any node's name and the names already placed,
+    // and kept inside the panel
     const w = k.type.length * 6.7 + 6;
-    for (let round = 0; round < 6; round++) {
-      let moved = false;
-      at.forEach((p) => {
-        const nx = Math.max(lx - w / 2, Math.min(lx + w / 2, p.x)), ny = Math.max(ly - 11, Math.min(ly + 2, p.y));
-        if (Math.hypot(nx - p.x, ny - p.y) < p.r + 4) { ly += (ly - 4 >= p.y ? 1 : -1) * 7; moved = true; }
-      });
-      placedNames.forEach((o) => { if (Math.abs(o[0] - lx) < (o[2] + w) / 2 && Math.abs(o[1] - ly) < 13) { ly = o[1] + (ly >= o[1] ? 13 : -13); moved = true; } });
-      if (!moved) break;
-    }
+    const clash = (x, y) => x - w / 2 < 4 || x + w / 2 > W - 4 || y - 11 < 4 || y + 4 > H - 4
+      || [...at.values()].some((p) => {
+        const nx = Math.max(x - w / 2, Math.min(x + w / 2, p.x)), ny = Math.max(y - 11, Math.min(y + 4, p.y));
+        return Math.hypot(nx - p.x, ny - p.y) < p.r + 6
+          || (Math.abs(x - p.x) < p.name.length * 3.6 + 4 + w / 2 && y + 4 > p.y + p.r + 3 && y - 11 < p.y + p.r + 33);
+      })
+      || placedNames.some((o) => Math.abs(o[0] - x) < (o[2] + w) / 2 + 4 && Math.abs(o[1] - y) < 15);
+    const near = [0, -7, 7, -14, 14, -21, 21, -28, 28, -35, 35, -42, 42];
+    const free = near.flatMap((dx) => near.map((dy) => [dx * 2, dy])).sort((p, q) => Math.hypot(...p) - Math.hypot(...q))
+      .find(([dx, dy]) => !clash(lx + dx, ly + dy));
+    if (free) { lx += free[0]; ly += free[1]; }
     placedNames.push([lx, ly, w]);
     const path = sv("path", {d, "marker-end": "url(#da-n)"});
     g.appendChild(sv("path", {d, style: "stroke:transparent;stroke-width:12"}));
@@ -756,6 +804,7 @@ async function lightData(e) {
     return;
   }
   $("dsvg").classList.add("lit");
+  $("dkey").style.setProperty("--trail", "var(--" + tone + ")");  // the key in the trail's colour
   let n = 0;
   for (const t of e.touched) {
     if (t.kind === "label") {
@@ -791,7 +840,7 @@ const kept = (id) => M.shelf.find((item) => item.id === id);
 const STATE = {verified: "verified", unverified: "unverified", corrected: "Corrected", current: "current", changed: "Changed", replaced: "replaced"};
 
 function stateOf(item) {
-  if (item.kind === "query") { if (item.state === "corrected") return "replaced"; if (item.replaces) return "corrected"; }
+  if (item.kind === "query") { if (item.state === "corrected") return "replaced"; if (item.replaces || item.alternative_to) return "corrected"; }
   return item.state;
 }
 /* ================= the memory, as a graph ================= */
@@ -1065,35 +1114,43 @@ function glide(model) {
   G.frame = requestAnimationFrame(frame);
 }
 function edgeLabels() {
-  // a relationship's name sits on its line where it covers no node and no other name
-  const boxes = [];
+  // A relationship's name sits on its line, inside the panel, where it covers no node, no badge,
+  // no lit name and no other relationship's name; with no such place it is hidden. A faint
+  // node name or badge under a placed relationship name is hidden: lit labels win.
+  const [W, H] = gbox(), boxes = [], faint = [];
   G.els.forEach((e, id) => {
     const p = G.shown.get(id);
     if (!p) return;
-    [e.g.querySelector(".s"), ...e.g.querySelectorAll("text.nm:not(.off)")].forEach((t) => {
+    e.g.querySelectorAll(".under").forEach((t) => t.classList.remove("under"));
+    const strong = e.g.classList.contains("lit") || e.g.classList.contains("hov") || e.g.classList.contains("k-asker");
+    [e.g.querySelector(".s"), ...e.g.querySelectorAll("text.nm, text.bd")].forEach((t) => {
       if (!t || getComputedStyle(t).display === "none") return;
-      const b = t.getBBox();
-      boxes.push({x: p.x + b.x - 2, y: p.y + b.y - 1, w: b.width + 4, h: b.height + 2});
+      const b = t.getBBox(), r = {x: p.x + b.x - 2, y: p.y + b.y - 1, w: b.width + 4, h: b.height + 2};
+      if (!strong && t.tagName === "text") faint.push([t, r]); else boxes.push(r);
     });
   });
-  const cover = (r) => boxes.reduce((sum, o) => sum + Math.max(0, Math.min(r.x + r.w, o.x + o.w) - Math.max(r.x, o.x)) * Math.max(0, Math.min(r.y + r.h, o.y + o.h) - Math.max(r.y, o.y)), 0);
+  const meet = (r, o) => Math.max(0, Math.min(r.x + r.w, o.x + o.w) - Math.max(r.x, o.x)) * Math.max(0, Math.min(r.y + r.h, o.y + o.h) - Math.max(r.y, o.y));
+  const cover = (r) => boxes.reduce((sum, o) => sum + meet(r, o), 0);
   G.edgeEls.forEach(({k, text}) => {
+    text.style.visibility = "";
     if (getComputedStyle(text).display === "none") return;
     const a = G.shown.get(k.a), b = G.shown.get(k.b);
     const w = text.getComputedTextLength() + 6;
     let pick = null;
     for (const f of [.5, .38, .62, .28, .72, .2, .8]) {
       for (const dy of [-4, 12]) {
-        const x = a.x + (b.x - a.x) * f, y = a.y + (b.y - a.y) * f + dy, r = {x: x - w / 2, y: y - 10, w, h: 13}, c = cover(r);
-        if (!pick || c < pick[3]) pick = [x, y, r, c];
-        if (!c) break;
+        const x = a.x + (b.x - a.x) * f, y = a.y + (b.y - a.y) * f + dy, r = {x: x - w / 2, y: y - 10, w, h: 13};
+        if (r.x < 6 || r.x + r.w > W - 6 || r.y < 4 || r.y + r.h > H - 4 || cover(r)) continue;
+        pick = [x, y, r];
+        break;
       }
-      if (!pick[3]) break;
+      if (pick) break;
     }
+    text.style.visibility = pick ? "" : "hidden";
+    if (!pick) return;
     text.setAttribute("x", pick[0]); text.setAttribute("y", pick[1]);
-    const crowded = (pick[3] > .25 * pick[2].w * pick[2].h || Math.hypot(b.x - a.x, b.y - a.y) < w + 24) && G.hover == null;
-    text.style.visibility = crowded ? "hidden" : "";
-    if (!crowded) boxes.push(pick[2]);
+    boxes.push(pick[2]);
+    faint.forEach(([t, r]) => { if (meet(r, pick[2]) > 0) t.classList.add("under"); });
   });
 }
 function paintEdges() {
@@ -1105,40 +1162,47 @@ function paintEdges() {
 }
 function thinLabels(model, lit) {
   // Each label takes the first of a few places that covers no node and no label placed before
-  // it; the lit ones go first. A label with no free place is hidden (shown on hover), except
-  // a lit one, which takes the place it covers least in.
+  // it, inside the panel; the lit ones go first, and a node's count badge follows its label. A
+  // label with no free place is hidden (shown on hover), except a lit one, which tries places
+  // farther out and then takes the place it covers least in.
   const rank = (n) => (lit.nodes.has(n.id) ? 0 : {query: 1, conclusion: 1, asker: 2, field: 3, question: 4}[n.kind]);
-  const [W] = gbox(), boxes = [];
+  const [W, H] = gbox(), boxes = [];
   model.nodes.forEach((n) => {  // the shapes themselves
     const e = G.els.get(n.id), p = G.pos.get(n.id), sh = e && e.g.querySelector(".s");
     if (!sh) return;
     const b = sh.getBBox();
-    boxes.push({x: p.x + b.x - 1, y: p.y + b.y - 1, w: b.width + 2, h: b.height + 2});
+    boxes.push({x: p.x + b.x - 3, y: p.y + b.y - 3, w: b.width + 6, h: b.height + 6, id: n.id});  // a node's own shape keeps 1 px, not 3
   });
-  const cover = (r) => boxes.reduce((sum, o) => sum + Math.max(0, Math.min(r.x + r.w, o.x + o.w) - Math.max(r.x, o.x)) * Math.max(0, Math.min(r.y + r.h, o.y + o.h) - Math.max(r.y, o.y)), 0);
+  const cover = (r, self) => boxes.reduce((sum, o) => { const k = o.id === self ? 2 : 0; return sum + Math.max(0, Math.min(r.x + r.w, o.x + o.w - k) - Math.max(r.x, o.x + k)) * Math.max(0, Math.min(r.y + r.h, o.y + o.h - k) - Math.max(r.y, o.y + k)); }, 0);
   const PLACES = {
     question: [[0, -9, "middle"], [0, 17, "middle"], [-8, -6, "end"], [8, -6, "start"], [8, 12, "start"], [-8, 12, "end"]],
     query: [[0, 22, "middle"], [0, -12, "middle"], [12, 4, "start"], [-12, 4, "end"]],
     conclusion: [[0, 22, "middle"], [0, -12, "middle"], [12, 4, "start"], [-12, 4, "end"]],
     field: [[9, 3.5, "start"], [-9, 3.5, "end"], [0, -9, "middle"], [0, 16, "middle"]],
   };
-  [...model.nodes.values()].sort((a, b) => rank(a) - rank(b)).forEach((n) => {
-    const e = G.els.get(n.id), t = e && e.g.querySelector("text.nm");
-    if (!t || n.kind === "asker" || (n.kind === "question" && !lit.nodes.has(n.id))) return;
-    t.classList.remove("off");
-    const p = G.pos.get(n.id);
+  const place = (t, p, places, on, self) => {
+    // the first free place in the panel; for a lit label, then the ones farther out
+    const tries = on ? [0, -12, 12, -24, 24].flatMap((more) => places.map(([dx, dy, anchor]) => [dx, dy + more, anchor])) : places;
     let best = null;
-    for (const [dx, dy, anchor] of PLACES[n.kind]) {
+    for (const [dx, dy, anchor] of tries) {
       t.setAttribute("x", dx); t.setAttribute("y", dy); t.setAttribute("text-anchor", anchor);
-      let b = t.getBBox(), shift = 0;
-      if (p.x + b.x < 4) shift = 4 - (p.x + b.x); else if (p.x + b.x + b.width > W - 4) shift = W - 4 - (p.x + b.x + b.width);
-      const r = {x: p.x + b.x + shift - 2, y: p.y + b.y - 1, w: b.width + 4, h: b.height + 2}, c = cover(r);
+      const b = t.getBBox();
+      let shift = 0;
+      if (p.x + b.x < 12) shift = 12 - (p.x + b.x); else if (p.x + b.x + b.width > W - 12) shift = W - 12 - (p.x + b.x + b.width);
+      if (p.y + b.y < 4 || p.y + b.y + b.height > H - 4) continue;
+      const r = {x: p.x + b.x + shift - 2, y: p.y + b.y - 1, w: b.width + 4, h: b.height + 2}, c = cover(r, self);
       if (!best || c < best.c) best = {c, dx: dx + shift, dy, anchor, r};
       if (c === 0) break;
     }
-    if (best.c > 0 && !lit.nodes.has(n.id)) { t.classList.add("off"); t.setAttribute("x", PLACES[n.kind][0][0]); t.setAttribute("y", PLACES[n.kind][0][1]); t.setAttribute("text-anchor", PLACES[n.kind][0][2]); return; }
+    if (!best || (best.c > 0 && !on)) { t.classList.add("off"); t.setAttribute("x", places[0][0]); t.setAttribute("y", places[0][1]); t.setAttribute("text-anchor", places[0][2]); return; }
     t.setAttribute("x", best.dx); t.setAttribute("y", best.dy); t.setAttribute("text-anchor", best.anchor);
     boxes.push(best.r);
+  };
+  [...model.nodes.values()].sort((a, b) => rank(a) - rank(b)).forEach((n) => {
+    const e = G.els.get(n.id), t = e && e.g.querySelector("text.nm"), bd = e && e.g.querySelector("text.bd");
+    const p = G.pos.get(n.id), on = lit.nodes.has(n.id), r = GR[n.kind];
+    if (t && n.kind !== "asker" && (n.kind !== "question" || on)) { t.classList.remove("off"); place(t, p, PLACES[n.kind], on, n.id); }
+    if (bd) { bd.classList.remove("off"); place(bd, p, [[r + 5, -r - 4, "start"], [-r - 5, -r - 4, "end"], [r + 5, r + 10, "start"], [-r - 5, r + 10, "end"]], on, n.id); }
   });
 }
 
@@ -1328,6 +1392,7 @@ async function handle(e) {
     if (e.filters && e.filters.length) x.filters = e.filters;
     if (e.readings) x.readings = e.readings;
     if (e.tool === "ask" && e.match && e.match.length) x.how = e.match;
+    if (e.tool === "find" && e.match && e.match.length) x.how = (x.how || []).filter((st) => st.target !== "conclusions").concat(e.match);  // then the conclusions were searched
     const stale = (e.lines || []).filter((line) => /^CHANGED:/.test(line)).map((line) => line.replace(/^CHANGED:\s*/, ""));
     if (stale.length) x.staleLines = stale;
     if (e.answer_id && e.columns) {
@@ -1763,7 +1828,7 @@ function skippedBlock(x) {
 }
 
 /* ================= how a match was found ================= */
-const STAGE_WORD = {search: "Search", judge: "Judge", values: "Values", run: "Run", check: "Check", path: "Path"};
+const STAGE_WORD = {search: "Search", judge: "Judge", values: "Values", run: "Run", check: "Check", path: "Path", fresh: "Fresh", serve: "Serve"};
 const ARM_WORD = {fulltext: "text", text: "text", vector: "vector", graph: "graph"};
 const p2 = (p) => (typeof p === "number" ? p.toFixed(2) : "");
 function armsOf(c, stage) {
@@ -1776,12 +1841,19 @@ function armsOf(c, stage) {
 }
 function stageFact(st) {
   // one line of labels and numbers; the server's sentence stays in the tooltip
+  if (st.target === "conclusions") {
+    const model = st.model ? " · " + st.model.split("/").pop() : "";
+    if (st.key === "search") { const won = (st.candidates || [])[0]; return "conclusions · " + plural(st.found || 0, "found", "found") + (won ? " · #1 by " + armsOf(won, st).join(" + ") : ""); }
+    if (st.key === "judge") return st.how === "same words" ? "same words · no model call" : st.how === "declined" ? "declined" : (st.accepted ? "fits" : "does not fit") + " · p " + p2(st.p) + model;
+    if (st.key === "fresh") return plural(st.checks || 0, "query", "queries") + " re-run · " + (st.status === "supported" ? "same rows" : st.status === "rows_changed" ? st.changed + " changed" : String(st.status || "").replace(/_/g, " "));
+    if (st.key === "serve") return "served · " + clip(st.title, 40);
+  }
   if (st.key === "search") {
     if (st.how === "repeat") return st.repeat === "canonical" ? "its own question · no search" : "same words as before · no search";
     if (st.how === "all") return "no index search · all " + (st.seen || "") + " to the judge";
     const won = (st.candidates || [])[0];
     if (!won) return "no stored query found";
-    return plural((st.candidates || []).length, "candidate") + (st.seen ? " · judge saw " + st.seen : "") + " · #1 by " + armsOf(won, st).join(" + ");
+    return "stored queries · ranked " + (st.ranked || (st.candidates || []).length) + (st.seen ? " · judge saw " + st.seen : "") + " · #1 by " + armsOf(won, st).join(" + ");
   }
   if (st.key === "judge") {
     if (st.choice === "none") return "none fits" + (st.p !== undefined && st.p !== null ? " · p " + p2(st.p) : "");
@@ -1808,9 +1880,9 @@ function stagesBlock(x) {
     const fact = el("span", "ft", stageFact(st));
     head.title = st.fact || "";
     head.appendChild(fact);
-    const open = x.stageOpen.has(st.key);
-    const deeper = st.statement || (st.candidates || []).length;
-    if (deeper) { head.appendChild(chevron()); head.setAttribute("aria-expanded", String(open)); head.onclick = () => { if (open) x.stageOpen.delete(st.key); else x.stageOpen.add(st.key); renderQ(); }; }
+    const open = x.stageOpen.has(i);
+    const deeper = st.statement || (st.candidates || []).length || (st.recorded || []).length;
+    if (deeper) { head.appendChild(chevron()); head.setAttribute("aria-expanded", String(open)); head.onclick = () => { if (open) x.stageOpen.delete(i); else x.stageOpen.add(i); renderQ(); }; }
     else head.disabled = true;
     row.appendChild(head);
     if (open && deeper) {
@@ -1823,6 +1895,7 @@ function stagesBlock(x) {
         line.appendChild(el("span", "a", armsOf(c, st).join(" · ")));
         more.appendChild(line);
       });
+      if ((st.recorded || []).length) facts(more, st.recorded);  // a decision or check, as recorded
       if (st.statement) {
         more.appendChild(el("pre", "", st.statement));
         const cp = btn("quiet cp", "Copy");
@@ -1963,8 +2036,42 @@ function nestBlock(t, cells) {
   return box;
 }
 function tidyNumbers(text) {
-  // figures with a decimal part get thousands separators and two places; ids and years stay
-  return String(text).replace(/(?<![\w.,-])(\d{1,15})\.(\d{1,6})(?![\w]|[.,]\d)/g, (all, whole, part) => Number(whole).toLocaleString("en-US") + "." + (part.length < 2 ? part + "0" : part.slice(0, Math.max(2, Math.min(part.length, 2)))));
+  // figures with a decimal part get thousands separators and two places, rounded; ids and years stay
+  return String(text).replace(/(?<![\w.,-])(\d{1,15})\.(\d{1,6})(?![\w]|[.,]\d)/g, (all) => Number(all).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2}));  // rounded: 0.1786 reads 0.18
+}
+function rowFigures(x) {
+  // every number the exchange's rows hold, and how many rows each query gave; null with no rows
+  const got = [], tables = x.steps.filter((e) => e.rows && e.columns);
+  if (tables.some((e) => e.rows.length < (e.row_count || 0))) return null;  // rows not all here: no check
+  tables.forEach((e) => {
+    got.push([e.row_count, 0]);
+    // each value with half its last shown place: a row shows 0.18 for 0.1786
+    e.rows.forEach((row) => row.forEach((v) => { if (!nested(v) && numeric(v)) { const t = String(v).replace(/,/g, ""), d = (t.split(".")[1] || "").length; got.push([Number(t), d ? Math.pow(10, -d) / 2 : 0]); } }));
+  });
+  if (!got.length) return null;
+  // an earlier answer's rows count too: a written answer may cite what it replaced
+  X.slice(0, X.indexOf(x)).forEach((y) => (y.steps || []).forEach((e) => (e.rows || []).forEach((row) => row.forEach((v) => {
+    if (!nested(v) && numeric(v)) { const t = String(v).replace(/,/g, ""), d = (t.split(".")[1] || "").length; got.push([Number(t), d ? Math.pow(10, -d) / 2 : 0]); }
+  }))));
+  return got;
+}
+function checkedText(x, text) {
+  // the written answer, with any large or decimal figure that no row holds marked as such
+  const known = rowFigures(x), box = document.createDocumentFragment();
+  const asked = new Set((x.text.match(/\d[\d,.]*/g) || []).map((n) => Number(n.replace(/,/g, ""))));
+  const held = (n, places) => known.some(([v, tol]) => [[v, tol], [v * 100, tol * 100]].some(([w, t]) => Math.abs(w - n) < (t + Math.pow(10, -places) / 2) * 0.999 || Math.abs(w - n) < 1e-9));
+  let at = 0, unmatched = 0;
+  if (known) for (const m of text.matchAll(/(?<![\w.,-])(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(?![\w-]|[.,]\d)/g)) {
+    const n = Number((m[1] + (m[2] || "")).replace(/,/g, "")), places = m[2] ? m[2].length - 1 : 0;
+    if ((!m[2] && (n < 100 || (n >= 1900 && n <= 2100))) || asked.has(n) || held(n, places)) continue;  // small counts and years pass
+    box.appendChild(document.createTextNode(tidyNumbers(text.slice(at, m.index))));
+    const mark = el("span", "unheld", tidyNumbers(m[0]));
+    mark.title = "not in the rows";
+    box.appendChild(mark);
+    at = m.index + m[0].length; unmatched += 1;
+  }
+  box.appendChild(document.createTextNode(tidyNumbers(text.slice(at))));
+  return [box, unmatched];
 }
 let saidShut = false;  // the reader's choice, kept for the session
 function saidBlock(x, lead) {
@@ -1982,8 +2089,11 @@ function saidBlock(x, lead) {
   if (canFix(x)) top.appendChild(wrongButton(x));
   box.appendChild(top);
   if (saidShut) return box;
-  box.appendChild(el("div", "t", tidyNumbers(x.answer)));
+  const [text, unheld] = checkedText(x, x.answer), t = el("div", "t");
+  t.appendChild(text);
+  box.appendChild(t);
   const foot = el("div", "sf");
+  if (unheld) foot.appendChild(el("span", "unheld", plural(unheld, "figure") + " not in the rows"));
   const more = btn("link", x.saidOpen ? "less" : "more");
   more.onclick = () => { x.saidOpen = !x.saidOpen; renderQ(); };
   if (!leads) foot.appendChild(more);
@@ -2019,12 +2129,46 @@ function leadColumn(t) {
   return t.columns.findIndex((c, k) => !measure.test(c) && t.rows.every((row) => /^\d+$/.test(String(row[k]))) && new Set(t.rows.map((row) => String(row[k]))).size === t.rows.length);
 }
 
+function onlyFigures(t) {
+  // one row, no column that names it: an aggregate, read as label and figure per column
+  return t.columns.length > 1 && t.rows.length === 1 && !t.rows[0].some(nested) && leadColumn(t) < 0;
+}
+function pairRows(x, t, box) {
+  const cells = t.rows[0], d = (x.diff ? x.diff.rows : []).find((r) => r.was), was = d ? d.was : null;
+  t.columns.forEach((c, k) => {
+    const changed = was && String(was[k]) !== String(cells[k]);
+    const r = el("div", "row pair" + (changed ? " diff" : ""));
+    r.appendChild(el("div", "n"));
+    const name = el("div", "nm", c.replace(/_/g, " "));
+    name.title = c;
+    r.appendChild(name);
+    const v = el("div", "val");
+    if (changed) v.appendChild(el("span", "was", figure(cellText(was[k]))));
+    v.appendChild(document.createTextNode(figure(cells[k])));
+    v.title = c;
+    if (!numeric(cells[k])) v.style.fontSize = "14px";
+    r.appendChild(v);
+    if (k === 0) {  // the records behind the one row
+      const b = btn("exp");
+      b.setAttribute("aria-expanded", String(x.open.has(0)));
+      b.setAttribute("aria-label", "Show records");
+      b.appendChild(chevron());
+      b.onclick = () => openRow(x, 0);
+      r.appendChild(b);
+    } else r.appendChild(el("div", "exp"));
+    box.appendChild(r);
+    if (k === 0 && x.open.has(0)) box.appendChild(recordsBlock(x.open.get(0), x));
+  });
+}
+
 function answerBox(x) {
   const box = el("div", "rows");
   const t = x.table;
   const foot = el("div", "bfoot"), left = el("div", "l"), right = el("div", "r");
   if (x.facts) {
     x.facts.forEach(([name, value]) => { const r = el("div", "row fact"); r.appendChild(el("div", "nm", name)); r.appendChild(el("div", "val", String(value))); box.appendChild(r); });
+  } else if (t && onlyFigures(t) && !x.failure && !(x.closed && x.answer && x.finding && !x.rowsOpen)) {
+    pairRows(x, t, box);
   } else if (t && t.columns.length && !x.failure && !(x.closed && x.answer && (mostlyNested(t) || x.finding) && !x.rowsOpen)) {
     const diff = x.diff ? x.diff.rows : [];
     const lead = leadColumn(t), end = measureColumn(t, lead);
@@ -2071,6 +2215,10 @@ function answerBox(x) {
         r.appendChild(b);
       } else r.appendChild(el("div", "exp"));
       box.appendChild(r);
+      if (i !== null && x.edited && x.open.has(i) && x.open.get(i).kind !== "nested") {  // the figures above are from before the change
+        r.classList.add("stale");
+        box.appendChild(el("div", "stalenote", "data changed · ask again"));
+      }
       if (i !== null && x.open.has(i)) box.appendChild(x.open.get(i).kind === "nested" ? nestBlock(t, cells) : recordsBlock(x.open.get(i), x));
     };
     // rows that differ from last time come first: gone ones struck, changed ones with the old figure
@@ -2078,15 +2226,25 @@ function answerBox(x) {
     if (x.closed && !t.rows.length) box.appendChild(el("div", "prose soft", "0 rows"));
     diff.filter((d) => !d.now).forEach((d) => draw(d.was, null, "diff gone", null));
     // a changed row keeps its place when that place is on screen; further down, it is shown first
-    const fit = Math.max(1, (x.fit || 8) - diff.length);
+    const fit = x.allRows ? t.rows.length : Math.max(1, (x.fit || 8) - diff.length);
     const changed = new Map(diff.filter((d) => d.now).map((d) => [d.key, d]));
     const far = [...changed.values()].filter((d) => at(d.key) === null || at(d.key) >= fit);
     far.forEach((d) => draw(d.now, at(d.key), "diff", d.was));
     const away = new Set(far.map((d) => d.key));
     const rest = t.rows.map((cells, i) => [cells, i]).filter(([cells]) => !away.has(String(cells[0]))).slice(0, fit);
     rest.forEach(([cells, i]) => { const d = changed.get(String(cells[0])); draw(cells, i, d ? "diff" : "", d ? d.was : null); });
-    const more = t.row_count - rest.length - far.length;
-    if (more > 0) left.appendChild(el("span", "", "+" + more + " more"));
+    const more = t.row_count - rest.length - far.length, unsent = t.row_count - t.rows.length;
+    if (more > unsent) {  // the rows the page holds open in place
+      const all = btn("link", "+" + more + " more");
+      all.onclick = () => { x.allRows = true; renderQ(); };
+      left.appendChild(all);
+    } else if (more > 0 && !x.allRows) left.appendChild(el("span", "", "+" + more + " more"));
+    if (x.allRows && t.rows.length > (x.fit || 8)) {
+      const fewer = btn("link", "fewer");
+      fewer.onclick = () => { x.allRows = false; renderQ(); };
+      left.appendChild(fewer);
+    }
+    if (x.allRows && unsent > 0) left.appendChild(el("span", "", "+" + unsent + " not sent"));
     if (!x.closed) { const arriving = el("span", "", "arriving"); arriving.style.color = "var(--worked)"; left.appendChild(arriving); }
   }
   if (x.failure && x.closed) box.appendChild(el("div", "prose err", x.failure));
@@ -2099,7 +2257,7 @@ function answerBox(x) {
       again.onclick = () => act("ask", x.who, x.text);
       right.appendChild(again);
     }
-  } else if (x.closed && x.also) right.appendChild(el("span", "", x.also));
+  } else if (x.closed && x.also && box.childNodes.length) right.appendChild(el("span", "", x.also));
   else if (x.diff && x.diff.because.length) right.appendChild(el("span", "", x.diff.because[x.diff.because.length - 1]));
   const whole = el("div", "box");
   if (box.childNodes.length) whole.appendChild(box);
@@ -2178,7 +2336,8 @@ function renderQ() {
   if (said) ans.appendChild(said);
   if (x.closed && x.finding && (x.finding.steps || []).length) {  // an investigation: its queries, kept as the conclusion's steps
     const kept = el("div", "kept");
-    kept.appendChild(el("div", "h", plural(x.finding.steps.length, "query", "queries") + ", kept as steps"));
+    const ran = x.data.filter((e) => e.kind === "query" && e.tool === "run").length, steps = x.finding.steps.length;  // a flow may hold steps run before this question
+    kept.appendChild(el("div", "h", ran === steps ? plural(steps, "query", "queries") + ", kept as steps" : plural(steps, "step") + " kept · " + plural(ran, "query", "queries") + " run now"));
     x.finding.steps.slice(0, 5).forEach((text, i) => { const one = el("div", "s", (i + 1) + ". " + text); one.title = text; kept.appendChild(one); });
     ans.appendChild(kept);
   }
@@ -2194,13 +2353,14 @@ function renderQ() {
     if (fit !== (x.fit || 8)) { x.fit = fit; renderQ(); return; }
   }
   const now = box.querySelector(".rows");
+  if (now && x.allRows) now.style.maxHeight = Math.max(132, box.getBoundingClientRect().bottom - now.getBoundingClientRect().top - 40) + "px";  // all rows, scrolled inside the box
   if (now) now.scrollTop = scroll;
-  if (now && x.open.size && !scroll) {  // an opened row takes room: later rows that would be cut are left out
+  if (now && x.open.size && !scroll && !x.allRows) {  // an opened row takes room: later rows that would be cut are left out
     const edge = now.getBoundingClientRect().bottom;
     [...now.children].filter((n) => n.classList.contains("row") && !n.querySelector('.exp[aria-expanded="true"]') && n.getBoundingClientRect().bottom > edge + 1)
       .forEach((n) => {
         n.hidden = true;
-        let more = [...box.querySelectorAll(".bfoot .l span")].find((m) => /^\+\d+ more$/.test(m.textContent));
+        let more = [...box.querySelectorAll(".bfoot .l span, .bfoot .l button")].find((m) => /^\+\d+ more$/.test(m.textContent));
         if (!more) {
           more = el("span", "", "+0 more");
           let foot = box.querySelector(".bfoot");
@@ -2282,7 +2442,7 @@ function renderMem() {
       row.appendChild(el("span", "mk " + stateOf(item) + (item.kind === "conclusion" ? " c" : "") + (item.id === used ? " used" : "")));
       row.appendChild(el("span", "t", item.title));
       row.appendChild(el("span", "s " + stateOf(item), STATE[stateOf(item)] || stateOf(item)));
-      row.appendChild(item.id === used && serving ? el("span", "x now", "in use") : el("span", "x", (item.reused || 0) + "×"));
+      row.appendChild(item.id === used && serving ? el("span", "x now", "in use") : el("span", "x", !item.reused && item.reran ? "re-ran " + item.reran : (item.reused || 0) + "×"));
       row.title = item.title;
       row.onclick = (ev) => popStored(item.id, ev);
       shelf.appendChild(row);
@@ -2342,7 +2502,8 @@ function renderDrawer() {
   box.appendChild(top);
   const given = Object.entries(x.params || {}).filter(([, value]) => value !== "" && value !== null && value !== undefined).map(([k, value]) => "$" + k + " = " + value).join("   ");
   if (text) box.appendChild(el("pre", "", text + (given ? "\n" + given : "")));
-  const rel = x.relates.find((r) => r.note) || x.relates[0];
+  const served = x.hit && x.hit.label === "Finding" ? [...x.relates].reverse() : x.relates;  // the step that served it
+  const rel = served.find((r) => r.note) || [...x.relates].sort((a, b) => b.count - a.count)[0];  // else the step that ran most
   if (rel) {  // what Relate ran on the memory graph for this step
     const lines = (rel.lines || []).slice(2), body = lines.join("\n").trim();
     const part = el("div", "rel"), head = el("div", "top");
@@ -2350,7 +2511,8 @@ function renderDrawer() {
     const c3 = btn("", "Copy");
     c3.onclick = () => copy(body, c3);
     if (body) head.appendChild(c3);
-    head.appendChild(el("div", "figs", plural(rel.count, "statement") + ", " + rel.ms + " ms"));
+    const all = x.relates.reduce((n, r) => n + (r.count || 0), 0), ms = x.relates.reduce((n, r) => n + (r.ms || 0), 0);
+    head.appendChild(el("div", "figs", plural(all, "statement") + ", " + ms + " ms"));
     part.appendChild(head);
     if (rel.note) part.appendChild(el("div", "note", rel.note.replace(/^Relate: /, "")));
     const searched = (x.how || []).find((st) => st.key === "search");

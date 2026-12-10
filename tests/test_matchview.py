@@ -247,6 +247,22 @@ def test_a_searched_match_shows_every_stage_from_what_was_recorded():
     assert got["run"]["rows"] == 2 and got["run"]["statement"].startswith("MATCH (i:Invoice")
     assert got["check"]["ran"] and got["check"]["passed"] and got["check"]["p"] == 0.91
     assert matchview.vector_kind("model2vec:potion@256") == "learned vector"
+    # each model decision opens to what was recorded: choice, p, the other options, model
+    assert search["ranked"] == 4
+    assert judge["recorded"][:3] == [
+        ["choice", "Which invoices are overdue?"],
+        ["p", "0.93"],
+        ["p 0.05", "Invoices by status?"],
+    ]
+    assert ["model", "judge-1"] in judge["recorded"] and ["decision id", "d-template"] in (
+        judge["recorded"]
+    )
+    assert ["$status", "overdue · from the question · p 0.88 · taught paid"] in (
+        got["values"]["recorded"]
+    )
+    assert ["p", "0.91"] in got["check"]["recorded"] and ["verdict", "passed"] in (
+        got["check"]["recorded"]
+    )
 
 
 def test_with_no_search_the_judge_saw_every_stored_query_and_a_certain_match_is_not_checked():

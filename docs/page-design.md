@@ -739,8 +739,13 @@ there, not drawn). Positions are kept between updates.
 
 **Stages** (`fact`, `caps`). "Why this answer", and the quiet "how it matched" link under any
 hit, show numbered stages in the right column. One line each: the number, the name, one fact.
-A line with a statement opens to the exact Relate statement with "Copy". A stage that was
-not recorded is left out; nothing is reconstructed.
+A line with a statement opens to the exact Relate statement with "Copy"; a line for a model
+decision (Judge, Values, Check) opens to what was recorded about it (choice, p, other
+options, model, method, decision id); Fresh opens to its counts; Serve does not open. A
+stage that was not recorded is left out; nothing is reconstructed. A hit on a stored
+conclusion lists the stored-query stages first (Search, Judge "none fits"), then the
+conclusion's: Search ("conclusions · N found"), Judge (`finding_fits`, p, model, or "same
+words · no model call"), Fresh ("N queries re-run · same rows") and Serve.
 
 - Search: "no index search · all N to the judge" when few stored queries are held; else the
   fused index search with its arms (text, vector, graph via the fields) and the top three

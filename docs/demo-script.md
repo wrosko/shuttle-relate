@@ -37,44 +37,40 @@ browser window only.
 
 ## Beats
 
-"Run" is the white button on the black band, beside "Next" and the next step. Wait for the
-verdict word (it replaces the small grey line that says what is being done) before speaking
-over the result. Read every figure off the screen.
+The video is at most 2:00 and has about 220 spoken words. It shows steps 1 to 3, the
+correction (steps 4 to 6) and the data change (steps 9 and 10); steps 7 and 8 run because
+step 10 needs them, and only their verdicts stay in. "Run" is the white button on the black
+band. Speak over a result only once its verdict word is on screen, and read every figure off
+the screen.
 
-1. **Open.** Do: nothing; the page as it opens. Say: "shuttle is a memory for agents that
-   query a graph database. Left, the data as its schema. Right, the question. The memory is
-   empty."
-2. **Step 1, a miss.** Do: Run. Say: "support-agent asks who has overdue invoices. Memory:
-   miss. The agent writes a query; the path lights in the order it names the data. Worked out
-   now. The query is stored: one mark in the memory line, and the left panel switches to
-   Memory: the new stored query, the fields it reads, lit."
-3. **Step 2, a hit.** Do: Run, then open "Query" once the verdict is in. Say: "finance-agent,
-   other words. Same as the stored question, taught by support-agent. Struck through is the
-   work it did not repeat. From memory. In Memory, the path lights from the asker through the
-   question to the stored query and its fields." Open "how it matched" for the stages:
-   with few stored queries held, Search says "no index search" and the judge sees all of them;
-   later it is a fused index search. Point to a stage's statement only if it is there (see
-   the notes).
-4. **Step 3, why.** Do: Run, then open "Query". Say: "Why this answer. Right: the stages of
-   the match, Search, Judge, Values, Run, Check, Path; open one for its Relate statement.
-   Left: Memory, with the path from the asker to the stored query and the fields it reads
-   lit. The statement Relate ran for this path is in the drawer."
-5. **Steps 4 and 5, a reading.** Do: Run step 4, then step 5. Say at step 4: "Enterprise is a
-   customer segment and also a plan tier here. Under the verdict: how the query read it."
-   Say at step 5: "ops-agent asks in other words and is served the same reading from memory."
+Cut in editing (the waits measured about 76 s across the ten steps): the agent's work in
+step 1 after the path has lit, step 4 and step 6 until the verdict, steps 7 and 8 except two
+seconds on each verdict, and step 10 from "Checking it still holds" to the verdict. Cut
+nothing else.
+
+1. **Open.** Do: nothing. Say: "shuttle is a memory for agents that query a graph database.
+   Left, the data's schema. Right, the question. The memory is empty."
+2. **Step 1, a miss.** Do: Run. Say: "support-agent asks who owes money on overdue invoices.
+   Memory: miss. The agent writes a query; the path lights in the order it names the data.
+   Worked out now, and the query is stored."
+3. **Step 2, a hit.** Do: Run. Say: "finance-agent asks in other words. Matched to the stored
+   question, taught by support-agent. Struck through: the work it skipped. From memory."
+4. **Step 3, why.** Do: Run. Say: "Why this answer: the path in memory from the asker
+   through the question to the stored query and the fields it reads."
+5. **Steps 4 and 5, a reading.** Do: Run step 4, then step 5. Say at step 4: "Enterprise is
+   a segment and also a plan tier. Read as: the reading the agent chose." At step 5:
+   "ops-agent, other words: the same reading, from memory."
 6. **Step 6, the correction.** Do: Run. Say: "A person says the other reading was meant. The
-   old reading, struck through, and the new one, with its figure. The earlier answers that
-   used it are listed and run again. On the left, in Memory: the two stored queries joined
-   by CORRECTS, the new one plum, the old one hollow. Nothing is deleted."
-7. **Steps 7 to 10, a stored conclusion.** Do: Run step 7 (cut the wait), then step 8, step 9
-   and step 10. Say at step 7: "An investigation, kept as a conclusion with its queries as
-   steps." At step 8: "Another agent is answered from the stored conclusion." At step 9: "The
-   data changes: the largest debtor pays. The memory is not told." At step 10: "The same
-   question. The stored conclusion is out of date, so it is not repeated: the memory says what
-   differs, the agent works it out again and stores the new one."
-8. **The shelf.** Do: open the memory line's chevron. Say: "Everything the memory kept. The
-   corrected query, with the one it replaced under it. The new conclusion, with the old one
-   under it. Every item on this page ran."
+   old reading and figure, struck through; the new one in plum. The earlier answers run
+   again. Nothing is deleted."
+7. **Steps 7 and 8.** Do: Run step 7, then step 8. Say at step 8: "An investigation was kept
+   as a conclusion. Another agent is answered from it."
+8. **Steps 9 and 10, the data changes.** Do: Run step 9, then step 10. Say at step 9: "The
+   largest debtor pays. The memory is not told." At step 10: "The same question. The
+   conclusion's queries return other rows now, so it is out of date. The agent works it out
+   again and stores the new one."
+9. **The shelf.** Do: open the memory line's chevron. Say: "The corrected query over the one
+   it replaced; the new conclusion over the old one."
 
 ### Optional aside: the records behind a row
 
@@ -103,18 +99,24 @@ figures in the correction) are not given here: read them off the screen.
 3. Right: the tag finance-agent; the question, a green rule to "same as" and the stored
    question, "taught by support-agent", and the chip "stored query". Under it, struck through,
    what the answer skipped, and "N statements run, M skipped", then the quiet link "how it
-   matched". Left: the data's labels in green while the stored query runs, then Memory:
-   asker, question, stored query and its fields in green. "From memory". The drawer: "Query", the Cypher and its parameters, the terminal command,
+   matched" (Search "no index search · all 1 to the judge", Judge, Values, Run, Check).
+   Left: the data's labels in green while the stored query runs, then Memory: asker,
+   question, stored query and its fields in green, the lit lines named "GOT › ASKED_BY",
+   "PHRASING_OF" and "USES". "From memory". The drawer: "Query", the Cypher and its parameters, the terminal command,
    and "Memory (Relate)" with the statement count and the statement.
 4. Left: Memory, with asker, question, stored query and its fields lit and the lit lines
-   named (for example "GOT › FROM_QUERY › INSTANCE_OF"). Right: "Why: " and the question,
-   "Path in memory", and numbered stages (Search, Judge, Values, Run, Check, Path), each
-   opening to its statement with Copy; a stage that was not recorded is absent. The drawer:
+   named "GOT › ASKED_BY", "PHRASING_OF" and "USES". Right: "Why: " and the question,
+   "Path in memory", and numbered stages (Search, Judge, Values, Run, Check, Path). Run and
+   Path open to their statement with Copy, Judge, Values and Check to the decision as
+   recorded; Search opens only when an index search ran. A stage that was not recorded is
+   absent. The drawer:
    the stored query and "Memory (Relate)".
-5. Step 4: the data graph is back, "Worked out now", "read as" with the reading the agent
-   chose (`segment = Enterprise` or `plan tier = enterprise`, with `status = overdue`), and
-   "Wrong reading?" at the right of "In words". Step 5: a hit, "From memory", the same "read
-   as" line.
+5. Step 4: the data graph lights while the agent queries, then "Worked out now", "read as"
+   with the reading the agent chose (`segment = Enterprise` or `plan tier = enterprise`, with
+   `status = overdue`), "Wrong reading?" at the right of "In words", and two label-figure
+   rows (overdue invoices, overdue balance). The step ends on Memory: the new stored query
+   lit from finance-agent ("GOT › ASKED_BY", "PHRASING_OF", "USES"). Step 5: a hit, "From
+   memory", the same "read as" line.
 6. Right: "you, to the agent", the correction, the caption. The phrase "enterprise" in
    quotes; "read as" with the old reading and its figure struck through; "now" with the new
    reading and its figure in plum; "N earlier answers re-run" with each agent's tag and old →
@@ -122,31 +124,30 @@ figures in the correction) are not given here: read them off the screen.
    tier"). Left, in Memory: the corrected stored query in plum and the replaced one hollow,
    joined by `CORRECTS`; the re-run questions lit. The memory key adds "corrected" and
    "replaced".
-7. Step 7: "Worked out now", "In words" open, "N queries, kept as steps" with the step titles,
-   the rows behind "rows"; a diamond lands in the memory line. Step 8: "answered by" the
-   conclusion's title, the chip "stored conclusion", "From a stored conclusion". Step 9: a
+7. Step 7: "Worked out now", "In words" open, "N queries, kept as steps" with the step titles
+   (or "N steps kept · M queries run now" when a kept step led nowhere), the rows behind
+   "rows"; a diamond lands in the memory line. Step 8: "answered by" the conclusion's title,
+   the chip "stored conclusion", "From a stored conclusion". "how it matched" lists the
+   stored-query search and its judge ("none"), then the conclusion's own stages: Search
+   ("conclusions · 1 found"), Judge (p and model), Fresh ("N queries re-run · same rows"),
+   Serve. Step 9: a
    dashed amber ring and "Changed" on the label that was written to, and the verdict
    "Changed". Step 10: "Checking it still holds" while the stored conclusion's queries run
    again, Memory "conclusion changed", then "Conclusion out of date" in amber, the
    memory's line on what differed, the new answer and its kept steps.
 8. The shelf, newest first: the new conclusion with the replaced one indented under it, the
-   "Corrected" stored query with the "replaced" one indented under it, each with its times
-   reused.
+   "Corrected" stored query ("re-ran 2") with the "replaced" one indented under it, each
+   with its times reused.
 
 ## Notes for the take
 
 - Say "from memory", "skipped", "checked", "corrected". Do not say "cheaper" or "more
   accurate": on single questions shuttle measured level with a plain agent and not cheaper
   (README, Results).
-- Beat 3, the Relate statement. The drawer's "Memory (Relate)" section shows one step of the
-  question: the first whose statements search an index or follow a path, else the first
-  step's largest read ("no index search or path in this step"). In the last run checked, the
-  hit's step carried no search note, and the search statement showed on step 1's miss
-  instead. Open the drawer before saying "the statement is here". If it says "no index search
-  or path", say only that Relate ran the search in one statement, and show it on step 1 if
-  you want it on screen. The one statement is the hybrid search in
-  `src/shuttle/graph/retrieval.py` (`HYBRID`); without a question vector it runs full-text and
-  graph only.
+- Beat 3, the Relate statement. At step 2 one stored query is held, so no index is searched:
+  the judge sees it directly ("no index search · all 1 to the judge"). Do not say an index
+  was searched. The drawer's "Memory (Relate)" shows the statements the hit ran, with
+  their count and milliseconds.
 - Beat 3: the skipped counts are measured for this session and differ from take to take; do
   not round them. The match says "in use" until the answer is served; only then does the
   reuse count go up.

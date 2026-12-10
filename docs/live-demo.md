@@ -96,8 +96,9 @@ line about memory. Everything else is behind a click.
   candidates with their fused rank. Judge: fits, p, model, and the runner-up or "none" with
   its p. Values: each `$param = value`, where it came from, p. Run: rows and milliseconds.
   Check: p and passed, or "skipped · p ≥ threshold". Path: the
-  `SHORTEST` or variable-length path statement and its milliseconds. Each stage opens to the
-  exact Relate statement, with Copy. A stage that was not recorded is left out. A live session searches
+  `SHORTEST` or variable-length path statement and its milliseconds. Search, Run and Path
+  open to the exact Relate statement, with Copy; Judge, Values and Check open to the decision
+  as recorded. A stage that was not recorded is left out. A live session searches
   the index from the second stored query on (`SESSION_TEACH`, `shortlist_above=1`); below that
   the judge sees every stored query. This fix also removed a stray spend-read statement from
   every step's trace.
@@ -568,6 +569,24 @@ it, the page with step cards and a statements drawer. The page was then redesign
 present form (one data graph, the current question, one memory line, the records behind a
 row, the record buttons and the query drawer). Runs on the present page are not in these
 tables.
+
+On 2026-12-10 the session prompt gained one rule: every figure in the written answer must be
+a value a row shows, and a total or a count needs a query that returns it (the agent had
+written 58,032.86 for an overdue total the rows put at 59,032.86). The page also marks a
+large or decimal figure in the written answer that no row holds ("1 figure not in the rows"),
+allowing for the rows' rounding; it does not check figures when the rows were cut short. The
+tours were run again on that page with real keys, in headless Chrome:
+
+| Run | What was clicked | Result | Cost |
+| --- | --- | --- | --- |
+| 1 | The ten company steps, from empty memory, 1440 by 900 | Every step on the described path. Step 7's total was 59,032.86 across 32 invoices (checked with `shuttle store query`). Step 8 from the stored conclusion (search, judge p 0.89, fresh, serve). Step 10 flagged the conclusion, 3 of 3 queries changed. | $0.0144 |
+| 2 | The ten company steps again; before step 3, a row opened and "Mark paid", then "Ask again"; after step 10, fifteen typed questions from "More to try" as three agents (24 questions in all) | Every tour step on the described path. Fourteen stored queries and two conclusions at the end. | $0.0342 |
+| 3 | `--data retail`, the eleven steps, 1280 by 800 | Every step on the described path. The step 6 correction reads "ranked by units sold" then "ranked by revenue"; both earlier answers re-run (top: RABBIT NIGHT LIGHT, 47,513.37, checked). | $0.0114 |
+| 4 | `--tour readings`, the five steps, from empty memory | On path. ops-agent's own reading: 8,624.00 then 11,950.40 (4 invoices), checked. | $0.0047 |
+| 5 | `--data ntsb`, the five steps | On path. Step 2 from memory (2.8 s against 5.3 s); step 5 from the stored conclusion (3.9 s against 23.2 s). | $0.0098 |
+
+Across these runs an answer from memory took 2.0 to 4.8 s and one worked out with a single
+query 4.2 to 9.1 s.
 
 ## Where it falls short
 

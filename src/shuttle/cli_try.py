@@ -30,8 +30,9 @@ DUMPS = {
 # the page's word for each data set, on its switch
 TITLES = {"company": "Company", "retail": "Retail", "ntsb": "NTSB"}
 # Measured on the suggested steps of each shipped data set, claude-haiku-5-5: company $0.012 to
-# $0.014, retail $0.011 to $0.015, ntsb under $0.011 (docs/live-demo.md).
-TOUR_COST = "about $0.015"
+# $0.014, retail $0.011 to $0.015, ntsb under $0.011 (docs/live-demo.md; 2026-12-10: company
+# $0.012 and $0.014, retail $0.011, ntsb $0.010).
+TOUR_COST = "about $0.013"
 KEY_USES = {
     "ANTHROPIC_API_KEY": "the agent",
     "OPENROUTER_API_KEY": "shuttle's judgments",

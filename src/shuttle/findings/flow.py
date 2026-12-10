@@ -28,6 +28,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from shuttle import matchlog
 from shuttle import teach as teaching
 from shuttle.compare import rows_digest
 from shuttle.contracts import (
@@ -686,6 +687,11 @@ def find(
         fresh = Freshness()
         if checking and n < settings.check_findings and hit.on_question:
             fresh = freshness(hit.finding.id, graph, ledger, settings)
+            matchlog.event(
+                matchlog.FRESHNESS, finding_id=hit.finding.id, status=fresh.status,
+                checks=len(fresh.checks),
+                changed=sum(1 for c in fresh.checks if c.status == ROWS_CHANGED),
+            )  # fmt: skip
         out.append(dataclasses.replace(hit, freshness=fresh))
     return tuple(out)
 
@@ -733,6 +739,8 @@ def _judged(
         written_for = (hit.finding.question, *(s.question for s in hit.finding.rests_on))
         if any(words(q) == same for q in written_for):
             found[n] = dataclasses.replace(hit, on_question=True)
+            matchlog.event(matchlog.FINDING_FIT, finding_id=hit.finding.id, how="same words",
+                           accepted=True)  # fmt: skip
             break
         fits = DecisionQuestion("finding_fits", DecisionType.NOUL, FITS)
         try:
@@ -741,9 +749,12 @@ def _judged(
             break
         answer = result.answer("finding_fits")
         if answer is None or answer.declined:
+            matchlog.event(matchlog.FINDING_FIT, finding_id=hit.finding.id, how="declined")
             continue
         p = round(answer.p_true, 3)
         found[n] = dataclasses.replace(hit, on_question=p >= settings.judge_min, judged=p)
+        matchlog.event(matchlog.FINDING_FIT, finding_id=hit.finding.id, how="judged", p=p,
+                       accepted=found[n].on_question, min=settings.judge_min)  # fmt: skip
         if found[n].on_question:
             break
     return sorted(found, key=lambda h: not h.on_question)

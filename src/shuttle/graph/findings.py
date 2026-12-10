@@ -47,12 +47,14 @@ everything each finding rests on. Every value is a parameter.
 from __future__ import annotations
 
 import datetime as dt
+import time
 import uuid
 from collections.abc import Callable, Sequence
 from typing import Any
 
 import relate
 
+from shuttle import matchlog
 from shuttle.errors import LedgerError
 from shuttle.graph.registry import LABEL, element_key
 from shuttle.graph.retrieval import DEFAULT_DIMS, ELEMENT_TEXT, lucene_text
@@ -791,7 +793,21 @@ def find(
     if caller:
         params.update(caller=caller, ks=ks, w_session=w_session)
     statement = find_statement(vector=qvec is not None, session=bool(caller), dead_ends=dead_ends)
-    return _run(conn, statement, **params)
+    started = time.perf_counter()
+    rows = _run(conn, statement, **params)
+    elapsed = (time.perf_counter() - started) * 1000
+    arms = ("text",) + (("vector",) if qvec is not None else ()) + ("fields", "entities")
+    arms += ("questions",) + (("session",) if caller else ())
+    arms += ("dead_ends",) if dead_ends else ()
+    matchlog.search(
+        matchlog.CONCLUSION_SEARCH,
+        statement,
+        params,
+        [{"id": r["id"], "score": r["score"], "arms": r.get("matched") or ()} for r in rows],
+        elapsed,
+        arms,
+    )
+    return rows
 
 
 def list_(
