@@ -2858,3 +2858,19 @@ def test_every_tour_caption_is_at_most_eight_words():
         for step in tour.steps:
             assert step.caption, step.text
             assert len(step.caption.split()) <= 8, step.caption
+
+
+def test_a_contradicted_stored_query_says_it_was_served_now_and_stops_from_the_next():
+    # retail, after a data change: the answer was served from memory, so the line must not
+    # say the memory stops serving it as if it had not been
+    data = {
+        "status": "answered", "trust": "low", "columns": ["n"], "rows": [[3]],
+        "query": "MATCH (o:Order) RETURN count(o) AS n", "params": {},
+        "trust_reasons": ["an earlier answer (a1) to the same query returned something else"],
+    }  # fmt: skip
+    did, outcome, detail = narrate.step_lines(Step("ask", {}, data))
+    text = " ".join(" ".join(detail).split())
+    assert outcome == "found; run on the data now: 1 row"
+    assert "The memory served it this once, with the rows below as they are now" in text
+    assert "from the next question on, it does not serve it" in text
+    assert "stops serving it until" not in text

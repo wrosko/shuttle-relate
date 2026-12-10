@@ -51,7 +51,7 @@ from shuttle.contracts import (
     SchemaSummary,
     TemplateRecord,
 )
-from shuttle.registry.parse import returned
+from shuttle.registry.parse import applied, compared_field, returned
 from shuttle.registry.shortlist import shortlist
 from shuttle.text import content_tokens, dates_in, numbers_in
 from shuttle.trust import Trust, assess, at_least, drift
@@ -613,8 +613,88 @@ def fill_parameters(
             return _ungrounded(spec)
         if answer.probability < settings.min_slot_probability:
             return _unsure(spec, answer.probability)
-        params[spec.name] = meanings[f"param-{spec.name}"][str(answer.choice)]
+        chosen_value = meanings[f"param-{spec.name}"][str(answer.choice)]
+        if _worded(spec, _property(schema, spec)):
+            chosen_value = _as_stored(chosen_value, spec, record, schema, ground)
+            if isinstance(chosen_value, Declined):
+                return chosen_value
+        params[spec.name] = chosen_value
     return params
+
+
+TEXT_SEARCH = ("STARTS WITH", "ENDS WITH", "CONTAINS")
+MIN_LOOKUP = 3  # shorter search terms are kept as written: too short to look up
+
+
+def _worded(spec: ParameterSpec, info: PropertyInfo | None) -> bool:
+    """A text parameter whose options are words of the question, not stored values: its
+    field is not one the schema describes (`trim(s.name) = $name`) or it is a text search."""
+    return spec.type == "STRING" and (info is None or spec.operator in TEXT_SEARCH)
+
+
+def _as_stored(
+    value: Any,
+    spec: ParameterSpec,
+    record: TemplateRecord,
+    schema: SchemaSummary,
+    ground: Ground,
+) -> Any:
+    """A value taken from the question's words, as the data holds it in the field the
+    parameter is compared with: "Texas" for `trim(s.name) = $name` is bound as "TEXAS" when
+    the states hold "TEXAS" (and only that) under any case or spacing, with the comparison's
+    string functions applied. For a text search (`s.name STARTS WITH $name`) a whole stored
+    value is bound the same way (without its padding at the open end); a value that is no
+    whole stored value is kept as written when the data holds some value it may be part of.
+    Declined when the field holds no such value, or several spellings of it: a guessed
+    spelling would be served as a confident empty answer. Unchanged when the field cannot be
+    told from the query (then nothing is looked up)."""
+    if not isinstance(value, str) or not value.strip():
+        return value
+    field = None
+    if schema.target.dialect != "sql":
+        field = compared_field(record.template.text, spec.name)
+    if field is None and spec.role == "compare" and spec.operator in ("=", "<>", *TEXT_SEARCH):
+        field = (spec.owner, spec.property, (), spec.operator)
+    if field is None or not (field[0] and field[1]):
+        return value
+    owner, prop, wrappers, operator = field
+    search = operator in TEXT_SEARCH
+    if search and len(value.strip()) < MIN_LOOKUP:
+        return value
+    if schema.node(owner) is not None:
+        kind = "node"
+    elif schema.relationship(owner) is not None:
+        kind = "relationship"
+    else:
+        return value
+    wanted = _folded(value)
+    found = [v for v in ground(kind, owner, prop, value) if isinstance(v, str)]
+    held = {applied(v, wrappers) for v in found if _folded(v) == wanted}
+    if search:
+        cut = {"STARTS WITH": str.rstrip, "ENDS WITH": str.lstrip, "CONTAINS": str.strip}
+        held = {cut[operator](v) for v in held}
+    if len(held) == 1:
+        return held.pop()
+    target = f"{owner}.{prop}"
+    if not held and search and any(_folded(v).find(wanted) >= 0 for v in found):
+        return value  # part of some stored value: a search term, kept as written
+    if not held:
+        detail = (
+            f"the data holds no {target} written as {_shown(value)} (in any case or spacing), "
+            f"so ${spec.name} cannot be bound to a stored value"
+        )
+    else:
+        detail = (
+            f"the data holds several {target} values written as {_shown(value)} "
+            f"({', '.join(_shown(v) for v in sorted(held))}), so ${spec.name} is not bound"
+        )
+    return Declined(
+        RefusalReason.UNGROUNDED_VALUE, detail, (f"a value for ${spec.name} ({target})",)
+    )
+
+
+def _folded(value: str) -> str:
+    return " ".join(value.split()).casefold()
 
 
 def _ungrounded(spec: ParameterSpec) -> Declined:

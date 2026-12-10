@@ -340,6 +340,31 @@ def test_a_reading_that_holds_its_value_as_text_is_not_served_for_another(compan
     assert asked(company, ledger, "ops-agent").template_id == literal.id  # its own words: yes
 
 
+def test_a_reading_binds_a_value_from_the_question_as_the_data_spells_it(company, ledger):
+    # ops-agent's reading compares through a function, so its value comes from the question's
+    # words and is bound as the data holds it ("ENTERPRISE" -> toLower("Enterprise"))
+    tier = taught(company, ledger, TIER, "finance-agent")
+    query = (
+        "MATCH (c:Customer)-[:HAS_INVOICE]->(i:Invoice) WHERE toLower(c.segment) = $seg "
+        "AND i.status = 'overdue' RETURN sum(i.amount) AS overdue"
+    )
+    ran = teach.run(query, {"seg": "enterprise"}, Q, company, ledger, caller="ops-agent")
+    kept = teach.remember(ran.answer_id, company, ledger, FakeProvider(decisions()))
+    lowered = TemplateStore(ledger.conn).get(kept.template_id)
+    recall.correct(ledger, company, tier.id, by="ops-agent", new_id=lowered.id, scope="me")
+
+    def value(question):
+        return "enterprise" if "enterprise" in question.option_ids else "overdue"
+
+    outcome = asked(
+        company, ledger, "ops-agent", "Overdue balance of ENTERPRISE customers?",
+        template=(tier.id, 0.99), param_p1=value, param_p2="overdue", param_seg="ENTERPRISE",
+    )  # fmt: skip
+    assert outcome.template_id == lowered.id and outcome.query.params["seg"] == "enterprise"
+    assert total(outcome) == SEGMENT_OVERDUE
+    assert outcome_dict(outcome)["reading_for"] == "you"
+
+
 # ------------------------------------------------------------------ pure parts
 
 

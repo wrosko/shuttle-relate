@@ -363,10 +363,13 @@ def _ask(data: Mapping[str, Any]) -> tuple[str, str, list[str]]:
         if reasons:
             why = str(reasons[0]).replace("agent:", "")
             if "to the same query returned something else" in why:
+                # this answer was served (its rows are today's); the contradiction it found
+                # is what stops the next one being served
                 why = (
-                    "this stored query returned other rows the last time it ran, so the data "
-                    "changed under it or it is not stable. The memory stops serving it until "
-                    "an agent teaches it again"
+                    "this stored query returned other rows the last time it ran with the same "
+                    "values, so the data changed under it or it is not stable. The memory "
+                    "served it this once, with the rows below as they are now; from the next "
+                    "question on, it does not serve it until an agent teaches it again"
                 )
             detail += wrap(f"trust {data.get('trust', '')}: {why}")
         if data.get("reading_for"):  # the words have several readings: whose this is

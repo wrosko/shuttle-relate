@@ -104,18 +104,7 @@ def parse(
         text, params = parameterise_literals(text, params)
     bare = text.replace("`", "")
 
-    owner_of: dict[str, str] = {}
-    labels: list[str] = []
-    rel_types: list[str] = []
-    for variable, label in _NODE.findall(bare):
-        labels.append(label)
-        if variable:
-            owner_of.setdefault(variable, label)
-    for variable, types in _REL.findall(bare):
-        names = [t.strip().lstrip(":") for t in types.split("|")]
-        rel_types.extend(names)
-        if variable and len(names) == 1:
-            owner_of.setdefault(variable, names[0])
+    owner_of, labels, rel_types = _owners(bare)
 
     properties: list[str] = []
     for variable, prop in _VAR_PROP.findall(bare):
@@ -142,6 +131,71 @@ def parse(
     returned = _RETURN.search(bare)
     returns = tuple(_columns(returned.group(1))) if returned else ()
     return ParsedQuery(text, params, specs, labels_t, rels_t, props_t, returns, tuple(unknown))
+
+
+def _owners(bare: str) -> tuple[dict[str, str], list[str], list[str]]:
+    """The label or relationship type each variable is bound to, and every label and type
+    the query names, in order."""
+    owner_of: dict[str, str] = {}
+    labels: list[str] = []
+    rel_types: list[str] = []
+    for variable, label in _NODE.findall(bare):
+        labels.append(label)
+        if variable:
+            owner_of.setdefault(variable, label)
+    for variable, types in _REL.findall(bare):
+        names = [t.strip().lstrip(":") for t in types.split("|")]
+        rel_types.extend(names)
+        if variable and len(names) == 1:
+            owner_of.setdefault(variable, names[0])
+    return owner_of, labels, rel_types
+
+
+_WRAPPER = r"(?:trim|ltrim|rtrim|toLower|toUpper|lower|upper|toString)"
+_WRAPPED = rf"((?:\b{_WRAPPER}\s*\(\s*)*)\b({_IDENT})\.({_IDENT})((?:\s*\))*)"
+
+
+def compared_field(text: str, name: str) -> tuple[str, str, tuple[str, ...], str] | None:
+    """The field `$name` is compared with, directly or through string functions: (label or
+    relationship type, property, the functions applied to the field, outermost first, the
+    operator: "=", "<>", "STARTS WITH", "ENDS WITH" or "CONTAINS"). `trim(s.name) = $name`
+    gives ("states", "name", ("trim",), "="). None when the parameter is not compared that
+    way, is itself wrapped, or the field's variable is not bound to one label or type in the
+    query. Pure."""
+    bare = normalise(text).replace("`", "")
+    owner_of, _, _ = _owners(bare)
+    p = re.escape("$" + name) + r"(?!\w)"
+    operator = r"(=|<>|STARTS\s+WITH|ENDS\s+WITH|CONTAINS)"
+    forward = re.compile(rf"{_WRAPPED}\s*{operator}\s*{p}", re.I)
+    backward = re.compile(rf"(?<![\w.]){p}\s*(=|<>)\s*{_WRAPPED}", re.I)
+    for pattern, groups in ((forward, (1, 2, 3, 4, 5)), (backward, (2, 3, 4, 5, 1))):
+        for m in pattern.finditer(bare):
+            prefix, variable, prop, closes, op = (m.group(i) for i in groups)
+            wrappers = tuple(re.findall(_WRAPPER, prefix, re.I))
+            closing = closes.count(")")
+            if pattern is backward:  # closing parentheses beyond the wrappers belong outside
+                closing = min(closing, len(wrappers))
+            if closing != len(wrappers) or variable not in owner_of:
+                continue
+            return owner_of[variable], prop, wrappers, " ".join(op.upper().split())
+    return None
+
+
+def applied(value: str, wrappers: tuple[str, ...]) -> str:
+    """`value` as the string functions `wrappers` (outermost first) turn it. Pure."""
+    for function in reversed(wrappers):
+        name = function.lower()
+        if name == "trim":
+            value = value.strip()
+        elif name == "ltrim":
+            value = value.lstrip()
+        elif name == "rtrim":
+            value = value.rstrip()
+        elif name in ("tolower", "lower"):
+            value = value.lower()
+        elif name in ("toupper", "upper"):
+            value = value.upper()
+    return value
 
 
 def returned(text: str) -> tuple[str, ...]:

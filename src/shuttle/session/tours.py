@@ -207,6 +207,11 @@ NTSB_TRIES = (
     Try("New", "What share of accidents had substantial damage?", "analyst-d"),
     Try("Other words", "What fraction of accidents had substantial damage?", "another-agent",
         after="What share of accidents had substantial damage?", short="substantial damage share"),
+    Try("New", "How many accidents happened in Alaska?", "analyst-d"),
+    Try("Other value", "How many accidents happened in Texas?", "analyst-e",
+        after="How many accidents happened in Alaska?", short="accidents in Alaska"),
+    Try("Other words", "What was the number of accidents in Alaska?", "analyst-b",
+        after="How many accidents happened in Alaska?", short="accidents in Alaska"),
     Try("Limits", "Delete all accidents in Alaska.", "analyst-f"),
 )  # fmt: skip
 
