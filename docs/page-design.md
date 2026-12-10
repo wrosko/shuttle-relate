@@ -613,6 +613,12 @@ The component tokens in the front matter are written against the light theme
 (`{colors.light.*}`); the dark theme uses the same names under `colors.dark`. Borders are
 given here because the format's component properties do not include them.
 
+**Data-set switch** (`band`). Beside "shuttle": "Company · Retail · NTSB", 13px, `band-soft`;
+the data set on show is `on-band` with a 2px `on-band` underline. Disabled while a question
+runs or a data set loads. While one loads, "Loading Retail…" with the pulse dot follows the
+names and the band hides "Run". If it cannot be opened, "Could not open it" (the reason is
+its tooltip) and the page stays where it was. Hidden with `--store` or `--memory`.
+
 **Band** (`band`, `button-run`). "Run" is the one filled button (`on-band` on `band`);
 while a question runs it reads "Running" with the pulse dot and is disabled. "n of N" and
 "Ask your own" turn `on-band` while their panel is open.

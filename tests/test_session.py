@@ -1362,6 +1362,166 @@ def test_the_page_server_is_local_json_only_and_reports_a_failed_start(commits_p
     busy.close()
 
 
+def data_sets(commits_path, support_path, tmp_path, first_agent, budget=1.0, hold=None):
+    """The page's two data sets: commits (open) and support (opened on the first switch)."""
+    from shuttle.session import web
+
+    tour = Tour(
+        "commits",
+        "a test",
+        (
+            TourStep("ask", FILES, "agent-a", "worked out", shows="First"),
+            TourStep("ask", PARAPHRASE, "agent-b", "from memory", shows="Again"),
+        ),
+    )
+    first = web_session(commits_path, tmp_path, first_agent, tour)
+    opened = []
+
+    def opener(name):
+        opened.append(name)
+        other = Tour("support", "another test", (TourStep("ask", "How many tickets?", "s-a", "x"),))
+
+        def build(emit):
+            if hold is not None:
+                hold.wait(5)
+            box = Toolbox(
+                support_path, tmp_path / "support-memory.rl", lambda ledger: FakeProvider(decide)
+            )
+            return web.WebShell(box, Agent([say("Two tickets.")]), tour=other, emit=emit)
+
+        return {"model": "scripted", "data_title": "the support data"}, build
+
+    sets = web.DataSets(
+        first,
+        "commits",
+        names=("commits", "support"),
+        titles={"commits": "Commits", "support": "Support"},
+        opener=opener,
+        budget=budget,
+    )
+    return sets, opened
+
+
+def settle(sets):
+    import time
+
+    for _ in range(600):
+        state = sets.state()
+        if not state["busy"] and not state["loading"]:
+            return state
+        time.sleep(0.01)
+    raise AssertionError("the page stayed busy")
+
+
+def test_the_page_switches_data_sets_and_each_keeps_its_own_state(
+    commits_path, support_path, tmp_path
+):
+    from shuttle.graph import Ledger
+
+    agent = Agent(
+        *teach_files(),
+        [use("ask", question=PARAPHRASE), use("find", question=PARAPHRASE)],
+        [say("Two files.")],
+    )
+    sets, opened = data_sets(commits_path, support_path, tmp_path, agent, budget=0.5)
+    try:
+        start = sets.state()
+        assert start["data"] == "commits" and start["loading"] == "" and opened == []
+        assert [(d["name"], d["title"], d["open"]) for d in start["data_sets"]] == [
+            ("commits", "Commits", True),
+            ("support", "Support", False),
+        ]
+        assert sets.do("next") == ""
+        before = settle(sets)
+        assert before["done"] == [0] and before["memory"]["queries"] == 1
+        log = len(before["events"])
+
+        assert sets.do("switch", "", "nowhere").startswith("there is no data set")
+        assert sets.do("switch", "", "support") == ""
+        there = settle(sets)
+        # its own tour, memory and event log; the spend and the budget are the page's
+        assert there["data"] == "support" and opened == ["support"]
+        assert there["data_title"] == "the support data" and there["steps"][0]["who"] == "s-a"
+        assert there["memory"]["queries"] == 0 and there["done"] == []
+        assert not any(e["t"] == "question" for e in there["events"])
+        assert there["spent"] == pytest.approx(before["spent"]) and there["budget"] == 0.5
+        assert sets.current.shell.budget_usd == pytest.approx(0.5 - before["spent"])
+        sets.do("next")
+        asked = settle(sets)
+        assert asked["spent"] == pytest.approx(before["spent"] + 0.001)
+
+        assert sets.do("switch", "", "commits") == ""  # opened before: at once
+        back = sets.state()
+        assert back["data"] == "commits" and opened == ["support"]
+        assert back["done"] == [0] and back["next_step"] == 1
+        assert back["memory"]["queries"] == 1 and len(back["events"]) == log
+        assert back["shelf"] == before["shelf"]
+        assert back["spent"] == pytest.approx(asked["spent"])
+        # and it goes on where it was: step 2 comes from the memory step 1 taught
+        sets.do("next")
+        assert settle(sets)["events"][-1]["source"] == FROM_MEMORY
+    finally:
+        sets.close()
+    # every data set's files are closed: they open again
+    for path in (tmp_path / "web.rl", tmp_path / "support-memory.rl"):
+        Ledger.open(path).close()
+
+
+def test_the_page_refuses_a_switch_while_a_question_runs(commits_path, support_path, tmp_path):
+    import threading
+
+    gate = threading.Event()
+
+    def slow(messages):
+        gate.wait(5)
+        return [say("Done.")]
+
+    hold = threading.Event()
+    sets, opened = data_sets(commits_path, support_path, tmp_path, Agent(slow), hold=hold)
+    try:
+        assert sets.do("ask", "agent-a", FILES) == ""
+        assert "still working" in sets.do("switch", "", "support")
+        gate.set()
+        settle(sets)
+        assert sets.state()["data"] == "commits" and opened == []
+        assert sets.do("switch", "", "support") == ""
+        # while a data set loads, nothing else is taken
+        loading = sets.state()
+        assert loading["loading"] == "support" and loading["data"] == "commits"
+        assert "still loading" in sets.do("ask", "agent-a", FILES)
+        assert "still loading" in sets.do("switch", "", "commits")
+        hold.set()
+        assert settle(sets)["data"] == "support"
+    finally:
+        sets.close()
+
+
+def test_a_data_set_that_cannot_open_is_said_and_the_page_stays(commits_path, tmp_path):
+    from shuttle.errors import StoreError
+    from shuttle.session import web
+
+    first = web_session(commits_path, tmp_path, Agent())
+
+    def opener(name):
+        def build(emit):
+            raise StoreError("Relate store not found: elsewhere.rl")
+
+        return {}, build
+
+    sets = web.DataSets(first, "commits", names=("commits", "x"), opener=opener)
+    try:
+        assert sets.do("switch", "", "x") == ""
+        state = settle(sets)
+        assert state["data"] == "commits" and "not found" in state["switch_error"]
+    finally:
+        sets.close()
+    single = web.DataSets(web_session(commits_path, tmp_path / "b", Agent()), "commits")
+    try:  # without an opener (--store, --memory) there is nothing to switch to
+        assert single.state()["data_sets"] == [] and single.do("switch", "", "x")
+    finally:
+        single.close()
+
+
 def test_try_web_starts_the_page_or_says_on_it_why_not(commits_path, tmp_path, monkeypatch):
     monkeypatch.setenv("SHUTTLE_ENV_FILE", "/dev/null")
     for name in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"):
@@ -1390,6 +1550,7 @@ def test_try_web_starts_the_page_or_says_on_it_why_not(commits_path, tmp_path, m
     )
     assert seen["error"] == "" and seen["model"] == "claude-haiku-5-5" and not seen["working_copy"]
     assert seen["memory"]["queries"] == 0 and seen["shape"]["things"]
+    assert seen["data_sets"] == []  # a store of your own: no data-set switch
     assert printed[0].startswith("shuttle try: the live session is at http://127.0.0.1:")
     # without keys the page is served and says what the terminal says
     seen.clear(), printed.clear()

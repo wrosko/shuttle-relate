@@ -42,6 +42,15 @@ button:disabled { cursor: default; }
 header { height: 56px; flex: none; background: var(--band); color: var(--on-band); display: flex; align-items: center;
   justify-content: space-between; padding: 0 32px; position: relative; z-index: 12; }
 h1 { font-size: 22px; font-weight: 800; letter-spacing: -.01em; margin: 0; }
+#brand { display: flex; align-items: center; gap: 28px; min-width: 0; }
+#sets { display: flex; align-items: center; gap: 4px; font-size: 13px; }
+#sets button { height: 32px; padding: 0 8px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--band-soft); font-weight: 600; }
+#sets button[aria-pressed="true"] { color: var(--on-band); border-bottom-color: var(--on-band); }
+#sets button:hover:not(:disabled) { color: var(--on-band); }
+#sets button:disabled:not([aria-pressed="true"]) { opacity: .5; }
+#sets .sep { color: var(--band-line); }
+#sets .load { display: flex; align-items: center; gap: 8px; margin-left: 12px; font: 12px var(--mono); color: var(--on-band); }
+#sets .err { margin-left: 12px; font: 12px var(--mono); color: var(--changed-mark); }
 #bar { display: flex; align-items: center; gap: 14px; min-width: 0; }
 #bar .lbl { font: 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--band-soft); }
 #nextq { max-width: 380px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 15px; font-weight: 600; }
@@ -461,7 +470,7 @@ svg .hit { cursor: pointer; }
 <body>
 <div id="app">
 <header>
-  <h1>shuttle</h1>
+  <div id="brand"><h1>shuttle</h1><nav id="sets" aria-label="Data set" hidden></nav></div>
   <div id="bar">
     <span class="lbl" id="nextl">Next</span>
     <span id="nextq"></span>
@@ -1462,14 +1471,14 @@ $("steps").onclick = (ev) => ev.stopPropagation();
 $("askp").onclick = (ev) => ev.stopPropagation();
 
 function renderBar() {
-  const steps = S.steps || [], working = S.busy || playing, run = $("run");
+  const steps = S.steps || [], working = S.busy || playing || !!S.loading, run = $("run");
   const n = working && runningStep !== null ? runningStep : S.next_step;
   const left = steps.length && n < steps.length;
-  $("nextl").textContent = left ? (working ? "Now" : "Next") : working ? "" : "Done";
+  $("nextl").textContent = left ? (S.busy || playing ? "Now" : "Next") : working ? "" : "Done";
   $("nextq").textContent = left ? stepLabel(steps[n]) : working ? "" : steps.length ? "All steps run" : "";
   $("nextq").title = left ? stepWho(steps[n]) + ": " + stepLabel(steps[n]) : "";
   run.replaceChildren();
-  run.hidden = !working && !left;
+  run.hidden = (!working && !left) || (!!S.loading && !S.busy && !playing);  // a data set loads: the switch says so
   run.disabled = working || !left || !canRun(steps[n]);
   if (working) { run.appendChild(el("span", "dot")); run.appendChild(document.createTextNode("Running")); }
   else run.appendChild(document.createTextNode("Run"));
@@ -2444,11 +2453,42 @@ function render(first) {
   if (first) renderOnce();
   if (!S.busy && !playing) { runningStep = null; runningTry = ""; }
   // Rebuild the controls only when something changed: a button replaced under the pointer loses its click.
-  const now = JSON.stringify([S.next_step, S.busy, playing, S.done, S.can_why, S.can_correct, S.can_change, runningStep, S.spent, S.tries]);
-  if (now !== drawn) { drawn = now; renderBar(); if (cur && cur.closed) renderQ(); }
+  const now = JSON.stringify([S.next_step, S.busy, playing, S.done, S.can_why, S.can_correct, S.can_change, runningStep, S.spent, S.tries, S.loading, S.switch_error]);
+  if (now !== drawn) { drawn = now; renderSets(); renderBar(); if (cur && cur.closed) renderQ(); }
 }
 
 let schemaKey = "";
+// the data sets this page can switch between; the one on show is pressed
+let shown = "";
+function renderSets() {
+  const nav = $("sets"), sets = S.data_sets || [];
+  nav.hidden = sets.length < 2;
+  nav.replaceChildren();
+  const working = S.busy || playing || !!S.loading;
+  sets.forEach((d, i) => {
+    if (i) nav.appendChild(el("span", "sep", "·"));
+    const b = btn("", d.title);
+    b.setAttribute("aria-pressed", String(d.name === S.data));
+    b.disabled = working || d.name === S.data;
+    b.title = working ? "After this question" : d.name === S.data ? "On show" : "Switch to " + d.title;
+    b.onclick = () => switchTo(d.name);
+    nav.appendChild(b);
+  });
+  const going = sets.find((d) => d.name === S.loading);
+  if (going) { const load = el("span", "load"); load.appendChild(el("span", "dot")); load.appendChild(document.createTextNode("Loading " + going.title + "…")); nav.appendChild(load); }
+  else if (S.switch_error) { const err = el("span", "err", "Could not open it"); err.title = S.switch_error; nav.appendChild(err); }
+}
+async function switchTo(name) {
+  closePanels();
+  const reply = await fetch("/api/do", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action: "switch", who: "", text: name})});
+  if (!reply.ok) {
+    const body = await reply.json().catch(() => ({}));
+    queue.push({t: "error", text: body.error || "the switch was refused"});
+    play();
+  }
+  poll();
+}
+
 async function poll() {
   clearTimeout(timer);
   try {
@@ -2457,6 +2497,8 @@ async function poll() {
     const first = !S.model && !S.error;
     const wasBusy = S.busy;
     S = await reply.json();
+    if (shown && S.data && S.data !== shown) { location.reload(); return; }  // another data set: begin from its log
+    if (S.data) shown = S.data;
     if (S.busy && !wasBusy && !busySince) busySince = Date.now();
     if (!S.busy) busySince = 0;
     if (first) instant = true;  // a page opened on a session with a past: draw it at once
@@ -2472,7 +2514,7 @@ async function poll() {
     lost = true;
     $("fatal").replaceChildren(el("div", "notice", "The session stopped. Start it again: uv run shuttle try --web"));
   }
-  timer = setTimeout(poll, S.busy ? 350 : 1500);
+  timer = setTimeout(poll, S.busy || S.loading ? 350 : 1500);
 }
 
 $("ask").addEventListener("submit", (event) => {

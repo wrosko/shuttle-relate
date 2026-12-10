@@ -173,6 +173,15 @@ nothing.
 
 ## Other data
 
+The switch at the top left of the page ("Company · Retail · NTSB") changes data set without
+stopping the session. The first time a data set is chosen, its working copy is built and its
+memory starts empty ("Loading Retail…", a few seconds); after that, each keeps its memory,
+history, step and answers for as long as the process runs, and switching back shows it as it
+was left. The budget and the money spent are one for all of them. The switch waits while a
+question runs. `--data` chooses where the page starts; with `--store` or `--memory` there is
+no switch (those files are the session), and `--keep` applies to the data set you start on.
+Each data set's files stay open until the session stops; Ctrl-C closes them all.
+
 `uv run shuttle try --web --data ntsb` runs the same session on real public data: one year
 (2022) of the US NTSB aviation accident database, as published, with its coded column names
 (`ev_highest_injury`, `far_part`). It has five suggested steps and no correction or

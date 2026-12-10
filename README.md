@@ -39,8 +39,10 @@ steps, "More to try" (in "n of N") lists further questions grouped by what shoul
 are not needed here. `uv run shuttle try
 --dry-run` prints what would be used and calls nothing.
 
-- `uv run shuttle try --web --data retail`: three months of a real UK gift wholesaler's invoices.
-- `uv run shuttle try --web --data ntsb`: one year (2022) of the NTSB aviation accident database.
+"Company · Retail · NTSB" at the top left switches the running page to another data set, each
+with its own memory and steps: three months of a real UK gift wholesaler's invoices, or one
+year (2022) of the NTSB aviation accident database. `--data retail` or `--data ntsb` starts
+there.
 
 Without `--web` the same session runs in the terminal. The page in detail, the terminal
 commands, your own questions and your own Relate store: [docs/session.md](docs/session.md).

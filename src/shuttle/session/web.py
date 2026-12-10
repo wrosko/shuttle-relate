@@ -891,6 +891,154 @@ class WebSession:
         self._pool.shutdown()
 
 
+# Opening a data set for the page: its facts (what the page shows about it), and the
+# `build` that `WebSession.open` runs on the session's own worker thread.
+Opener = Callable[
+    [str], tuple[dict[str, Any], Callable[[Callable[[dict[str, Any]], None]], WebShell]]
+]
+
+
+class DataSets:
+    """The page's sessions, one per data set, behind one server: the one on show (`active`)
+    takes the page's requests. A data set is opened the first time it is chosen and then kept
+    open for the life of the process, with its own memory, working copy, event log and
+    worker thread (a Relate connection belongs to the thread that opened it, and each data
+    set has its own files). The budget is one for all of them: the active session may spend
+    what the others left.
+
+    `names` are the data sets that can be chosen, in the order the page lists them; with
+    none, there is no switch. `titles` maps each to the page's word for it."""
+
+    def __init__(
+        self,
+        first: WebSession,
+        name: str,
+        *,
+        names: tuple[str, ...] = (),
+        titles: Mapping[str, str] | None = None,
+        opener: Opener | None = None,
+        budget: float = 1.0,
+    ):
+        self.sessions: dict[str, WebSession] = {name: first}
+        self.active = name
+        self.names = names if opener else ()
+        self.titles = dict(titles or {})
+        self.opener = opener
+        self.budget = budget
+        self.loading = ""  # the data set being opened
+        self.failed = ""  # why the last data set chosen could not be opened
+        self._lock = threading.Lock()
+        self._opening: threading.Thread | None = None
+
+    @property
+    def current(self) -> WebSession:
+        return self.sessions[self.active]
+
+    @property
+    def error(self) -> str:
+        return self.current.error
+
+    def spent(self) -> float:
+        return sum(s.shell.spent_usd for s in self.sessions.values() if s.shell is not None)
+
+    def _share_budget(self) -> None:
+        """The active session may spend what the budget has left after the others."""
+        shell = self.current.shell
+        if shell is not None:
+            shell.budget_usd = self.budget - (self.spent() - shell.spent_usd)
+
+    def do(self, action: str, who: str = "", text: str = "") -> str:
+        if action == "switch":
+            return self.switch(text.strip())
+        with self._lock:
+            if self.loading:
+                return f"{self.titles.get(self.loading, self.loading)} is still loading"
+        self._share_budget()
+        return self.current.do(action, who, text)
+
+    def switch(self, name: str) -> str:
+        """Show data set `name`: at once when it was opened before; otherwise it is opened in
+        the background (the page says it is loading) and shown when it is ready. Returns ""
+        when done or started, or why not."""
+        if self.error:
+            return self.error
+        if name not in self.names:
+            return f"there is no data set {name!r} to switch to"
+        with self._lock:
+            if self.loading:
+                return f"{self.titles.get(self.loading, self.loading)} is still loading"
+            if any(s.busy for s in self.sessions.values()):
+                return "the agent is still working on the last request"
+            self.failed = ""
+            if name in self.sessions:
+                self.active = name
+                opened = True
+            else:
+                self.loading = name
+                opened = False
+        if opened:
+            self._share_budget()
+            return ""
+        assert self.opener is not None
+        opener = self.opener
+
+        def job() -> None:
+            session: WebSession | None = None
+            try:
+                facts, build = opener(name)
+                session = WebSession(facts=facts)
+                session.open(build)
+            except Exception as error:  # the page must hear about it; the server goes on
+                said = str(error) if isinstance(error, ShuttleError) else f"{name} failed: {error}"
+                if session is None:
+                    session = WebSession(error=said)
+                else:
+                    session.error = session.error or said
+            with self._lock:
+                self.loading = ""
+                if session.error:  # say why on the page, and stay where it was
+                    self.failed = session.error
+                    session.close()
+                    return
+                self.sessions[name] = session
+                self.active = name
+            self._share_budget()
+
+        self._opening = threading.Thread(target=job, name=f"shuttle-open-{name}", daemon=True)
+        self._opening.start()
+        return ""
+
+    def look(self, what: str, **asked: Any) -> dict[str, Any]:
+        if self.loading:
+            return {"busy": True}
+        return self.current.look(what, **asked)
+
+    def state(self, after: int = 0) -> dict[str, Any]:
+        with self._lock:
+            active, loading, failed = self.active, self.loading, self.failed
+            session = self.sessions[active]
+        state = session.state(after)
+        state |= {
+            "data": active,
+            "data_sets": [
+                {"name": n, "title": self.titles.get(n, n), "open": n in self.sessions}
+                for n in self.names
+            ],
+            "loading": loading,
+            "switch_error": failed,
+        }
+        if self.names and session.shell is not None:  # one budget for all data sets
+            state |= {"spent": self.spent(), "budget": self.budget}
+        return state
+
+    def close(self) -> None:
+        """Close every data set's files, each on its own worker thread."""
+        if self._opening is not None:
+            self._opening.join()
+        for session in list(self.sessions.values()):
+            session.close()
+
+
 def shape(schema: Any, limit: int = 14) -> dict[str, Any]:
     """The data in plain terms, from the schema read off the graph: the kinds of things with
     how many there are and a few of their fields, and how they connect."""
@@ -989,7 +1137,7 @@ def page() -> bytes:
     return resources.files("shuttle.session").joinpath(PAGE).read_bytes()
 
 
-def _handler(session: WebSession) -> type[BaseHTTPRequestHandler]:
+def _handler(session: WebSession | DataSets) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "shuttle-try"
 
@@ -1059,7 +1207,7 @@ def _handler(session: WebSession) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
-def make_server(session: WebSession, port: int = PORT) -> ThreadingHTTPServer:
+def make_server(session: WebSession | DataSets, port: int = PORT) -> ThreadingHTTPServer:
     try:
         return ThreadingHTTPServer((HOST, port), _handler(session))
     except OSError as error:

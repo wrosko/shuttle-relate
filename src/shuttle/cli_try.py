@@ -27,6 +27,8 @@ DUMPS = {
     "ntsb": "ntsb/ntsb-2022.jsonl.gz",
     "retail": "retail/retail-2011-sep-nov.jsonl.gz",
 }
+# the page's word for each data set, on its switch
+TITLES = {"company": "Company", "retail": "Retail", "ntsb": "NTSB"}
 # Measured on the suggested steps of each shipped data set, claude-haiku-5-5: company $0.012 to
 # $0.014, retail $0.011 to $0.015, ntsb under $0.011 (docs/live-demo.md).
 TOUR_COST = "about $0.015"
@@ -236,7 +238,7 @@ def _try(
             raise ConfigError(f"no tour {args.tour!r} for this data; tours: {known}")
     live_run = client is None
     if args.web and not args.dry_run:
-        _web(args, settings, store, memory, dump, tour, client, provider_for, serve, out)
+        _web(args, settings, store, memory, dump, tour, client, provider_for, serve, out, name)
         return
     if live_run and not args.dry_run:
         _need_keys(settings)  # before anything is printed or built
@@ -341,28 +343,46 @@ def _web(
     provider_for: Callable[[Any], Any] | None,
     serve: Callable[[Any], None] | None,
     out: Callable[[str], None],
+    name: str = "",
 ) -> None:
     """The session as a local page. A problem that stops the session from starting (a key, a
-    busy file) is printed here and shown on the page, which then offers nothing else."""
+    busy file) is printed here and shown on the page, which then offers nothing else.
+
+    On a shipped data set the page can switch to the others (`web.DataSets`); each is opened
+    the first time it is chosen, from an empty memory and a fresh working copy, like a page
+    session started with its `--data`. With `--store` or `--memory` there is no switch: those
+    files are the session."""
     import webbrowser
 
     from shuttle import cli
     from shuttle.providers import build_provider
     from shuttle.session import web
+    from shuttle.session.shell import usd
     from shuttle.session.toolbox import Toolbox
 
-    facts = {
-        "model": args.model,
-        "decide_model": settings.decide_model,
-        "about": tour.about if tour else str(store),
-        "data_title": tour.title if tour else "",
-        "store_path": str(store),
-        "memory_path": str(memory),
-        "working_copy": dump is not None,
-        "tour_cost": TOUR_COST,
-    }
-    session = web.WebSession(facts=facts)
-    server = web.make_server(session, args.port)  # first: a port in use is said before any work
+    def facts_for(store: Path, memory: Path, dump: Path | None, tour: Any) -> dict[str, Any]:
+        return {
+            "model": args.model,
+            "decide_model": settings.decide_model,
+            "about": tour.about if tour else str(store),
+            "data_title": tour.title if tour else "",
+            "store_path": str(store),
+            "memory_path": str(memory),
+            "working_copy": dump is not None,
+            "tour_cost": TOUR_COST,
+        }
+
+    session = web.WebSession(facts=facts_for(store, memory, dump, tour))
+    switch = dump is not None and not args.memory and name in DUMPS
+    sets = web.DataSets(
+        session,
+        name,
+        names=tuple(TITLES) if switch else (),
+        titles=TITLES,
+        opener=(lambda other: opener(other)) if switch else None,
+        budget=args.budget,
+    )
+    server = web.make_server(sets, args.port)  # first: a port in use is said before any work
     try:
         if client is None:
             _need_keys(settings)
@@ -376,12 +396,13 @@ def _web(
             lambda ledger: build_provider(settings, ledger.iter_decisions(), lazy_generate=True)
         )
         agent = client
+        decide = provider_for
 
         def build(emit: Callable[[dict[str, Any]], None]) -> web.WebShell:
             toolbox = Toolbox(
                 store,
                 memory,
-                provider_for,
+                decide,
                 cli._ask_settings(argparse.Namespace(order=None), settings),
             )
             return web.WebShell(
@@ -394,6 +415,31 @@ def _web(
                 **({"who": args.who} if args.who else {}),
                 **({"team": args.team} if getattr(args, "team", "") else {}),
             )
+
+        def opener(other: str) -> tuple[dict[str, Any], Callable[..., web.WebShell]]:
+            """Another shipped data set, from an empty memory and a fresh working copy."""
+            from shuttle.session.tours import TOURS
+
+            paths = argparse.Namespace(**{**vars(args), "data": other, "store": None})
+            there, kept, built, _ = _paths(paths)
+            there, kept = cli._relative(there), cli._relative(kept)
+            its_tour = TOURS[other]
+
+            def build_other(emit: Callable[[dict[str, Any]], None]) -> web.WebShell:
+                _prepare(there, kept, built, True, aside=True)  # the slow part: on its worker
+                toolbox = Toolbox(
+                    there, kept, decide, cli._ask_settings(argparse.Namespace(order=None), settings)
+                )
+                return web.WebShell(
+                    toolbox,
+                    agent,
+                    tour=its_tour,
+                    emit=emit,
+                    budget_usd=args.budget,
+                    working_copy=True,
+                )
+
+            return facts_for(there, kept, built, its_tour), build_other
 
         session.open(build)
     except ShuttleError as error:
@@ -416,13 +462,19 @@ def _web(
             signal.signal(signal.SIGTERM, _interrupt)  # stop like Ctrl-C: close the files
             with contextlib.suppress(KeyboardInterrupt):
                 server.serve_forever()
-        if session.shell is not None:
+        opened = [(n, s.shell) for n, s in sets.sessions.items() if s.shell is not None]
+        for data_set, shell in opened:
             out("")
-            session.shell.out = out
-            session.shell.final_cost()
+            if len(opened) > 1:
+                out(f"{data_set}:")
+            shell.out, shell.budget_usd = out, args.budget  # the budget is one for all
+            shell.final_cost()
+        if len(opened) > 1:
+            out("")
+            out(f"all data sets: ${sets.spent():.4f}; the session stops at ${usd(args.budget)}")
     finally:
         server.server_close()
-        session.close()
+        sets.close()
         logging.disable(logging.NOTSET)
 
 
