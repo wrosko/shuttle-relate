@@ -806,6 +806,29 @@ def test_try_builds_a_working_copy_of_the_shipped_data_and_fresh_resets_it(tmp_p
     conn.close()
 
 
+def test_a_stored_query_whose_rows_change_is_served_once_at_low_trust_then_retired(billing):
+    q = "Who owes us money?"
+    teach = [
+        [use("run", query=OVERDUE, question=q)],
+        lambda m: [use("remember", answer_id=result_of(m)["answer_id"])],
+        [say("Acme and Birch.")],
+    ]
+    run_exchange(Agent(*teach), billing, "agent-a", q)
+    assert billing.call("ask", {"question": "Who owes money?"}, "agent-b").data["trust"] == "medium"
+    billing.change_data(CHANGES["pay_largest_overdue"])
+    served = billing.call("ask", {"question": "Who owes money?"}, "agent-b")
+    assert served.status == "answered" and served.data["trust"] == "low"
+    detail = "\n".join(narrate.step_lines(served)[2])
+    assert "returned other rows the last time it ran" in detail and "answer (" not in detail
+    assert billing.call("ask", {"question": "Who owes money?"}, "agent-c").status == (
+        "not_in_memory"
+    )
+    held = live.summary(billing.ledger.conn)["queries"]
+    assert [q["contradictions"] for q in held] == [1]
+    listed = narrate.memory_lines(live.summary(billing.ledger.conn), "m.rl")
+    assert any("not served (its rows differed between two runs)" in line for line in listed)
+
+
 def test_the_prepared_change_pays_the_largest_overdue_balance(billing):
     said = billing.change_data(CHANGES["pay_largest_overdue"])
     assert said.startswith("Acme paid its 2 overdue invoices (500.00)")

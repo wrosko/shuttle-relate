@@ -21,7 +21,8 @@ RETURN t.id AS id, t.canonical AS question, t.proposed_by AS written_by, t.at AS
        COUNT { (t)<-[:INSTANCE_OF]-(:Query)<-[:FROM_QUERY]-(:Answer) } AS answers,
        COLLECT { MATCH (t)<-[:INSTANCE_OF]-(:Query)<-[:FROM_QUERY]-(:Answer)-[:ASKED_BY]->(g:Agent)
                  RETURN DISTINCT g.name ORDER BY g.name } AS agents,
-       COLLECT { MATCH (n:Template)-[:CORRECTS]->(t) RETURN n.id } AS corrected_by
+       COLLECT { MATCH (n:Template)-[:CORRECTS]->(t) RETURN n.id } AS corrected_by,
+       COUNT { (:Evidence {kind: 'contradiction'})-[:ABOUT]->(t) } AS contradictions
 ORDER BY at, id
 """
 

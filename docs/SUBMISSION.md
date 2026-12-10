@@ -28,7 +28,7 @@ The demo is live. `uv run shuttle try` opens a session in the terminal where a r
 what it asked the memory, the query it wrote, the rows, what the memory kept. Ten suggested
 steps follow overdue invoices through reuse by a second agent, the path to why, one correction
 of an ambiguous word, a multi-step conclusion found by a later agent, and a change in the data
-that the memory catches. All ten cost about $0.014. A recorded replay remains for use without
+that the memory catches. All ten cost about $0.013. A recorded replay remains for use without
 keys.
 
 ## Demo
@@ -124,9 +124,9 @@ real users' questions.
 ```sh
 git clone https://github.com/wrosko/shuttle && cd shuttle
 uv sync && cp .env.example .env          # the two keys
-uv run shuttle try                       # the live session; all ten steps cost about $0.014
+uv run shuttle try                       # the live session; all ten steps cost about $0.013
 uv run shuttle try --data ntsb           # the same on real public data (NTSB, 2022)
-uv run pytest                            # 719 tests, no key, no network
+uv run pytest                            # 720 tests, no key, no network
 ```
 
 Without keys, a recording: `uv run shuttle demo setup && uv run shuttle demo run`, or

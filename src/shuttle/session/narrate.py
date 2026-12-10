@@ -223,6 +223,12 @@ def _ask(data: Mapping[str, Any]) -> tuple[str, str, list[str]]:
         detail = wrap(f"{data.get('reading', '')}")
         if reasons:
             why = str(reasons[0]).replace("agent:", "")
+            if "to the same query returned something else" in why:
+                why = (
+                    "this stored query returned other rows the last time it ran, so the data "
+                    "changed under it or it is not stable. The memory stops serving it until "
+                    "an agent teaches it again"
+                )
             detail += wrap(f"trust {data.get('trust', '')}: {why}")
         detail += query_lines(data.get("query", ""), data.get("params"))
         detail += _rows(data)
@@ -373,7 +379,11 @@ def memory_lines(summary: Mapping[str, Any], path: str = "") -> list[str]:
         state = (
             "corrected, no longer served"
             if q.get("corrected_by")
-            else ("served" if q.get("served") else "not served (unverified)")
+            else "served"
+            if q.get("served")
+            else "not served (its rows differed between two runs)"
+            if q.get("contradictions")
+            else "not served (unverified)"
         )
         to = f" to {', '.join(q['agents'])}" if q.get("agents") else ""
         out += wrap(
@@ -387,7 +397,8 @@ def memory_lines(summary: Mapping[str, Any], path: str = "") -> list[str]:
         state = "replaced by a newer one" if f.get("superseded_by") else "current"
         out += wrap(
             f'  "{f.get("title", "")}" by {by}; rests on '
-            f"{_count(int(f.get('rests_on') or 0), 'answer')}; {state}"
+            f"{_count(int(f.get('rests_on') or 0), 'answer')}; {state}",
+            hang="    ",
         )
     return out
 

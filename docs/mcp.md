@@ -248,14 +248,18 @@ claude mcp add shuttle -- uv run --directory "$PWD" shuttle mcp \
 `OPENROUTER_API_KEY` in `.env`; the agent writes the queries, so no Anthropic key is used by
 shuttle here. Prompts to try, after the ten suggested steps of `shuttle try`:
 
-- `Use shuttle to answer: who owes us money on overdue invoices?` The answer comes from the
-  stored query (`ask` returns `answered`, `reused: true`).
-- `Ask shuttle why it gave that answer.` The agent calls `why` with the answer id.
 - `Use shuttle: where is the overdue money concentrated?` `find` returns the stored
   conclusion with its steps and whether its rows still hold.
-- `Use shuttle: which services had the most incidents?` Not in memory: `ask` returns a brief,
-  the agent writes the query, calls `run`, then `remember`. Ask it again in other words in a
-  new conversation.
+- `Use shuttle to answer: how many customers are on each plan tier?` Not in memory: `ask`
+  returns a brief, the agent writes the query, calls `run`, then `remember`.
+- In a new conversation: `Use shuttle: how many customers do we have per plan tier?` The
+  answer comes from the stored query (`ask` returns `answered`, `reused: true`).
+- `Ask shuttle why it gave that answer.` The agent calls `why` with the answer id.
+
+Step 9 of the session changed the data, so the stored query of step 1 ("who owes us money on
+overdue invoices?") returns other rows than it last did. Asked now, it is answered once with
+`trust: low` and is then no longer served until an agent teaches it again
+([live-demo.md](live-demo.md#where-it-falls-short)).
 
 This exact command was checked with an MCP client over stdio against the memory a session
 built: it lists the tools, `ask` returned the stored answer and `find` the stored conclusion

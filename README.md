@@ -91,7 +91,7 @@ the query was kept as an unverified example and will not be served.
 | `/change [CYPHER]` | change the working copy of the data (no argument: the largest debtor pays) |
 | `/cost`, `/mcp`, `/quit` | spend so far; how to use this memory from Claude Code; end |
 
-**Cost.** All ten steps cost $0.013 to $0.014 in three runs (about 60 seconds of model time);
+**Cost.** All ten steps cost $0.012 to $0.014 in every full run made (59 to 66 seconds);
 one question is $0.001 to $0.004. The session stops at $1.00 (`--budget`). The agent pays for
 its own tokens on the Anthropic key; each judgment by the memory costs about $0.0001 on the
 OpenRouter key.
@@ -123,10 +123,11 @@ claude mcp add shuttle -- uv run --directory "$PWD" shuttle mcp \
   --store "$PWD/data/live/company.rl" --ledger "$PWD/data/live/company-memory.rl"
 ```
 
-Then, in Claude Code: `Use shuttle to answer: who owes us money on overdue invoices?` (from
-memory), `Ask shuttle why it gave that answer`, `Use shuttle: where is the overdue money
-concentrated?` (the stored conclusion, checked). For a question the memory does not hold, the
-agent gets a brief, writes the query, and teaches it with `remember`. The server itself needs
+Then, in Claude Code: `Use shuttle: where is the overdue money concentrated?` (the stored
+conclusion, checked against the data), `Use shuttle to answer: how many customers are on each
+plan tier?` (not in memory: the agent gets a brief, writes the query, and teaches it with
+`remember`), then the same in other words in a new conversation (from memory), and `Ask
+shuttle why it gave that answer`. The server itself needs
 only `OPENROUTER_API_KEY`. Tools, results and other clients: [docs/mcp.md](docs/mcp.md).
 
 ## Without keys: a recording
@@ -237,7 +238,7 @@ note is a prompt to look, not a verdict. A correction puts another agent's readi
 it is not ground truth. Only 28 to 43% of reworded questions were answered from memory. All of this is
 one synthetic company plus one public dataset; no real users' questions were tested, and most rows are a single run.
 
-**Reproduce.** `uv run pytest` runs 719 tests with no key and no network. The agent benchmark
+**Reproduce.** `uv run pytest` runs 720 tests with no key and no network. The agent benchmark
 is in [bench/](bench/README.md); every command takes `--dry-run`, which prints the expected cost.
 
 ## What we learned

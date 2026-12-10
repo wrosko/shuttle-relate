@@ -5,7 +5,7 @@ model calls, one subject (overdue invoices) followed through ten steps. Nothing 
 recorded output. The recorded replay (`shuttle demo run`, `shuttle ui --demo`) is not in the
 video.
 
-The ten steps take about 60 seconds of model time (59 to 64 s in three runs) and print about
+The ten steps take about 60 seconds of model time (59 to 66 s in the checked runs) and print about
 400 lines. Two minutes is enough if the waits are cut in the edit and the long step (7) is
 scrolled past. Cut waits only: do not edit, reorder or retype output.
 
@@ -15,7 +15,7 @@ scrolled past. Cut waits only: do not edit, reorder or retype output.
 uv sync
 cp .env.example .env                 # the two keys; keep this file off screen
 uv run shuttle doctor                # both keys set
-uv run shuttle try --tour --fresh    # one full practice run; about $0.014
+uv run shuttle try --tour --fresh    # one full practice run; about $0.013
 ```
 
 Terminal: one window, at least 110 columns and 40 rows, a large font, good contrast. Clear the
@@ -80,12 +80,14 @@ speaking over the result.
 - Say "from memory", "faster", "checked". Do not say "cheaper" or "more accurate": on single
   questions shuttle measured level with a plain agent and not cheaper (README, Results).
 - Beat 3: read the two times off the screen. Do not round the difference up; in the checked
-  runs it was between one and four seconds.
+  runs it was between two and five seconds.
 - Beat 6: the correction puts another reading in place. Do not say it is now correct. The
   session takes "the other reading" from whichever one the agent stored; say "a person says",
   which is what the screen says.
 - Beat 9: `/change` writes to the session's working copy of synthetic data.
-- If a take goes wrong (a reworded question is not matched, or the agent stores nothing in
+- In step 7 the line "(the session reminded the agent to store its conclusion, not only the
+  single queries)" may appear. It is part of the session; leave it in.
+- If a take goes wrong (a reworded question is not matched, or no conclusion is stored in
   step 7), start again with `--fresh`. How often that happened in the checked runs:
   [live-demo.md](live-demo.md#how-it-was-checked).
 - If the video runs long, shorten inside beats 5 to 7 in the edit; keep beats 2, 3, 8 and 9
