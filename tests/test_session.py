@@ -1006,15 +1006,21 @@ def test_the_page_session_sends_the_same_steps_as_events(commits_path, tmp_path)
         assert session.do("next") == ""
         first = wait(session)
         kinds = [e["t"] for e in first["events"]]
-        assert kinds == ["intro", "question", "step", "step", "step", "step", "answer", "closing"]
-        ran = first["events"][4]
+        # the session's own events, as before; `data` and `memory` events for the two graphs
+        # run between them (see the graph tests below)
+        assert [k for k in kinds if k not in ("data", "memory")] == [
+            "intro", "question", "step", "step", "step", "step", "answer", "closing"
+        ]  # fmt: skip
+        assert kinds[0] == "memory" and first["events"][0]["start"]
+        steps = [e for e in first["events"] if e["t"] == "step"]
+        ran = steps[2]
         assert ran["did"] == "wrote a query and ran it on the data" and ran["outcome"] == "2 rows"
         assert ran["query"].startswith("MATCH (a:Author") and ran["rows"] == [
             ["src/app.py"],
             ["src/db.py"],
         ]
         assert ran["columns"] == ["path"] and ran["lines"] == []  # the query and rows are data
-        miss = first["events"][2]
+        miss = steps[0]
         assert "shortest path" in miss["relate"]["note"] and miss["relate"]["count"] > 0
         assert any("SHORTEST" in line for line in miss["relate"]["lines"])
         closing = first["events"][-1]
@@ -1083,7 +1089,7 @@ def test_the_page_server_is_local_json_only_and_reports_a_failed_start(commits_p
             == 202
         )
         state = wait(session)
-        assert state["who"] == "me" and state["events"][0] == {
+        assert state["who"] == "me" and state["events"][1] == {
             "t": "question",
             "who": "me",
             "text": FILES,
@@ -1172,9 +1178,281 @@ def test_the_page_hears_a_failure_mid_question_and_the_session_goes_on(commits_p
         assert after["events"][-1]["t"] == "closing" and after["memory"]["queries"] == 1
         assert session.do("change") == ""  # no working copy here: said in the stream, no write
         said = wait(session)["events"][-1]
-        assert said["t"] == "text" and "only runs on the session's own copy" in " ".join(
-            said["lines"]
+        assert said["t"] == "change" and not said["applied"]
+        assert "only runs on the session's own copy" in " ".join(said["lines"])
+    finally:
+        session.close()
+
+
+# ------------------------------------------------------------------------------- the graphs
+
+
+def test_statements_on_the_data_are_kept_and_the_connection_stays_a_relate_connection(tmp_path):
+    from shuttle.graph.store import Connection
+    from shuttle.graph.trace import watch
+
+    conn = relate.connect(database=str(tmp_path / "t.rl"))
+    heard = []
+    seen = watch(conn, heard.append)
+    assert isinstance(conn, Connection)  # code that checks the type still takes it
+    conn.execute("CREATE (:Thing {name: $name})", {"name": "a"})
+    cursor = conn.cursor()
+    cursor.execute("MATCH (t:Thing) WHERE t.name = $name RETURN t.name AS name", {"name": "a"})
+    assert cursor.fetchall()[0]["name"] == "a"
+    assert [s.text.split()[0] for s in heard] == ["CREATE", "MATCH"] and heard == seen.log
+    assert heard[1].values == (("name", "a"),) and heard[1].params == ("name",)
+    assert len(seen.take()) == 2 and seen.take() == []
+    conn.close()
+
+
+def test_a_step_carries_the_statements_it_ran_on_the_data(toolbox):
+    heard = []
+    toolbox.on_data = lambda statement, tool: heard.append((tool, statement.text))
+    ran = toolbox.call("run", {"query": FILES_QUERY, "question": FILES}, "agent-a")
+    assert [" ".join(s.text.split()) for s in ran.data_statements] == [FILES_QUERY]
+    assert heard == [("run", FILES_QUERY)]
+    taught = toolbox.call("remember", {"answer_id": ran.data["answer_id"]}, "agent-a")
+    assert taught.data_statements and all(tool == "remember" for tool, _ in heard[1:])
+    # the memory's own statements are kept apart from the data's
+    assert not any("Author" in s.text for s in ran.statements)
+
+
+def test_the_memory_graph_is_read_as_nodes_and_relationships_and_diffed(toolbox):
+    from shuttle.session import graphview
+
+    empty = live.memory_graph(toolbox.memory_conn)
+    assert empty["nodes"] == [] and empty["edges"] == []
+    ran = toolbox.call("run", {"query": FILES_QUERY, "question": FILES}, "agent-a")
+    one = live.memory_graph(toolbox.memory_conn)
+    labels = sorted(n["label"] for n in one["nodes"])
+    assert labels == ["Agent", "Answer", "Query", "Question"]
+    answer = next(n for n in one["nodes"] if n["label"] == "Answer")
+    assert answer["id"] == ran.data["answer_id"] and answer["path"] == "agent"
+    assert answer["row_count"] == 2 and answer["status"] == "answered"
+    types = {(e["type"]) for e in one["edges"]}
+    assert types == {"GOT", "ASKED_BY", "FROM_QUERY"}  # COMPILED_TO is left out
+    assert {"start": answer["id"], "type": "ASKED_BY", "end": "agent:agent-a"} in one["edges"]
+
+    first = graphview.memory_diff(empty, one)
+    assert len(first["add_nodes"]) == 4 and len(first["add_edges"]) == 3 and not first["change"]
+    taught = toolbox.call("remember", {"answer_id": ran.data["answer_id"]}, "agent-a")
+    two = live.memory_graph(toolbox.memory_conn)
+    second = graphview.memory_diff(one, two)
+    added = {n["label"] for n in second["add_nodes"]}
+    assert added == {"Template", "Evidence"} and not second["change"]
+    template = next(n for n in two["nodes"] if n["label"] == "Template")
+    assert template["id"] == taught.data["template_id"] and template["served"] is True
+    assert template["text"].startswith("MATCH (a:Author") and "File.path" in template["uses"]
+    # what is not drawn is counted: the data's schema, held in the memory as a graph
+    assert two["folded"].get("SchemaElement", 0) > 0 and "Answer" not in two["folded"]
+    assert {e["type"] for e in second["add_edges"]} >= {"ABOUT", "APPROVED_FROM"}
+    assert graphview.memory_diff(two, two) == {
+        "add_nodes": [], "add_edges": [], "change": [], "folded": two["folded"]
+    }  # fmt: skip
+
+    # what a step read: ids in its result or its statements' parameters, and who called
+    ids = [n["id"] for n in two["nodes"]]
+    read = graphview.read_ids(taught, "agent-a", ids, added=[template["id"]])
+    assert answer["id"] in read and "agent:agent-a" in read and template["id"] not in read
+    assert graphview.used_ids(taught, read) == []  # teaching rests on nothing stored
+    served = toolbox.call("ask", {"question": PARAPHRASE}, "agent-b")
+    three = live.memory_graph(toolbox.memory_conn)
+    read = graphview.read_ids(served, "agent-b", [n["id"] for n in three["nodes"]])
+    assert graphview.used_ids(served, read) == [template["id"]] and template["id"] in read
+    # a node that is still there with other properties is a change, not an addition
+    older = {"nodes": [dict(template, served=False)], "edges": [], "folded": {}}
+    assert graphview.memory_diff(older, two)["change"] == [template]
+
+
+def test_the_page_gets_the_data_as_a_schema_and_each_statement_as_what_it_names(toolbox):
+    from shuttle.graph.trace import Statement
+    from shuttle.session import graphview, web
+
+    schema = toolbox.graph.schema
+    view = graphview.schema_view(schema)
+    labels = {label["name"]: label for label in view["labels"]}
+    assert labels["Commit"]["count"] > 0 and "path" in labels["File"]["fields"]
+    assert {"type": "AUTHORED", "start": "Author", "end": "Commit"}.items() <= (
+        next(link for link in view["links"] if link["type"] == "AUTHORED").items()
+    )
+    event = graphview.data_event(Statement(FILES_QUERY, 1.26), "run", schema)
+    assert event["t"] == "data" and event["tool"] == "run" and event["kind"] == "query"
+    assert [(t["kind"], t["name"]) for t in event["touched"]] == [
+        ("label", "Author"),
+        ("relationship", "AUTHORED"),
+        ("label", "Commit"),
+        ("relationship", "TOUCHED"),
+        ("label", "File"),
+    ]
+    assert event["touched"][1] | {"kind": ""} == {
+        "kind": "", "name": "AUTHORED", "start": "Author", "end": "Commit"
+    }  # fmt: skip
+    assert event["ms"] == 1.3 and event["written"] == []
+    lookup = Statement(
+        "MATCH (x:$($owner)) WHERE x[$property] IS NOT NULL RETURN DISTINCT x[$property]",
+        0.5,
+        ("owner", "property"),
+        (("owner", "File"), ("property", "path")),
+    )
+    event = graphview.data_event(lookup, "ask", schema)
+    assert event["kind"] == "lookup" and event["params"] == {"owner": "File", "property": "path"}
+    assert event["touched"] == [{"kind": "label", "name": "File"}]
+    write = Statement("MATCH (f:File {path: $p}) SET f.path = $q RETURN f.path", 2.0)
+    event = graphview.data_event(write, "change", schema)
+    assert event["kind"] == "write" and event["written"] == ["File"]
+    # questions to offer: the tour's own first, then counts read off the schema
+    assert web.examples(None, schema, limit=2)[0].startswith("How many ")
+    tour = Tour("commits", "a test", (), more=("How many commits?",))
+    offered = web.examples(tour, schema, limit=3)
+    assert offered[0] == "How many commits?" and len(offered) == 3
+
+
+def test_the_page_session_sends_what_each_step_did_to_the_two_graphs(commits_path, tmp_path):
+    tour = Tour(
+        "commits",
+        "a test",
+        (
+            TourStep("ask", FILES, "agent-a", shows="First"),
+            TourStep("ask", PARAPHRASE, "agent-b", shows="Again"),
+            TourStep("why", shows="Again"),
+        ),
+        watch=(("First", "The data lights up."),),
+    )
+    agent = Agent(
+        [use("ask", question=PARAPHRASE), use("find", question=PARAPHRASE)],
+        [say("Two files.")],
+        *teach_files(),
+        [use("ask", question=PARAPHRASE), use("find", question=PARAPHRASE)],
+        [say("Two files.")],
+    )
+    session = web_session(commits_path, tmp_path, agent, tour)
+    try:
+        start = session.state()
+        assert start["watch"] == {"First": "The data lights up."} and start["done"] == []
+        assert start["schema"]["labels"] and start["examples"]
+        assert [e["t"] for e in start["events"]] == ["memory"]
+        assert start["events"][0]["start"] and start["events"][0]["add_nodes"] == []
+
+        # any suggested step can be run, not only the next one
+        assert session.do("step", "", "9") == "there is no suggested step '9'"
+        assert session.do("step", "", "2") == ""
+        out_of_order = wait(session)
+        assert out_of_order["done"] == [1] and out_of_order["next_step"] == 0
+        events = out_of_order["events"]
+        assert next(e for e in events if e["t"] == "intro")["n"] == 2
+        assert len([e for e in events if e["t"] == "closing"]) == 1
+
+        assert session.do("next") == ""
+        first = wait(session)
+        assert first["done"] == [0, 1] and first["next_step"] == 2
+        events = session.state(after=out_of_order["next"])["events"]
+        order = [
+            (e["t"], e.get("tool", "")) for e in events if e["t"] in ("data", "step", "memory")
+        ]
+        # a statement on the data is sent as it runs, before the step that ran it; every step
+        # is followed by what it did to the memory graph
+        assert order.index(("data", "run")) < order.index(("step", "run"))
+        assert order.index(("step", "run")) + 1 == order.index(("memory", "run"))
+        assert [kind for kind, _ in order if kind != "data"] == ["step", "memory"] * 4
+        ran = next(e for e in events if e["t"] == "data" and e["tool"] == "run")
+        assert ran["kind"] == "query" and [t["name"] for t in ran["touched"]] == [
+            "Author", "AUTHORED", "Commit", "TOUCHED", "File"
+        ]  # fmt: skip
+        memory = {e["tool"]: e for e in events if e["t"] == "memory"}
+        assert {n["label"] for n in memory["run"]["add_nodes"]} == {"Query", "Answer"}
+        assert {n["label"] for n in memory["remember"]["add_nodes"]} == {"Template", "Evidence"}
+        assert memory["remember"]["used"] == [] and memory["run"]["flagged"] == []
+        taught = next(n for n in memory["remember"]["add_nodes"] if n["label"] == "Template")
+        step = next(e for e in events if e["t"] == "step" and e["tool"] == "run")
+        assert step["answer_id"] in {n["id"] for n in memory["run"]["add_nodes"]}
+
+        session.do("step", "", "2")  # again: now it comes from memory
+        second = wait(session)
+        events = session.state(after=first["next"])["events"]
+        served = next(e for e in events if e["t"] == "memory" and e["tool"] == "ask")
+        assert served["used"] == [taught["id"]] and taught["id"] in served["read"]
+        assert "agent:agent-b" in served["read"]
+        assert "Answer" in {n["label"] for n in served["add_nodes"]}
+        rerun = [e for e in events if e["t"] == "data" and e["kind"] == "query"]
+        assert len(rerun) == 1 and rerun[0]["tool"] == "ask"  # the one stored query, run again
+        assert events[-1]["source"] == FROM_MEMORY
+
+        session.do("next")
+        wait(session)
+        events = session.state(after=second["next"])["events"]
+        assert [e["t"] for e in events] == ["intro", "memory", "why"]
+        assert taught["id"] in events[1]["used"] and events[1]["add_nodes"] == []
+        # the path `why` walked includes the query between the answer and its stored query
+        drawn = [n for e in session.state()["events"] for n in e.get("add_nodes", [])]
+        on_path = {n["label"] for n in drawn if n["id"] in events[1]["used"]}
+        assert on_path >= {"Answer", "Query", "Template", "Question"}
+    finally:
+        session.close()
+
+
+def test_a_change_to_the_data_and_a_flagged_conclusion_reach_the_page(tmp_path):
+    from shuttle.session import web
+
+    path = tmp_path / "billing.rl"
+    conn = relate.connect(database=str(path))
+    for statement in BILLING:
+        conn.execute(statement)
+    conn.close()
+    q = "Who owes the most?"
+    agent = Agent(
+        [use("run", query=OVERDUE, question=q)],
+        lambda m: [
+            use(
+                "note",
+                text="Acme owes the most: 500.",
+                title="Largest overdue balance",
+                question=q,
+                answer_ids=[result_of(m)["answer_id"]],
+            )
+        ],
+        [say("Acme, 500.")],
+        [use("find", question=q)],
+        [say("It changed.")],
+    )
+    tour = Tour("billing", "a test", (), Change("pay_largest_overdue", "the largest debtor pays"))
+    session = web.WebSession(facts={"model": "scripted"})
+    session.open(
+        lambda emit: web.WebShell(
+            Toolbox(path, tmp_path / "web.rl", lambda ledger: FakeProvider(decide)),
+            agent,
+            tour=tour,
+            emit=emit,
+            working_copy=True,
         )
+    )
+    try:
+        session.do("ask", "agent-a", q)
+        asked = wait(session)
+        noted = next(e for e in asked["events"] if e["t"] == "memory" and e.get("tool") == "note")
+        finding = next(n for n in noted["add_nodes"] if n["label"] == "Finding")
+        assert finding["title"] == "Largest overdue balance" and finding["superseded"] == 0
+
+        session.do("change")
+        changed = wait(session)
+        events = session.state(after=asked["next"])["events"]
+        write = next(e for e in events if e["t"] == "data")
+        assert write["kind"] == "write" and write["tool"] == "change"
+        assert write["written"] == ["Invoice"]
+        assert [t["name"] for t in write["touched"] if t["kind"] == "label"] == [
+            "Customer", "Subscription", "Invoice"
+        ]  # fmt: skip
+        said = events[-1]
+        assert said["t"] == "change" and said["applied"]
+        assert any("Acme paid its 2 overdue invoices (500.00)" in line for line in said["lines"])
+        assert changed["schema"]["labels"]  # read again from the changed data
+
+        session.do("ask", "agent-b", q)
+        wait(session)
+        events = session.state(after=changed["next"])["events"]
+        found = next(e for e in events if e["t"] == "memory" and e.get("tool") == "find")
+        assert found["flagged"] == [finding["id"]] and found["used"] == [finding["id"]]
+        checked = [e for e in events if e["t"] == "data" and e["tool"] == "find"]
+        assert checked and checked[0]["kind"] == "query"  # the conclusion's query, run again
     finally:
         session.close()
 
@@ -1207,6 +1485,16 @@ def test_the_page_uses_the_colours_and_words_of_design_md():
         assert design.count(f"\n{heading}\n") == 1  # the format's sections, each once
     for words in ("Worked out now", "From memory", "From a stored conclusion", "Corrected"):
         assert f'"{words}"' in design and f'"{words}"' in page
+    assert '"Changed"' in design and '"Changed"' in page
+    # the page shows; it does not explain: no paragraph, and no sentence over eight words
+    body = page.split("<body>")[1].split("<script>")[0]
+    assert "<p" not in body and "<p>" not in page
+    said = re.findall(
+        r'(?:el\(\s*"[a-z0-9]+",\s*"[^"]*",\s*|createTextNode\(|placeholder=)"([^"]+)"', page
+    )
+    sentences = [part for text in said for part in re.split(r"(?<=[.:])\s", text)]
+    assert len(sentences) > 20 and max(len(part.split()) for part in sentences) <= 8
+    assert "innerHTML" not in page and "insertAdjacentHTML" not in page  # text is set as text
     assert "http://" not in page.replace("http://www.w3.org/2000/svg", "")  # works offline
     assert "https://" not in page and "prefers-color-scheme" not in page  # light by default
 

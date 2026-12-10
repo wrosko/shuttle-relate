@@ -106,6 +106,7 @@ COMPANY = Tour(
             shows="The data changes under a stored conclusion",
         ),
     ),
+    title="the company's data",
     change=Change(
         "pay_largest_overdue",
         "the customer with the largest overdue balance pays all of its overdue invoices",
@@ -113,6 +114,26 @@ COMPANY = Tour(
     more=(
         "Which services had the most incidents?",
         "How many customers are on each plan tier?",
+        "Which team owns the most services?",
+    ),
+    watch=(
+        (
+            "A question worked out for the first time",
+            "The data lights up. New nodes land in memory.",
+        ),
+        (
+            "The same question in other words, by another agent",
+            "Other words. The stored query answers.",
+        ),
+        (
+            "A word with two readings, and one correction",
+            "One stored query is replaced. Its answers rerun.",
+        ),
+        ("An investigation kept as a conclusion", "Several queries become one stored conclusion."),
+        (
+            "The data changes under a stored conclusion",
+            "The data changes. The stored conclusion is flagged.",
+        ),
     ),
 )
 
@@ -158,6 +179,23 @@ NTSB = Tour(
             "A later agent finds that conclusion, with its steps, checked against the data now.",
             shows="An investigation kept as a conclusion",
         ),
+    ),
+    title="the NTSB data",
+    more=(
+        "Which states had the most accidents in 2022?",
+        "How many accidents happened in each month of 2022?",
+        "Which aircraft makes appear most often?",
+    ),
+    watch=(
+        (
+            "A question worked out for the first time",
+            "The data lights up. New nodes land in memory.",
+        ),
+        (
+            "The same question in other words, by another agent",
+            "Other words. The stored query answers.",
+        ),
+        ("An investigation kept as a conclusion", "Several queries become one stored conclusion."),
     ),
 )
 

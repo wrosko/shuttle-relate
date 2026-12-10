@@ -20,37 +20,55 @@ cp .env.example .env                     # put the two keys in it
 uv run shuttle try --web                 # opens http://127.0.0.1:8766/
 ```
 
-`shuttle try --web` serves one page on your machine and opens it. The page says what is in
-the data (the kinds of things and how they connect) and offers ten suggested steps, one
-button at a time, so you do not have to know what to ask. Run a step and a real agent answers
-it through shuttle's tools. Nothing is recorded or scripted: the models are called each time,
-so wording and timings differ from run to run.
+`shuttle try --web` serves one page on your machine and opens it. The page is two graphs.
+On the left is the company's data, drawn as its schema: one circle per kind of thing, sized
+by how many there are, and one line per kind of relationship. On the right is shuttle's
+memory, a Relate graph that starts empty. Above them are ten suggested steps, each with its
+question and who asks it. Run a step and a real agent answers it through shuttle's tools.
+Nothing is recorded or scripted: the models are called each time, so wording and timings
+differ from run to run.
 
-![The page before the first click: the data, the suggested steps, the empty memory](docs/img/live-start.jpg)
+![Step 1 under way: the query the agent wrote lights the labels and relationships it names](docs/img/live-worked-out.jpg)
 
-Each question is one card. At the top: who asked, the question, whether the answer was
-worked out now or came from memory, how long it took and what it cost, then the answer. Under
-that, one line for each thing the agent did, with the query and rows of the one the answer
-rests on; the others unfold. "Relate statements" under the steps unfolds what the memory
-graph ran. Then the next things to click: the next step, "Why this answer", the same question
-as another agent, and a box to say that the stored query is wrong. When a new question
-starts, the earlier ones fold to one line each.
+What moves is what ran. When the agent writes a query, the labels and relationships the
+query names light up on the left, numbered in the order they appear in it, and the question,
+answer, query and stored query appear on the right. When another agent asks the same thing
+in other words, the stored query is ringed on the right first, and then that one query runs
+on the left in green.
 
-![Another agent asks the same question in other words and is answered from memory](docs/img/live-from-memory.jpg)
+![Step 2: another agent, other words. The stored query is used, then run on the data](docs/img/live-from-memory.jpg)
 
-"Why this answer" draws the path in the memory graph from the answer to its stored query,
-the checks that let it be served and the fields it reads. The panel on the right shows what
-the memory holds after each request. You can type your own question at any time.
+| Colour | Means |
+| --- | --- |
+| violet | worked out now: the agent wrote this query |
+| green | from memory: a stored query or stored conclusion was used |
+| plum | corrected: a person said a stored query was wrong |
+| amber | changed: the data was written to, or a stored conclusion no longer matches it |
 
-![Why this answer: question, answer and stored query, with its judgments, evidence and fields](docs/img/live-why.jpg)
+A correction shows as a `CORRECTS` relationship from the new stored query to the old one. A
+stored conclusion is a diamond with a line to every answer it rests on. When the data
+changes under it, the label that was written is marked on the left and the conclusion is
+marked "Changed" and then "Replaced" on the right.
+
+![Step 10: the data changed, the stored conclusion is replaced](docs/img/live-changed.jpg)
+
+Click any node for what it holds: a label's fields and count, a stored query's text, an
+answer's rows. "Relate statements" opens the statements behind the current question, on the
+data and on the memory graph. You can type your own question at any time, or click one of
+the examples next to the box. Any suggested step can be clicked, in any order; each uses
+what the earlier ones put in the memory, so top to bottom is the order that shows the most.
+
+![A stored query, opened from the memory graph](docs/img/live-popover.jpg)
 
 The page is light by default, with a dark theme behind the button at the top right. Its
-design rules (what is shown first, how numbers are written, what each colour means, the
-wording) are in [DESIGN.md](DESIGN.md), which follows the
+design rules (what each motion and colour means, the wording, the layout) are in
+[DESIGN.md](DESIGN.md), which follows the
 [DESIGN.md format](https://github.com/google-labs-code/design.md).
 
 `uv run shuttle try` (without `--web`) is the same session in the terminal: Enter runs the
-next step, and the buttons are commands (`/why`, `/correct`, `/change`, `/memory`).
+next step, and there are commands for the rest (`/why`, `/correct`, `/change`, `/memory`).
+A correction in your own words (`/correct TEXT`) is in the terminal session only; the page
+runs the suggested one.
 
 The ten suggested steps follow one subject, overdue invoices, through everything shuttle
 does:
@@ -99,8 +117,9 @@ Step 2 of one run, as the terminal session prints it (the page shows the same li
 A longer transcript, and how the session was checked: [docs/live-demo.md](docs/live-demo.md).
 
 **Your own questions.** Type anything about the data in the box (or at the terminal prompt).
-Two that work on the demo company are offered as buttons: `Which services had the most
-incidents?` and `How many customers are on each plan tier?`. After step 1 or 2, the follow-up
+Three that work on the demo company are offered next to the box: `Which services had the most
+incidents?`, `How many customers are on each plan tier?` and `Which team owns the most
+services?`. After step 1 or 2, the follow-up
 `and which of them are in EMEA?` continues the same agent's conversation. Then pick another
 agent (`/as another-agent` in the terminal) and ask one of them again in your own words
 (`How many customers do we have per plan tier?` came from memory when we tried it). Not every

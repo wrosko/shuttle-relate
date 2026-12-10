@@ -9,64 +9,59 @@ are in the [README](../README.md#run-it).
 ## The page
 
 One command starts a local server (`127.0.0.1` only, port 8766) and opens the page. Its design
-rules are in [DESIGN.md](../DESIGN.md) at the repository root: three levels (the result, the
-work, the machinery), what each colour means, how numbers are written, the wording. From top
-to bottom the page has:
+rules are in [DESIGN.md](../DESIGN.md) at the repository root. The page fits one screen:
 
-- **The data.** One sentence, the kinds of things with their counts, and, folded away, how
-  they connect. This is read from the store's schema when the session starts.
-- **Suggested steps.** A row of numbered marks (done, next, later) under what each group of
-  steps shows: a question worked out for the first time; the same question in other words by
-  another agent; a word with two readings and one correction; an investigation kept as a
-  conclusion; the data changing under a stored conclusion. Under the row is the next step
-  only, with what to look for and the one dark button, "Run step N". Each step uses what the
-  earlier ones put in the memory, so they run in order.
-- **The questions.** One card per question. First the result: who asked, the question, a
-  verdict ("Worked out now", "From memory", "From a stored conclusion", "Corrected"), the
-  seconds it took (and, from memory, the seconds the same question took when it was worked
-  out), the cost, what the memory kept, and the answer. Then the work: one line for each
-  thing the agent did; the line the answer rests on is unfolded to show the query and the
-  first rows, and the others unfold on a click. Then "Relate statements (n)": one click shows
-  the statement behind each step that searched an index or followed a path, the number of
-  statements the memory graph ran for the question, and the split of the cost.
-- **What to click next**, at the bottom of the newest card: the next suggested step, "Why
-  this answer", the same question as another agent, and a box to say what is wrong with the
-  stored query.
-- **Earlier questions** fold to one line each (who, question, verdict, seconds, cost) when a
-  new one starts, and unfold on a click. After ten steps the page is a list of ten lines and
-  one open card.
-- **Your own question**: pick an agent, type, Ask.
-- **The memory**, in a panel that stays on the right: the number of stored queries and stored
-  conclusions, a small chart with one column per request (what the memory held after it), and
-  one line per stored query (served, corrected, unverified) and per conclusion (current,
-  replaced).
+- **A header**: one line naming the two graphs, and the spend.
+- **Suggested steps**: every step, grouped under what it shows, with its question, who asks,
+  and one line on what to watch. Any step can be clicked. The dark button under the graphs
+  runs the next one.
+- **The data** (left): the store's schema as a graph. One circle per label, sized by its
+  count; one line per relationship type. It is read from the store when the session starts
+  and again after a change.
+- **shuttle's memory** (right): the memory graph itself, node by node. Agents, questions,
+  answers, queries, stored queries, stored conclusions and evidence are drawn in lanes; the
+  lane header names the relationships between them. The rest of the memory (the data's
+  schema held as nodes, plans, settings) is one count.
+- **A strip** under the graphs: the ask box with example questions, the current question
+  with its verdict, seconds, cost and answer, and one line per earlier question.
 
-"Why this answer" draws the path in the memory graph behind the last answer as a small
-diagram: question, answer and stored query in a row, joined by the relationships between
-them, with the judgments made for this answer, the evidence that lets the query be served
-and the fields it reads hanging from the stored query. It is one Relate statement and no
-model call.
+![Step 1 under way](img/live-worked-out.jpg)
 
-![Why this answer, as a path in the memory graph](img/live-why.jpg)
+What each motion means, and where it comes from:
 
-A stored conclusion that no longer matches the data is marked "Changed", on the card and in
-the step that found it:
+| On the page | Comes from |
+| --- | --- |
+| Labels and relationships light on the data graph, numbered | Each statement run on the data is recorded as it runs (`graph/trace.py`, `watch`). `graph/touched.py` reads its text for the labels and relationship types it names, in order, checked against the schema. |
+| The colour of that path | The tool that ran the statement: a query the agent wrote (`run`, `remember`, `note`), a stored query or conclusion run again (`ask`, `find`), a correction (`recall`), a write (`change`). |
+| A label marked "Changed" on the data graph | The statement's `SET`, `CREATE`, `MERGE` or `DELETE` names a variable with that label. |
+| Nodes and relationships appear in the memory graph | The memory graph is read before and after each step (`graph/live.py`, `memory_graph`); the difference is what the step added or changed (`session/graphview.py`, `memory_diff`). |
+| A wave from a memory node | Its id is in the step's result or in the parameters of a statement the step ran on the memory. |
+| A ring on a stored node, green lines to it | The step's result names it as what the answer rests on: the stored query an `ask` was served from, the conclusion a `find` returned, the path `why` walked. |
+| "Corrected", "Replaced", "Changed" on a stored node | Its properties in the memory graph after the step, and the freshness check a `find` reports. |
 
-![A stored conclusion, flagged because the data changed after it was written](img/live-changed.jpg)
+A statement that reads the distinct values of a field (the memory does this to match a word
+in the question to a value) flashes its label and is counted apart, as a lookup.
 
-The page is light by default; the button at the top right switches to a dark theme and the
-browser remembers the choice.
+![A stored conclusion replaced after the data changed](img/live-changed.jpg)
 
-The page is one HTML file with no build step (`src/shuttle/session/page.html`) served by
-`src/shuttle/session/web.py` from the standard library's HTTP server. It runs the same
-`Shell` as the terminal session, so the steps, the narration lines and the cost figures are
-the same ones. A Relate connection belongs to one thread and a Relate file admits one
-connection, so one worker thread owns the store and the memory and does the work; the HTTP
-threads only read a log of events, which the page polls. The browser sends five actions
-(next step, ask, why, correct, change the data) as JSON and never sends a statement. One
-question runs at a time. A failed start (no key, a rejected key, the memory file open
-elsewhere) is shown on the page as the same one line the terminal prints, and a failure in
-the middle of a question appears in the answers and leaves the session running.
+A click on a node opens what it holds. "Relate statements" opens the statements behind the
+current question: those run on the data, then per step those the memory graph ran. The page
+is light by default; the button at the top right switches to a dark theme.
+
+The page is one HTML file with no build step (`src/shuttle/session/page.html`): vanilla
+JavaScript and SVG, with its own layout code, and nothing loaded from the network. It is
+served by `src/shuttle/session/web.py` from the standard library's HTTP server and runs the
+same `Shell` as the terminal session. A Relate connection belongs to one thread and a Relate
+file admits one connection, so one worker thread owns the store and the memory and does the
+work, including the reads of the memory graph; the HTTP threads only read a log of events,
+which the page polls. The browser sends six actions (next step, a step by number, ask, why,
+correct, change the data) as JSON and never sends a statement. One question runs at a time.
+A failed start (no key, a rejected key, the memory file open elsewhere) is shown on the page
+as the same one line the terminal prints, and a failure in the middle of a question appears
+with the question and leaves the session running.
+
+The page has no box for a correction in your own words; it runs the suggested one (step 6).
+`/correct TEXT` in the terminal session does that.
 
 ## What runs
 
@@ -87,7 +82,7 @@ the middle of a question appears in the answers and leaves the session running.
   prints the query, the first five rows, and what the memory did, and leaves out ids. The
   "answer" paragraph is the model's own text.
 - **Relate statements** are counted by a wrapper around the memory's connection
-  (`src/shuttle/graph/trace.py`). A step that searches an index or follows a path says so, and
+  (`src/shuttle/graph/trace.py`); statements on the data are recorded by the same module. A step that searches an index or follows a path says so, and
   `/relate N` prints that statement.
 
 ## What is prepared and what is not
@@ -360,7 +355,27 @@ rebuilt only when the state changes. The correction was asked for in a browser d
 now a box under the answer. The path behind an answer was drawn twice, in the answer and in
 the side panel; it is now drawn once.
 
+The page was rebuilt as two graphs on 2026-12-10 and driven again with real keys, from the
+development tree, in headless Chrome at 1440 by 900 (screenshots after every step) and
+watched in a Chrome window at 1280 wide. The screenshots were then read cold by a reviewer
+that had not seen the page; legends, the line from a question to the conclusion it was
+answered from, and the state after the last step were changed after that review:
+
+| Run | What was clicked | Result | Cost |
+| --- | --- | --- | --- |
+| 1 to 8 | The ten steps, eight times, the last on the final page | Done each time. Steps 2 and 5 from memory, step 8 from the stored conclusion. In the last run: 5.6 s and 2.7 s against 7.1 s and 6.7 s; 3.4 s against 10.1 s. The "Changed" mark in step 10 was missing in the first two runs (the page read the wrong key) and shown from the third. | $0.0117 to $0.0129 each |
+| 6 | The four example questions then offered, as support-agent | Three were worked out and stored. `How many tickets are open, by priority?` ended unverified and was taken off the page. | $0.0050 |
+| 7 | `--data ntsb`: the five steps | Done. Step 2 from memory (3.2 s against 5.1 s); step 5 from the stored conclusion (3.7 s against 13.9 s). | $0.0072 |
+| 8 | `--data ntsb` at 1280 wide: three example questions | Two were worked out and stored. `How many accidents happened in instrument weather?` ended unverified and was replaced. | $0.0044 |
+| 9 | `--data ntsb` on the final page: the five steps, then the example `Which aircraft makes appear most often?` | Step 1's query did not pass its check (stored as unverified), so step 2 was worked out again, not served from memory; the page shows the stored query dashed, "unverified". Step 5 came from the stored conclusion (4.1 s against 17.7 s). The example was worked out and stored. | $0.0105 |
+| 10 | `--data ntsb` once more: the same | Step 2 from memory (4.4 s against 5.2 s); step 5 from the stored conclusion (3.4 s against 18.3 s). The example was worked out and stored. | $0.0091 |
+
 ## Where it falls short
+
+- **The data graph shows what a statement names, not which records it read.** The labels and
+  relationship types are read from the statement's text. A query that names a label and
+  matches no record lights it all the same.
+- **The page cannot take a correction in your own words.** See above.
 
 - **A typed correction that changes what the question means ends up unverified.** The check
   compares the corrected query's rows with the original question. In run 3 of the page the

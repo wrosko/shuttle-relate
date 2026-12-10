@@ -297,6 +297,7 @@ def _web(
         "model": args.model,
         "decide_model": settings.decide_model,
         "about": tour.about if tour else str(store),
+        "data_title": tour.title if tour else "",
         "store_path": str(store),
         "memory_path": str(memory),
         "working_copy": dump is not None,

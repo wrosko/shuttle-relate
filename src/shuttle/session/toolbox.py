@@ -1,9 +1,10 @@
 """shuttle's MCP tools, called in this process for the session's agent.
 
 The server is the one `shuttle mcp` serves (teach mode, with the findings tools), built on a
-memory connection that keeps every statement it runs, so each `Step` carries the Relate
-statements behind it. Everything runs on the calling thread: Relate connections are bound to
-the thread that opened them.
+memory connection and a data connection that keep every statement they run, so each `Step`
+carries the Relate statements behind it: those on the memory graph and those on the data.
+Everything runs on the calling thread: Relate connections are bound to the thread that
+opened them.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from typing import Any, TypeVar
 
 from shuttle.errors import ProviderError
 from shuttle.graph import Ledger, connect
-from shuttle.graph.trace import Traced
+from shuttle.graph.trace import Statement, Traced, watch
 from shuttle.mcp_server import build_server
 from shuttle.pipeline import AskSettings, Graph, open_graph
 from shuttle.session.model import Step
@@ -54,14 +55,33 @@ class Toolbox:
         self._names = tools
         self._traced = Traced(connect(self.memory, read_only=False, create=True))
         self.ledger = Ledger(self._traced)
+        # called with (statement, the tool that ran it or "change") as each statement on the
+        # data finishes
+        self.on_data: Callable[[Statement, str], None] | None = None
+        self._tool = ""
         try:
             self.provider = provider_for(self.ledger)
-            self.graph: Graph = open_graph(self.store)
+            self.graph: Graph = self._open_data()
             self._loop = asyncio.new_event_loop()
             self._build()
         except BaseException:
             self.ledger.close()
             raise
+
+    def _open_data(self) -> Graph:
+        """The data, read-only. Its schema is read first; what runs after that is traced."""
+        graph = open_graph(self.store)
+        self._data = watch(graph.conn, self._ran_on_data)
+        return graph
+
+    def _ran_on_data(self, statement: Statement) -> None:
+        if self.on_data is not None:
+            self.on_data(statement, self._tool)
+
+    @property
+    def memory_conn(self) -> Any:
+        """The memory's connection without the trace, for reads that are not part of a step."""
+        return self._traced._conn
 
     def _build(self) -> None:
         self._server = build_server(
@@ -99,6 +119,8 @@ class Toolbox:
             args["caller"] = who
         before = self.spend()
         self._traced.take()
+        self._data.take()
+        self._tool = name
         started = time.perf_counter()
         data: dict[str, Any] | None = None
         try:
@@ -107,6 +129,8 @@ class Toolbox:
             error = bool(getattr(result, "is_error", False))
         except Exception as exc:  # the agent's to handle, not a crash
             text, error = f"Error: {' '.join(str(exc).split())}", True
+        finally:
+            self._tool = ""
         finished = time.perf_counter()
         if error and account_problem(text):
             line = text.removeprefix("Error: ").removeprefix(f"Error executing tool {name}: ")
@@ -133,6 +157,7 @@ class Toolbox:
             seconds=finished - started,
             at=finished - since if since else 0.0,
             statements=tuple(self._traced.take()),
+            data_statements=tuple(self._data.take()),
             judgment_usd=after[0] - before[0],
             judgments=after[1] - before[1],
         )
@@ -143,12 +168,15 @@ class Toolbox:
         self.graph.conn.close()
         try:
             conn = connect(self.store, read_only=False)
+            self._tool = "change"
             try:
+                watch(conn, self._ran_on_data)
                 return write(conn)
             finally:
+                self._tool = ""
                 conn.close()
         finally:
-            self.graph = open_graph(self.store)
+            self.graph = self._open_data()
             self._build()
 
     def close(self) -> None:

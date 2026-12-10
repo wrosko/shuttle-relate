@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -28,6 +29,9 @@ class Statement:
     text: str
     ms: float
     params: tuple[str, ...] = ()
+    # the short string values among the parameters, as (name, value): ids, labels, names.
+    # Long values (texts, vectors) are left out.
+    values: tuple[tuple[str, str], ...] = ()
 
     @property
     def writes(self) -> bool:
@@ -65,22 +69,44 @@ def headline(statements: list[Statement] | tuple[Statement, ...]) -> list[Statem
     return sorted(picked, key=lambda s: (-len(s.features), -len(s.text)))
 
 
-class Traced:
-    """A Relate connection that remembers what was run through `execute`."""
+VALUE_CHARS = 80  # a parameter value longer than this is text, not an id or a name
 
-    def __init__(self, conn: Any):
+
+def _short_values(params: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (name, value)
+        for name, value in sorted(params.items())
+        if isinstance(value, str) and 0 < len(value) <= VALUE_CHARS
+    )
+
+
+class Traced:
+    """A Relate connection that remembers what was run through `execute`. `on_statement`,
+    when set, is called with each statement as it finishes."""
+
+    def __init__(self, conn: Any, on_statement: Callable[[Statement], None] | None = None):
         self._conn = conn
         self.log: list[Statement] = []
+        self.on_statement = on_statement
+
+    def _ran(self, statement: str, args: tuple[Any, ...], started: float) -> None:
+        params = args[0] if args and isinstance(args[0], dict) else {}
+        ran = Statement(
+            statement,
+            (time.perf_counter() - started) * 1000,
+            tuple(sorted(params)),
+            _short_values(params),
+        )
+        self.log.append(ran)
+        if self.on_statement is not None:
+            self.on_statement(ran)
 
     def execute(self, statement: str, *args: Any, **kwargs: Any) -> Any:
         started = time.perf_counter()
         try:
             return self._conn.execute(statement, *args, **kwargs)
         finally:
-            params = args[0] if args and isinstance(args[0], dict) else {}
-            self.log.append(
-                Statement(statement, (time.perf_counter() - started) * 1000, tuple(sorted(params)))
-            )
+            self._ran(statement, args, started)
 
     def take(self) -> list[Statement]:
         """The statements since the last `take`."""
@@ -89,3 +115,52 @@ class Traced:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._conn, name)
+
+
+class Watch:
+    """The statements run on a connection that `watch` instrumented."""
+
+    def __init__(self, on_statement: Callable[[Statement], None] | None = None):
+        self.log: list[Statement] = []
+        self.on_statement = on_statement
+
+    def ran(self, statement: str, params: Any, started: float) -> None:
+        params = params if isinstance(params, dict) else {}
+        ran = Statement(
+            statement,
+            (time.perf_counter() - started) * 1000,
+            tuple(sorted(params)),
+            _short_values(params),
+        )
+        self.log.append(ran)
+        if self.on_statement is not None:
+            self.on_statement(ran)
+
+    def take(self) -> list[Statement]:
+        taken, self.log = self.log, []
+        return taken
+
+
+def watch(conn: Any, on_statement: Callable[[Statement], None] | None = None) -> Watch:
+    """Keep every statement run on `conn`, through `execute` or through a cursor, without
+    wrapping it: the connection stays a Relate connection for code that checks its type. Each
+    cursor the connection hands out reports what it executes."""
+    seen = Watch(on_statement)
+    make_cursor = conn.cursor
+
+    def cursor(*args: Any, **kwargs: Any) -> Any:
+        made = make_cursor(*args, **kwargs)
+        execute = made.execute
+
+        def traced(statement: str, params: Any = None, *rest: Any, **more: Any) -> Any:
+            started = time.perf_counter()
+            try:
+                return execute(statement, params, *rest, **more)
+            finally:
+                seen.ran(statement, params, started)
+
+        made.execute = traced
+        return made
+
+    conn.cursor = cursor
+    return seen

@@ -26,6 +26,7 @@ class Step:
     seconds: float = 0.0
     at: float = 0.0  # seconds since the question was asked, when the call returned
     statements: tuple[Statement, ...] = ()  # run on the memory graph during the call
+    data_statements: tuple[Statement, ...] = ()  # run on the data during the call
     judgment_usd: float = 0.0  # what shuttle's decision model cost during the call
     judgments: int = 0
 
@@ -119,4 +120,7 @@ class Tour:
     about: str  # one line on the data
     steps: tuple[TourStep, ...]
     change: Change | None = None
+    title: str = ""  # what the page calls the data: "the company's data"
     more: tuple[str, ...] = ()  # other questions that work on this data, offered on the page
+    # (a heading of `TourStep.shows`, one short line on what to watch on the page) pairs
+    watch: tuple[tuple[str, str], ...] = ()

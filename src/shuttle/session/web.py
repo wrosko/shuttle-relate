@@ -2,7 +2,10 @@
 
 The same session as the terminal one (`shell.Shell`): the same agent loop, toolbox, suggested
 steps and commands. What the terminal prints as lines is sent to the page as events, and the
-page polls for them. One worker thread owns the toolbox, because a Relate connection belongs
+page polls for them. The page draws two graphs from three kinds of event: every statement
+that runs on the data, as the labels and relationships it names (`data`); what each step
+added to, changed in and read from the memory graph (`memory`); and the tool call itself
+(`step`). One worker thread owns the toolbox, because a Relate connection belongs
 to the thread that opened it and a file admits one connection; HTTP threads only read the
 event log and queue work.
 
@@ -23,7 +26,7 @@ from urllib.parse import parse_qs, urlparse
 
 from shuttle.errors import ShuttleError
 from shuttle.graph import live
-from shuttle.session import narrate
+from shuttle.session import graphview, narrate
 from shuttle.session.model import Exchange, Step
 from shuttle.session.shell import Shell
 
@@ -32,7 +35,8 @@ PORT = 8766
 PAGE = "page.html"
 ROWS_SHOWN = 8
 SAID = {"why": "why this answer", "correct": "a correction", "change": "a change to the data"}
-ACTIONS = ("next", "ask", "why", "correct", "change")
+ACTIONS = ("next", "step", "ask", "why", "correct", "change")
+EXAMPLES = 3
 LOCAL = ("127.0.0.1", "localhost")
 
 
@@ -59,6 +63,8 @@ def step_event(n: int, step: Step) -> dict[str, Any]:
         event["row_count"] = int(data.get("row_count", len(data["rows"])))
     event["lines"] = detail
     event["relate"] = relate_event(step)
+    if data.get("answer_id"):
+        event["answer_id"] = str(data["answer_id"])
     return event
 
 
@@ -66,7 +72,8 @@ def relate_event(step: Step) -> dict[str, Any]:
     return {
         "note": narrate.relate_note(step.statements),
         "count": len(step.statements),
-        "lines": narrate.relate_lines(step.statements, limit=1),
+        "ms": round(sum(s.ms for s in step.statements)),
+        "lines": narrate.relate_lines(step.statements, limit=2),
     }
 
 
@@ -120,6 +127,33 @@ class WebShell(Shell):
         self._lines: list[str] = []
         kwargs["out"] = self._lines.append
         super().__init__(*args, **kwargs)
+        self.done: list[int] = []  # the suggested steps that were run, by index
+        self._asking = ""
+        self._graph: dict[str, Any] = {}  # the memory graph as the page has it
+        self.toolbox.on_data = self._ran_on_data
+        self.memory_event(start=True)
+
+    def _ran_on_data(self, statement: Any, tool: str) -> None:
+        """A statement finished on the data: the page lights up what it names."""
+        self.emit(graphview.data_event(statement, tool, self.toolbox.graph.schema))
+
+    def memory_event(self, step: Step | None = None, *, who: str = "", start: bool = False) -> None:
+        """Read the memory graph and send what changed since the last time, with what `step`
+        read from it. One event per step, also when the step left the graph as it was."""
+        graph = live.memory_graph(self.toolbox.memory_conn)
+        event = graphview.memory_diff(self._graph, graph)
+        self._graph = graph
+        added = [n["id"] for n in event["add_nodes"]]
+        read: list[str] = []
+        if step is not None:
+            read = graphview.read_ids(step, who, (n["id"] for n in graph["nodes"]), added)
+            event |= {
+                "tool": step.tool,
+                "used": graphview.used_ids(step, read, graph["edges"]),
+                "flagged": graphview.changed_findings(step),
+            }
+        if start or step is not None:
+            self.emit({"t": "memory", "start": start, "read": read} | event)
 
     def flush(self) -> None:
         """Send what the session printed as plain lines since the last event."""
@@ -137,21 +171,39 @@ class WebShell(Shell):
         if self.next_step >= len(steps):
             self.emit({"t": "text", "lines": ["No suggested step left."]})
             return True
-        step = steps[self.next_step]
-        self.next_step += 1
-        self.emit({"t": "intro", "n": self.next_step, "of": len(steps), "text": step.look_for})
-        self.run_step(step)
+        self.run_index(self.next_step)
         return True
+
+    def run_index(self, index: int) -> None:
+        """Run one suggested step, the next one or any other. The next step is then the
+        first one that has not been run."""
+        steps = self.tour.steps if self.tour else ()
+        step = steps[index]
+        if index not in self.done:
+            self.done.append(index)
+        self.next_step = next((i for i in range(len(steps)) if i not in self.done), len(steps))
+        self.emit({"t": "intro", "n": index + 1, "of": len(steps), "kind": step.kind})
+        self.run_step(step)
 
     def show_question(self, who: str, question: str) -> None:
         self.flush()
+        self._asking = who
         self.emit({"t": "question", "who": who, "text": question})
+
+    def do_change(self, statement: str = "") -> None:
+        """The terminal's lines about the change, sent as one event."""
+        self.flush()
+        super().do_change(statement)
+        lines = [line.strip() for line in self._lines if line.strip()]
+        del self._lines[:]
+        self.emit({"t": "change", "lines": lines, "applied": self.working_copy})
 
     def _show(self, event: tuple[str, Any]) -> None:
         kind, payload = event
         if kind == "step":
             self.steps.append(payload)
             self.emit(step_event(len(self.steps), payload))
+            self.memory_event(payload, who=self._asking)
         elif kind == "says":
             self.emit({"t": "says", "text": payload})
         elif kind == "reminded":
@@ -187,6 +239,7 @@ class WebShell(Shell):
         )
 
     def show_why(self, step: Step) -> None:
+        self.memory_event(step)  # the path it read, before the event that closes the command
         self.emit(
             {
                 "t": "why",
@@ -216,7 +269,10 @@ class WebSession:
 
         def job() -> None:
             self.shell = build(self.emit)
-            self.facts["shape"] = shape(self.shell.toolbox.graph.schema)
+            schema = self.shell.toolbox.graph.schema
+            self.facts["shape"] = shape(schema)
+            self.facts["schema"] = graphview.schema_view(schema)
+            self.facts["examples"] = examples(self.shell.tour, schema)
             self._snapshot("")
 
         try:
@@ -236,6 +292,10 @@ class WebSession:
             return f"unknown action {action!r}"
         if action == "ask" and not text.strip():
             return "type a question first"
+        if action == "step":
+            steps = self.shell.tour.steps if self.shell.tour else ()
+            if not text.strip().isdigit() or not 1 <= int(text) <= len(steps):
+                return f"there is no suggested step {text.strip()!r}"
         with self._lock:
             if self.busy:
                 return "the agent is still working on the last request"
@@ -262,6 +322,10 @@ class WebSession:
                     step = steps[shell.next_step]
                     label = f"{step.who}: {step.text}" if step.kind == "ask" else SAID[step.kind]
                 shell.advance()
+            elif action == "step":
+                step = shell.tour.steps[int(text) - 1]
+                label = f"{step.who}: {step.text}" if step.kind == "ask" else SAID[step.kind]
+                shell.run_index(int(text) - 1)
             elif action == "ask":
                 shell.who = who.split()[0] if who else shell.who
                 label = f"{shell.who}: {text}"
@@ -275,6 +339,7 @@ class WebSession:
             elif action == "change":
                 label = SAID["change"]
                 shell.do_change("")
+                self.facts["schema"] = graphview.schema_view(shell.toolbox.graph.schema)
         except ShuttleError as error:
             self.emit({"t": "error", "text": str(error)})
         except Exception as error:  # the page must hear about it; the server goes on
@@ -349,6 +414,7 @@ class WebSession:
                 "budget": shell.budget_usd,
                 "questions": len(shell.exchanges),
                 "next_step": shell.next_step,
+                "done": sorted(shell.done),
                 "steps": [
                     {
                         "kind": s.kind,
@@ -359,6 +425,7 @@ class WebSession:
                     }
                     for s in steps
                 ],
+                "watch": dict(shell.tour.watch) if shell.tour else {},
                 "more": list(shell.tour.more) if shell.tour else [],
                 "can_why": last is not None,
                 "can_correct": shell._last_answered(stored=True) is not None,
@@ -393,6 +460,22 @@ def shape(schema: Any, limit: int = 14) -> dict[str, Any]:
         "more_things": max(len(things) - limit, 0),
         "more_links": max(len(links) - limit, 0),
     }
+
+
+def examples(tour: Any, schema: Any, limit: int = EXAMPLES) -> list[str]:
+    """A few questions this data can answer, for the page to offer: the tour's own, then
+    counts read off the schema (a label, and a label split by a field with few values)."""
+    out = list(tour.more) if tour else []
+    for node in sorted(schema.nodes, key=lambda n: (-n.count, n.label)):
+        if len(out) >= limit:
+            break
+        split = next((p.name for p in node.properties if p.values_complete and p.values), "")
+        out.append(
+            f"How many {node.label} nodes are there for each {split}?"
+            if split
+            else f"How many {node.label} nodes are there?"
+        )
+    return out[:limit]
 
 
 def page() -> bytes:
