@@ -298,18 +298,30 @@ narration and commands with a scripted agent and a scripted decision provider.
 
 ### The page
 
-The page was driven in Chrome on 2026-12-09 with real keys, during development (the runs from
-a fresh clone are in the table that follows):
+The page was driven in Chrome on 2026-12-09 with real keys. First, from a fresh clone of
+`main` (`git clone`, `uv sync`, `uv run shuttle try --web`):
+
+| Run | What was clicked | Result | Cost |
+| --- | --- | --- | --- |
+| 1 | The ten steps | Done. Steps 2 and 5 from memory (4.4 s and 3.2 s against 7.2 s and 9.6 s); step 8 from the stored conclusion (7.2 s against 19.2 s). In step 7 the agent was reminded once to store its conclusion. | $0.0140 |
+| 2 | `--fresh`, same clone. Steps 1 and 2; `and which of them are in EMEA?` typed as finance-agent; steps 3 to 10; the button `How many customers are on each plan tier?`; the same in other words, typed, as `another-agent`; "Why this answer" | Done. The follow-up was worked out and stored. Step 5 from memory (3.5 s against 7.2 s), step 8 from the conclusion (4.3 s against 16.0 s), one reminder in step 7. The typed rewording came from memory (3.1 s against 7.1 s), and its path showed the judgment that matched it. | $0.0168 (11 questions) |
+| 3 | `--data ntsb`: the five steps | Done. Step 2 from memory (4.2 s against 6.9 s); step 5 from the stored conclusion (4.0 s; the investigation took 17.3 s, with one reminder). | $0.0069 |
+
+The reminder in the investigation step fired in all three of these runs. It is shown on the
+page when it happens.
+
+Before that, during development:
 
 | Run | What was clicked | Result | Cost |
 | --- | --- | --- | --- |
 | 1 | The ten steps; then the button `How many customers are on each plan tier?`; then the same in other words, typed, as `another-agent` | Done. The typed rewording came from memory (3.7 s against 6.5 s). | not recorded |
-| 2 | The ten steps, from a fresh memory | Done. No reminder. Steps 2 and 5 from memory (3.8 s and 4.7 s against 7.3 s and 6.9 s); step 8 from the stored conclusion (4.3 s against 13.4 s). | $0.0124 |
+| 2 | The ten steps, from a fresh memory | Done. Steps 2 and 5 from memory (3.8 s and 4.7 s against 7.3 s and 6.9 s); step 8 from the stored conclusion (4.3 s against 13.4 s). | $0.0124 |
 | 3 | Step 1; "Ask the same as finance-agent"; "Why this answer"; the other nine steps; `Which services had the most incidents?` typed as `ops-agent`; then a correction typed into the box under that answer | Done. The correction (`count only incidents of the highest severity`) replaced the stored query and recomputed the one answer that used it; the check of the new rows against the original question did not pass (p=0.09), so the page shows the new query as "unverified, not served". | $0.0164 (11 questions) |
 | 4 | `--data ntsb`: the five steps | Done. Step 2 from memory (3.8 s against 7.0 s); step 5 from the stored conclusion (4.9 s; the investigation took 26.2 s). | $0.0088 |
 
 Failed starts were checked on the page as well: no key, a rejected key, and the memory file
-open in another `shuttle try`. Each shows one line and nothing else. A port already in use is
+open in another `shuttle try`. Each shows one line and nothing else (no key was checked again
+from the fresh clone). A port already in use is
 one line in the terminal before anything else is done.
 
 Three things were found and changed in these runs. The buttons were rebuilt on every poll, so
