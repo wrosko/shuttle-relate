@@ -235,6 +235,14 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--check", action="store_true", help="load in memory and verify only")
     command.add_argument("--dry-run", action="store_true", help="parse and checksum only")
 
+    command = store_commands.add_parser(
+        "query", help="run one read-only query on a store as it is; no memory, no model"
+    )
+    command.set_defaults(run=_store_query)
+    command.add_argument("store", help="the store to read (.rl), opened read-only")
+    command.add_argument("query", help="the query (quote it)")
+    command.add_argument("--params", default="{}", help="its parameters, as a JSON object")
+
     command = add(commands, "mcp", _mcp, "serve the tools to an AI agent over MCP (stdio)",
                   store=True, dry_run=False)  # fmt: skip
     cli_targets.add_sql(command)
@@ -610,6 +618,30 @@ def _store_dump(args: argparse.Namespace) -> None:
         if args.dry_run
         else f"wrote {out} ({out.stat().st_size / 1e6:.2f} MB)"
     )
+
+
+def _store_query(args: argparse.Namespace) -> None:
+    from shuttle.graph import records
+    from shuttle.graph.store import connect
+
+    store = Path(args.store)
+    if store.suffix != ".rl" or not store.exists():
+        raise ConfigError(f"store not found (a .rl file): {store}")
+    try:
+        params = json.loads(args.params)
+    except ValueError:
+        params = None
+    if not isinstance(params, dict):
+        raise ConfigError("--params must be a JSON object")
+    conn = connect(store, read_only=True)
+    try:
+        columns, rows, more = records.read(conn, args.query, params)
+    finally:
+        conn.close()
+    print("\t".join(columns))
+    for row in rows:
+        print("\t".join(json.dumps(v, ensure_ascii=False, default=str) for v in row))
+    print(f"({len(rows)} row{'' if len(rows) == 1 else 's'}{', more not shown' if more else ''})")
 
 
 def _store_load(args: argparse.Namespace) -> None:

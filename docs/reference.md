@@ -292,6 +292,7 @@ uv run shuttle demo generate --scale medium --dry-run                           
 uv run shuttle demo questions --store data/company.rl --out data/questions.jsonl
 uv run shuttle store dump data/company.rl --out results/company.jsonl.gz            # portable dump
 uv run shuttle store load results/company.jsonl.gz --out results/copy.rl [--check|--dry-run|--force]
+uv run shuttle store query data/company.rl 'MATCH (c:Customer) RETURN count(c)' [--params JSON]  # one read-only statement, rows as TSV
 uv run shuttle demo generate-sql --out data/finance.sqlite --force --dry-run
 uv run shuttle demo store-questions --store data/company.rl --sql data/finance.sqlite --dry-run
 ```

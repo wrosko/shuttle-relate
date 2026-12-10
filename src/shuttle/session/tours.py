@@ -12,7 +12,7 @@ from datetime import date
 from typing import Any
 
 from shuttle.graph import demo_change
-from shuttle.session.model import Change, Tour, TourStep
+from shuttle.session.model import Change, Edit, Tour, TourStep
 from shuttle.session.narrate import value
 
 COMPANY = Tour(
@@ -109,6 +109,7 @@ COMPANY = Tour(
         ),
     ),
     title="the company's data",
+    edit=Edit("pay_invoice", "Invoice", "Mark paid", field="status", done="paid"),
     change=Change(
         "pay_largest_overdue",
         "the customer with the largest overdue balance pays all of its overdue invoices",
@@ -298,6 +299,7 @@ RETAIL = Tour(
         ),
     ),
     title="the retail data",
+    edit=Edit("cancel_order", "Invoice", "Cancel order", prefix="C"),
     change=Change(
         "cancel_largest_order",
         "the customer with the most revenue cancels its most valuable order",
@@ -340,4 +342,26 @@ def _cancel_largest_order(conn: Any) -> str:
 CHANGES: dict[str, Callable[[Any], str]] = {
     "pay_largest_overdue": _pay_largest_overdue,
     "cancel_largest_order": _cancel_largest_order,
+}
+
+
+def _pay_invoice(conn: Any, key: str) -> str:
+    paid = demo_change.pay_invoice(conn, key, date.today().isoformat())
+    if paid is None:
+        return ""
+    return f"{paid['invoice']} marked paid ({value(float(paid['amount']))})"
+
+
+def _cancel_order(conn: Any, key: str) -> str:
+    done = demo_change.cancel_order(conn, key)
+    if done is None:
+        return ""
+    return f"order {done['order']} cancelled ({value(done['value'])}), as {done['cancellation']}"
+
+
+# name -> a function of an open, writable data connection and a record's key that applies the
+# edit and says what it did in a few words, or "" when there was nothing to do
+EDITS: dict[str, Callable[[Any, str], str]] = {
+    "pay_invoice": _pay_invoice,
+    "cancel_order": _cancel_order,
 }

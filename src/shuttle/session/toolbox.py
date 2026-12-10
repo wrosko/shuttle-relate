@@ -42,6 +42,9 @@ def account_problem(text: str) -> bool:
     return bool(_ACCOUNT.search(text or ""))
 
 
+QUIET = "records"  # the tool name of a read that is not reported
+
+
 class Toolbox:
     def __init__(
         self,
@@ -77,7 +80,7 @@ class Toolbox:
         return graph
 
     def _ran_on_data(self, statement: Statement) -> None:
-        if self.on_data is not None:
+        if self.on_data is not None and self._tool != QUIET:
             self.on_data(statement, self._tool)
 
     @property
@@ -182,6 +185,16 @@ class Toolbox:
             return data
         taught = {spec.name: spec.example for spec in record.parameters}
         return {**data, "stored_for": record.canonical_question, "taught_with": taught}
+
+    def read_data(self, read: Callable[[Any], T]) -> T:
+        """Run a read on the data that is no part of a step: a look at single records. It is
+        not reported as a statement of the session."""
+        self._tool = QUIET
+        try:
+            return read(self.graph.conn)
+        finally:
+            self._tool = ""
+            self._data.take()
 
     def change_data(self, write: Callable[[Any], T]) -> T:
         """Apply a change to the data store: close the read-only connection, open the file for

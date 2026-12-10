@@ -2200,3 +2200,402 @@ def test_a_small_budget_is_shown_as_it_is_and_no_call_starts_once_it_is_spent(to
 def test_try_dry_run_shows_a_small_budget_as_it_is(commits_path, tmp_path, capsys):
     assert main(args_for(tmp_path, "--dry-run", "--budget", "0.004")) == 0
     assert "the session stops at $0.004." in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------------------ records on the page
+
+
+def test_figures_count_what_one_question_took():
+    from shuttle.session import web
+    from shuttle.session.model import Exchange
+
+    lookup = Statement("MATCH (n:$($label)) WHERE n[$field] = $v RETURN n", 1.0)
+    query = Statement("MATCH (f:File) RETURN f.path", 2.0)
+    write = Statement("CREATE (:Question {text: $t})", 1.0)
+    exchange = Exchange(
+        "agent-a",
+        FILES,
+        steps=[
+            Step("ask", {}, {}, data_statements=(lookup, lookup), statements=(write,), judgments=2),
+            Step("run", {}, {}, data_statements=(query,), statements=(write, write)),
+            Step("run", {}, {}, data_statements=(query,), judgments=1),
+            Step("remember", {}, {}),
+        ],
+        seconds=3.14159,
+        turns=4,
+    )
+    assert web.figures(exchange) == {
+        "statements": 4,
+        "lookups": 2,
+        "queries": 2,
+        "tools": {"ask": 1, "run": 2, "remember": 1},
+        "turns": 4,
+        "judgments": 3,
+        "memory_statements": 3,
+        "seconds": pytest.approx(3.1),
+    }
+    empty = web.figures(Exchange("agent-a", FILES))
+    assert empty["statements"] == 0 and empty["tools"] == {} and empty["turns"] == 0
+
+
+def test_rows_changed_says_which_rows_differ_by_their_first_value():
+    from shuttle.session import web
+
+    columns = ["customer", "owed"]
+    was = [["Acme", 500.0], ["Birch", 100.0], ["Cedar", 7]]
+    assert web.rows_changed(columns, was, [list(r) for r in was]) is None
+    now = [["Birch", 100.0], ["Cedar", 9], ["Dune", 1.5]]
+    differ = web.rows_changed(columns, was, now)
+    assert differ["columns"] == columns and differ["count"] == 3
+    assert differ["rows"] == [
+        {"key": "Acme", "was": ["Acme", "500.00"], "now": None},
+        {"key": "Cedar", "was": ["Cedar", "7"], "now": ["Cedar", "9"]},
+        {"key": "Dune", "was": None, "now": ["Dune", "1.50"]},
+    ]
+    # at most CHANGED_SHOWN rows are sent; the count is all of them
+    many = web.rows_changed(["n"], [], [[i] for i in range(web.CHANGED_SHOWN + 3)])
+    assert many["count"] == web.CHANGED_SHOWN + 3 and len(many["rows"]) == web.CHANGED_SHOWN
+    # a row order that changes is a change of the list, but no row differs
+    assert web.rows_changed(columns, was, list(reversed(was))) == {
+        "columns": columns, "count": 0, "rows": []
+    }  # fmt: skip
+
+
+def test_the_command_for_a_query_runs_it_as_written_in_a_shell(tmp_path):
+    import shlex
+
+    from shuttle.session import web
+
+    store = tmp_path / "my data" / "it's.rl"
+    query = "MATCH (a:Author {handle: 'ada'}) WHERE a.x <> \"y\" AND $n > 1 RETURN a.handle"
+    params = {"n": 2, "who": "O'Brien $HOME", "on": dt.date(2024, 1, 5)}
+    said = web.command(store, query, params)
+    assert said.startswith("uv run shuttle store query ")
+    words = shlex.split(said)
+    assert words[:5] == ["uv", "run", "shuttle", "store", "query"]
+    assert words[5:7] == [str(store), query] and words[7] == "--params"
+    assert json.loads(words[8]) == {"n": 2, "who": "O'Brien $HOME", "on": "2024-01-05"}
+    assert shlex.split(web.command(store, query, {})) == [*words[:5], str(store), query]
+
+
+def test_a_look_at_records_is_not_a_statement_of_the_session(toolbox):
+    from shuttle.graph import records
+
+    seen = []
+    toolbox.on_data = lambda statement, tool: seen.append((tool, statement.text))
+    found = toolbox.read_data(lambda conn: records.sample(conn, "File"))
+    assert found["count"] == 3 and seen == []
+    step = toolbox.call("run", {"query": FILES_QUERY})
+    assert step.data["rows"] == [["src/app.py"], ["src/db.py"]]
+    assert [s.text for s in step.data_statements] == [FILES_QUERY]
+    assert seen == [("run", FILES_QUERY)]
+    # a read that fails is not reported either, and the next step is clean
+    with pytest.raises(StoreError):
+        toolbox.read_data(lambda conn: records.read(conn, "CREATE (:File)", {}))
+    assert toolbox.call("run", {"query": FILES_QUERY}).data_statements[0].text == FILES_QUERY
+    assert len(seen) == 2
+
+
+def test_the_page_is_told_what_a_question_took_and_what_a_reuse_saved(
+    commits_path, tmp_path, capsys
+):
+    """The closing of a question carries its figures and, when it was answered from the
+    memory, the stored query with the figures of the question that taught it; a step with a
+    query carries the command that runs it on the data file, not the raw query."""
+    import shlex
+
+    agent = Agent(
+        *teach_files(),
+        [use("ask", question=PARAPHRASE)],
+        [say("Two files.")],
+    )
+    tour = Tour(
+        "commits",
+        "a test",
+        (
+            TourStep("ask", FILES, "agent-a", shows="A question worked out for the first time"),
+            TourStep("why", shows="Some longer heading here"),
+            TourStep("why"),
+        ),
+    )
+    session = web_session(commits_path, tmp_path, agent, tour)
+    try:
+        assert [s["short"] for s in session.state()["steps"]] == [
+            "First ask", "Some longer", ""
+        ]  # fmt: skip
+        session.do("ask", "agent-a", FILES)
+        first = wait(session)
+        steps = [e for e in first["events"] if e["t"] == "step"]
+        assert all("raw" not in e for e in steps)
+        ran = next(e for e in steps if e["tool"] == "run")
+        assert shlex.split(ran["command"]) == [
+            "uv", "run", "shuttle", "store", "query", str(commits_path), FILES_QUERY
+        ]  # fmt: skip
+        assert all("command" not in e for e in steps if "query" not in e)
+        closing = first["events"][-1]
+        assert closing["t"] == "closing" and closing["source"] == WORKED_OUT
+        assert closing["match"] is None and closing["rows_changed"] is None
+        assert closing["answer_id"] == ran["answer_id"]
+        taught = closing["figures"]
+        assert taught["tools"] == {"ask": 1, "find": 1, "run": 1, "remember": 1}
+        assert taught["turns"] == 4 and taught["queries"] >= 1
+        assert taught["statements"] == taught["lookups"] + taught["queries"]
+        assert taught["memory_statements"] > 0 and taught["seconds"] >= 0
+
+        session.do("ask", "agent-b", PARAPHRASE)
+        second = wait(session)
+        events = session.state(after=first["next"])["events"]
+        served = next(e for e in events if e["t"] == "step" and e["tool"] == "ask")
+        assert "raw" not in served and served["command"].startswith("uv run shuttle store query ")
+        words = shlex.split(served["command"])
+        assert words[5] == str(commits_path) and words[6].startswith("MATCH")
+        # a stored query takes its values as parameters
+        assert words[7] == "--params" and list(json.loads(words[8]).values()) == ["ada"]
+        assert list(served["params"].values()) == ["ada"]
+        closing = events[-1]
+        assert closing["t"] == "closing" and closing["source"] == FROM_MEMORY
+        (item,) = second["shelf"]
+        match = closing["match"]
+        assert match["id"] == item["id"] and match["kind"] == "query"
+        assert match["taught"] == taught and match["now"] == closing["figures"]
+        assert closing["figures"]["tools"] == {"ask": 1} and closing["figures"]["turns"] == 2
+        assert closing["answer_id"] == served["answer_id"] != ran["answer_id"]
+        assert closing["rows_changed"] is None  # the data did not change in between
+
+        # the records of a label, and those behind a row of an answer
+        files = session.look("label", label="File")
+        assert files["label"] == "File" and files["count"] == 3 and files["edit"] is None
+        assert {r["all"]["path"] for r in files["records"]} <= {
+            "src/app.py", "src/db.py", "README.md"
+        }  # fmt: skip
+        assert session.look("label", label="Nope") == {"error": "no label 'Nope' in this data"}
+        behind = session.look("row", answer=ran["answer_id"], row=0)
+        assert behind["kind"] == "one" and behind["label"] == "File"
+        assert behind["record"]["all"]["path"] == "src/app.py"
+        assert behind["of"] == "Commit" and [r["all"]["sha"] for r in behind["records"]] == ["c1"]
+        assert behind["row"] == [["path", "src/app.py"]] and behind["edit"] is None
+        again = session.look("row", answer=served["answer_id"], row=1)
+        assert again["kind"] == "one" and again["record"]["all"]["path"] == "src/db.py"
+        kept = ran["answer_id"]
+        for asked in (
+            {"answer": "nope", "row": 0},
+            {"answer": kept, "row": 2},
+            {"answer": kept, "row": "0"},
+            {"answer": kept},
+        ):
+            assert session.look("row", **asked) == {"error": "that row is not kept"}
+        # the look reads nothing that the page is told about as a step of the session
+        assert session.state(after=second["next"])["events"] == []
+
+        # while a question runs, nothing is read
+        with session._lock:
+            session.busy = True
+        try:
+            assert session.look("label", label="File") == {"busy": True}
+            assert session.look("row", answer=ran["answer_id"], row=0) == {"busy": True}
+        finally:
+            with session._lock:
+                session.busy = False
+        assert session.look("label", label="File")["count"] == 3
+    finally:
+        session.close()
+    # the command a step carries runs on the data file once the session has let it go
+    capsys.readouterr()
+    for said in (ran["command"], served["command"]):
+        assert main(shlex.split(said)[3:]) == 0
+        assert capsys.readouterr().out.splitlines() == [
+            "path", '"src/app.py"', '"src/db.py"', "(2 rows)"
+        ]  # fmt: skip
+    from shuttle.session.web import WebSession
+
+    failed = WebSession(error="no key")
+    assert failed.look("label", label="File") == {"error": "no key"}
+    failed.close()
+
+
+COMPANY_DATA = """
+CREATE (a:Customer {name: 'Acme'})-[:HAS_SUBSCRIPTION]->(s:Subscription {plan: 'basic'}),
+       (s)-[:HAS_INVOICE]->(:Invoice {id: 'INV-1', status: 'overdue', amount: 300.0}),
+       (s)-[:HAS_INVOICE]->(:Invoice {id: 'INV-2', status: 'overdue', amount: 200.0}),
+       (s)-[:HAS_INVOICE]->(:Invoice {id: 'INV-3', status: 'paid', amount: 900.0})
+"""
+UNPAID = "Which invoices are overdue?"
+UNPAID_QUERY = (
+    "MATCH (i:Invoice {status: 'overdue'}) RETURN i.id AS invoice, i.amount AS amount "
+    "ORDER BY invoice"
+)
+
+
+def company_session(tmp_path, agent, working_copy=True, name="company.rl"):
+    from shuttle.session import web
+    from shuttle.session.model import Edit
+
+    path = tmp_path / name
+    conn = relate.connect(database=str(path))
+    conn.execute(COMPANY_DATA)
+    conn.close()
+    tour = Tour(
+        "company",
+        "a test",
+        (),
+        edit=Edit("pay_invoice", "Invoice", "Mark paid", field="status", done="paid"),
+    )
+    session = web.WebSession(facts={"model": "scripted"})
+    session.open(
+        lambda emit: web.WebShell(
+            Toolbox(path, tmp_path / f"memory-{name}", lambda ledger: FakeProvider(decide)),
+            agent,
+            tour=tour,
+            emit=emit,
+            working_copy=working_copy,
+        )
+    )
+    return session
+
+
+def test_an_edit_on_the_page_changes_one_record_of_the_working_copy(tmp_path):
+    session = company_session(tmp_path, Agent())
+    try:
+        start = session.state()
+        offered = {"label": "Invoice", "says": "Mark paid", "field": "status", "done": "paid",
+                   "prefix": ""}  # fmt: skip
+        invoices = session.look("label", label="Invoice")
+        assert invoices["count"] == 3 and invoices["edit"] == offered
+        assert session.do("edit", "", "INV-1") == ""
+        done = wait(session)
+        events = session.state(after=start["next"])["events"]
+        assert events[0] == {"t": "intro", "n": 0, "of": 0, "kind": "edit"}
+        writes = [e for e in events if e["t"] == "data"]
+        assert writes and all(e["tool"] == "change" for e in writes)
+        assert any(e["kind"] == "write" and e["written"] == ["Invoice"] for e in writes)
+        said = [e for e in events if e["t"] == "change"]
+        assert said == [
+            {
+                "t": "change",
+                "lines": ["INV-1 marked paid (300.00)"],
+                "applied": True,
+                "edit": {"label": "Invoice", "key": "INV-1"},
+            }
+        ]
+        paid = session.look("label", label="Invoice")
+        status = {r["all"]["id"]: r["all"]["status"] for r in paid["records"]}
+        assert status["INV-1"] == "paid" and status["INV-2"] == "overdue"
+        assert paid["edit"] == offered
+
+        # a second time there is nothing to change, and it says so
+        session.do("edit", "", "INV-1")
+        wait(session)
+        again = session.state(after=done["next"])["events"]
+        assert again[-1] == {
+            "t": "change",
+            "lines": ["Invoice INV-1: nothing to change"],
+            "applied": False,
+            "edit": {"label": "Invoice", "key": "INV-1"},
+        }
+        assert not [e for e in again if e["t"] == "error"]
+    finally:
+        session.close()
+
+
+def test_an_edit_without_a_working_copy_changes_nothing(tmp_path):
+    session = company_session(tmp_path, Agent(), working_copy=False)
+    try:
+        start = session.state()
+        assert session.look("label", label="Invoice")["edit"] is None
+        session.do("edit", "", "INV-1")
+        wait(session)
+        events = session.state(after=start["next"])["events"]
+        assert [e["t"] for e in events] == ["intro", "change"]
+        assert events[-1] == {"t": "change", "lines": ["This data is read-only here."],
+                              "applied": False}  # fmt: skip
+        status = {r["all"]["id"]: r["all"]["status"] for r in session.look(
+            "label", label="Invoice")["records"]}  # fmt: skip
+        assert status["INV-1"] == "overdue"
+    finally:
+        session.close()
+
+
+def test_a_stored_query_served_after_an_edit_says_which_rows_changed_and_why(tmp_path):
+    agent = Agent(
+        [use("run", query=UNPAID_QUERY, question=UNPAID)],
+        lambda m: [use("remember", answer_id=result_of(m)["answer_id"])],
+        [say("INV-1 and INV-2.")],
+        [use("ask", question=UNPAID)],
+        [say("Still two.")],
+        [use("ask", question=UNPAID)],
+        [say("Now one.")],
+    )
+    session = company_session(tmp_path, agent)
+    try:
+        session.do("ask", "agent-a", UNPAID)
+        taught = wait(session)
+        assert taught["events"][-1]["rows_changed"] is None
+        # served again with the data as it was: nothing to compare
+        session.do("ask", "agent-b", UNPAID)
+        served = wait(session)
+        closing = session.state(after=taught["next"])["events"][-1]
+        assert closing["source"] == FROM_MEMORY and closing["rows_changed"] is None
+        session.do("edit", "", "INV-1")
+        edited = wait(session)
+        session.do("ask", "agent-c", UNPAID)
+        wait(session)
+        events = session.state(after=edited["next"])["events"]
+        closing = events[-1]
+        assert closing["t"] == "closing" and closing["source"] == FROM_MEMORY
+        assert closing["rows_changed"] == {
+            "columns": ["invoice", "amount"],
+            "count": 1,
+            "rows": [{"key": "INV-1", "was": ["INV-1", "300.00"], "now": None}],
+            "because": ["INV-1 marked paid (300.00)"],
+        }
+        assert served["next"] < edited["next"]
+    finally:
+        session.close()
+
+
+def test_the_page_server_serves_records_and_the_records_behind_a_row(commits_path, tmp_path):
+    import threading
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    from shuttle.session import web
+
+    def call(server, path, body=None, headers=None):
+        url = f"http://127.0.0.1:{server.server_address[1]}{path}"
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(url, data=data, headers=headers or {})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as reply:
+                return reply.status, json.loads(reply.read())
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read())
+
+    session = web_session(commits_path, tmp_path, Agent(*teach_files()))
+    server = web.make_server(session, 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    json_type = {"Content-Type": "application/json"}
+    try:
+        status, files = call(server, "/api/records?label=File")
+        assert status == 200 and files["label"] == "File" and files["count"] == 3
+        status, said = call(server, "/api/records?label=" + urllib.parse.quote("No such"))
+        assert status == 200 and said == {"error": "no label 'No such' in this data"}
+        assert call(server, "/api/records?label=File", headers={"Host": "evil.example"})[0] == 403
+
+        session.do("ask", "agent-a", FILES)
+        state = wait(session)
+        answer = state["events"][-1]["answer_id"]
+        status, behind = call(server, "/api/behind", {"answer": answer, "row": 1}, json_type)
+        assert status == 200 and behind["kind"] == "one"
+        assert behind["record"]["all"]["path"] == "src/db.py"
+        assert behind["row"] == [["path", "src/db.py"]]
+        status, said = call(server, "/api/behind", {"answer": "nope", "row": 0}, json_type)
+        assert status == 200 and said == {"error": "that row is not kept"}
+        plain = {"Content-Type": "text/plain"}
+        assert call(server, "/api/behind", {"answer": answer, "row": 0}, plain)[0] == 403
+        assert call(server, "/api/behind", [1, 2], json_type)[0] == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+        session.close()

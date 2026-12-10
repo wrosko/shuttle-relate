@@ -104,17 +104,21 @@ def cancel_largest_order(conn: Connection) -> dict | None:
         )
         if order is None:
             return None
-        last = conn.execute(_LAST_NUMBER, {}).data()[0]["n"] or 0
-        when = order["at"] + dt.timedelta(days=1)
-        params = {
-            "customer": order["customer"],
-            "invoice": order["invoice"],
-            "number": f"C{int(last) + 1}",
-            "at": when,
-        }
-        lines = conn.execute(_CANCEL, params).data()[0]["lines"]
+        return _cancel(conn, order)
     except relate.Error as exc:
         raise StoreError(f"could not record the cancellation: {exc}") from None
+
+
+def _cancel(conn: Connection, order: dict) -> dict:
+    last = conn.execute(_LAST_NUMBER, {}).data()[0]["n"] or 0
+    when = order["at"] + dt.timedelta(days=1)
+    params = {
+        "customer": order["customer"],
+        "invoice": order["invoice"],
+        "number": f"C{int(last) + 1}",
+        "at": when,
+    }
+    lines = conn.execute(_CANCEL, params).data()[0]["lines"]
     return {
         "customer": order["customer"],
         "order": order["invoice"],
@@ -122,3 +126,47 @@ def cancel_largest_order(conn: Connection) -> dict | None:
         "value": float(order["value"]),
         "lines": int(lines),
     }
+
+
+_PAY_ONE = """
+MATCH (i:Invoice {id: $id}) WHERE i.status <> $to
+SET i.status = $to, i.paid_on = date($on)
+RETURN i.id AS invoice, i.amount AS amount
+"""
+
+
+def pay_invoice(conn: Connection, invoice: str, on: str) -> dict | None:
+    """A data change for the live session: one invoice of the company data is marked paid
+    (`on` is the payment date, ISO). Returns its id and amount, or None when it is paid
+    already or is not there. Run on a working copy only."""
+    try:
+        rows = conn.execute(_PAY_ONE, {"id": invoice, "to": "paid", "on": on}).data()
+    except relate.Error as exc:
+        raise StoreError(f"could not apply the payment: {exc}") from None
+    return rows[0] if rows else None
+
+
+_ORDER = """
+MATCH (c:Customer)-[:PLACED]->(i:Invoice {Invoice: $invoice})-[r:CONTAINS]->(:Product)
+RETURN c.CustomerID AS customer, i.Invoice AS invoice, i.InvoiceDate AS at,
+       sum(r.Quantity * r.Price) AS value,
+       COLLECT { MATCH (c)-[:PLACED]->(x:Invoice) WHERE x.Invoice STARTS WITH $cancel
+                 RETURN x.InvoiceDate } AS cancelled_at
+"""
+
+
+def cancel_order(conn: Connection, invoice: str) -> dict | None:
+    """A data change for the live session on the retail data: one order is cancelled, recorded
+    as `cancel_largest_order` records it. Returns what that returns, or None when the invoice
+    is itself a cancellation, was cancelled this way before, or is not there. Run on a
+    working copy only."""
+    if invoice.startswith("C"):
+        return None
+    try:
+        rows = conn.execute(_ORDER, {"invoice": invoice, "cancel": "C"}).data()
+        if not rows or rows[0]["at"] + dt.timedelta(days=1) in (rows[0]["cancelled_at"] or []):
+            return None
+        order = rows[0]
+        return _cancel(conn, order)
+    except relate.Error as exc:
+        raise StoreError(f"could not record the cancellation: {exc}") from None

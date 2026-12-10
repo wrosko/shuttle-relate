@@ -123,11 +123,24 @@ class Change:
 
 
 @dataclass(frozen=True)
+class Edit:
+    """A change the page offers on one record of the session's working copy."""
+
+    name: str  # a key of `tours.EDITS`
+    label: str  # the records it applies to
+    says: str  # the button: "Mark paid"
+    field: str = ""  # with `done`: a record whose `field` is `done` has it applied already
+    done: str = ""
+    prefix: str = ""  # a record whose key starts with this cannot take it
+
+
+@dataclass(frozen=True)
 class Tour:
     data: str  # the data set's name
     about: str  # one line on the data
     steps: tuple[TourStep, ...]
     change: Change | None = None
+    edit: Edit | None = None
     title: str = ""  # what the page calls the data: "the company's data"
     more: tuple[str, ...] = ()  # other questions that work on this data, offered on the page
     # (a heading of `TourStep.shows`, one short line on what to watch on the page) pairs

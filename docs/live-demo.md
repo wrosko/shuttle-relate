@@ -9,58 +9,107 @@ are in the [README](../README.md#run-it).
 ## The page
 
 One command starts a local server (`127.0.0.1` only, port 8766) and opens the page. Its design
-rules are in [DESIGN.md](../DESIGN.md) at the repository root. The page fits one screen:
+rules are in [DESIGN.md](../DESIGN.md) at the repository root. The page follows one rule: at
+any moment the screen shows three things, the data graph, the current question with its
+answer, and one line about memory. Everything else is behind a click.
 
-- **A header**: one line naming the two graphs, and the spend.
-- **Suggested steps**: every step, grouped under what it shows, with its question, who asks,
-  and one line on what to watch. Any step can be clicked. The dark button under the graphs
-  runs the next one.
-- **The data** (left): the store's schema as a graph. One circle per label, sized by its
-  count; one line per relationship type. It is read from the store when the session starts
-  and again after a change.
-- **shuttle's memory** (right): the trace of one question, from the memory graph. The
-  question with its asker, its answers, their queries and the stored query or conclusion it
-  used or added are drawn in lanes; the lane header names the relationships between them. A
-  stored item says who taught it and who reused it. A new question clears the panel; the
-  header counts what the memory keeps. The page starts from an empty memory unless the
-  session was started with `--keep`.
-- **A strip** under the graphs: the ask box with example questions, the current question
-  with its verdict, seconds, cost and answer, and one line per earlier question.
+- **The band** on top: "shuttle", "Next" with the next suggested question, "Run", "n of N"
+  (a panel with every suggested step under five two-word group names, the money spent, the
+  budget and the theme button) and "Ask your own" (who asks, a text field, three example
+  questions).
+- **The data** (left): the store's schema as a free-form graph, one circle per label sized by
+  its count, one arrow per relationship type. It is read from the store when the session
+  starts and again after a write. A click on a circle shows its count and three records, read
+  from the store at that moment.
+- **The question** (right): who asks, the question, and on a miss a rail of three stations,
+  Memory, Data, Answer, each with one fact ("miss", "3 queries", "26 rows"). A large line says
+  what is being done while the seconds tick; at the end it is replaced by the verdict and the
+  measured seconds, with the cost and a "Query" button beside it. Then the answer rows, as many
+  as fit, with "+n more" and "in words" (the agent's own text).
+- **On a hit** the rail is replaced by the match: the new question, "same as", the stored
+  question it matched, "taught by X · when · reused N×" and a "stored query" chip ("answered
+  by" and "stored conclusion" for a conclusion). Under it, struck through, what this answer
+  skipped compared with the question that taught the stored item, and "N statements run, M
+  skipped".
+- **The memory line** (foot of the right column): "Memory · N stored · reused M×", one mark
+  per stored item (a square for a stored query, a diamond for a stored conclusion), and who
+  taught and who reused the item in use. A chevron opens the list of stored items. The page
+  starts from an empty memory unless the session was started with `--keep`; then the line
+  adds "kept from earlier".
 
-![Step 1 under way](img/live-worked-out.jpg)
+![A first question worked out on the data](img/live-worked-out.jpg)
 
 What each motion means, and where it comes from:
 
 | On the page | Comes from |
 | --- | --- |
-| Labels and relationships light on the data graph, numbered | Each statement run on the data is recorded as it runs (`graph/trace.py`, `watch`). `graph/touched.py` reads its text for the labels and relationship types it names, in order, checked against the schema. |
-| The colour of that path | The tool that ran the statement: a query the agent wrote (`run`, `remember`, `note`), a stored query or conclusion run again (`ask`, `find`), a correction (`recall`), a write (`change`). |
-| A label marked "Changed" on the data graph | The statement's `SET`, `CREATE`, `MERGE` or `DELETE` names a variable with that label. |
-| Nodes and relationships appear in the memory graph | The memory graph is read before and after each step (`graph/live.py`, `memory_graph`); the difference is what the step added or changed (`session/graphview.py`, `memory_diff`). |
-| A wave from a memory node | Its id is in the step's result or in the parameters of a statement the step ran on the memory. |
-| A ring on a stored node, green lines to it | The step's result names it as what the answer rests on: the stored query an `ask` was served from, the conclusion a `find` returned, the path `why` walked. |
-| "Corrected", "Replaced", "Changed" on a stored node | Its properties in the memory graph after the step, and the freshness check a `find` reports. |
+| Labels and arrows light on the data graph, numbered | Each statement run on the data is recorded as it runs (`graph/trace.py`, `watch`) and sent as a `data` event. `graph/touched.py` reads its text for the labels and relationship types it names, in order, checked against the schema. |
+| The colour of that path | The tool that ran the statement: a query the agent wrote (`run`, `remember`, `note`), a stored query or conclusion run again (`ask`, `find`), a correction (`recall`), a write. |
+| A label flashes grey, no number | A value lookup: the memory reading the distinct values of one field to match a word in the question. Counted apart from queries. |
+| A label marked "Changed" with a dashed ring | The statement's `SET`, `CREATE`, `MERGE` or `DELETE` names a variable with that label. |
+| The line that says what is being done, and the ticking seconds | A `doing` event, sent when a tool call starts, with its stage (`memory`, `data`, `stored`). |
+| A rail station fills, with its fact | The `memory` event at the end of a tool call carries a `stage` (`session/graphview.py`, `stage`): what it used, added and changed in the memory graph, and whether an `ask` or `find` was a hit. Rows come from the `step` event. |
+| The match, on a hit | The stage's `used` stored item, and the shelf entry for it (`graphview.shelf`): who taught it, who reused it, its state. |
+| The struck-through skipped chips | `closing` carries `figures` for this question (`session/web.py`, `figures`: statements on the data, lookups apart; tool calls by name; model turns) and `match.taught`, the figures the session kept when the stored item was stored. The chips are the differences above zero. |
+| A mark drops into the memory line | The stage's `added` list holds a stored query or conclusion. |
+| The verdict word | `closing`'s `source`; "Corrected" when the question ran a correction; "Changed" when `rows_changed` is set. |
+| Rows on amber with the old figure struck through | `rows_changed` (`web.rows_changed`): the rows the same stored query gave the last time, compared by each row's first value, when the data was changed in between. |
 
-A statement that reads the distinct values of a field (the memory does this to match a word
-in the question to a value) flashes its label and is counted apart, as a lookup.
+Events can arrive milliseconds apart. The page queues them and gives each a minimum time on
+screen (about a quarter of a second for a `doing`, a fifth of a second per lit label or
+arrow, under a second for a memory stage), shorter when a backlog builds. A page opened on a
+session that already ran draws it at once. Nothing is shown that did not run.
 
-![A stored conclusion replaced after the data changed](img/live-changed.jpg)
+![A hit: the match and what it skipped](img/live-from-memory.jpg)
 
-A click on a node opens what it holds. "Relate statements" opens the statements behind the
-current question: those run on the data, then per step those the memory graph ran. The page
-is light by default; the button at the top right switches to a dark theme.
+**The records behind a row.** A chevron on an answer row asks the server for the records
+behind it (`graph/records.py`, `behind`), read from the store at that moment. The row's own
+values are looked up as field values of the labels the query names. If exactly one node holds
+one, the records shown are the nodes of the query's last other label (or the data set's
+editable label) reached through the query's relationship types, narrowed to those holding a
+value the query compares with ("status overdue"), with their count; a numeric field that adds
+up to a figure in the row is shown as the total. If several nodes hold the value, the row is a
+group (its count and first records). If none does, the row is shown as "A computed row." with
+its columns. A click on a record id shows all its fields.
+
+![An answer row opened to its records](img/live-popover.jpg)
+
+**Changing a record.** On the company data each Invoice record has "Mark paid"; on retail,
+"Cancel order" (not on a cancellation). The change is written to the session's working copy
+(`tours.EDITS`). On NTSB and on your own store the data is read-only and there is no button.
+After the change, the answer's foot says what changed and offers "Ask again". If the same
+stored query now gives other rows than it did before the change, the answer is "Changed":
+changed rows first with the old figure struck through beside the new one, rows that are gone
+struck through.
+
+![The same question after an invoice was paid](img/live-changed.jpg)
+
+**The query drawer.** "Query" opens the Cypher that ran, its parameters, a Copy button,
+the count of statements on the data, and the command that runs the same query on the
+session's data file:
+
+```sh
+uv run shuttle store query data/live/company.rl '<cypher>' --params '<json>'
+```
+
+`shuttle store query` refuses a statement that writes, opens the file read-only and prints
+the columns and at most 200 rows. The session holds the data file read-only too (it reopens
+it for writing only for the moment of a change), so the command works while the page runs.
 
 The page is one HTML file with no build step (`src/shuttle/session/page.html`): vanilla
-JavaScript and SVG, with its own layout code, and nothing loaded from the network. It is
+JavaScript and SVG, with its own layout code, and nothing loaded from the network. It names
+Archivo and IBM Plex Mono first in its font stacks and falls back to system fonts. It is
 served by `src/shuttle/session/web.py` from the standard library's HTTP server and runs the
 same `Shell` as the terminal session. A Relate connection belongs to one thread and a Relate
 file admits one connection, so one worker thread owns the store and the memory and does the
-work, including the reads of the memory graph; the HTTP threads only read a log of events,
-which the page polls. The browser sends six actions (next step, a step by number, ask, why,
-correct, change the data) as JSON and never sends a statement. One question runs at a time.
-A failed start (no key, a rejected key, the memory file open elsewhere) is shown on the page
-as the same one line the terminal prints, and a failure in the middle of a question appears
-with the question and leaves the session running.
+work, including the reads of the memory graph and of records; the HTTP threads only read a
+log of events, which the page polls. The browser sends seven actions (next step, a step by
+number, ask, why, correct, change the data, change one record) as JSON and never sends a
+statement; it asks for records of a label or behind a row by name, and while a question
+runs the page says "After this question." instead of reading them. One question runs at a time. A failed start (no
+key, a rejected key, the memory file open elsewhere) is shown on the page as the same one
+line the terminal prints, and a failure in the middle of a question appears with the
+question and leaves the session running.
 
 The page has no box for a correction in your own words; it runs the suggested one (step 6).
 `/correct TEXT` in the terminal session does that.
@@ -78,7 +127,8 @@ The page has no box for a correction in your own words; it runs the suggested on
   query fit this question, which value, do these rows answer the question) run on
   `google/gemini-decision-1` through OpenRouter's Decisions API.
 - **The data** is a working copy, `data/live/company.rl`, built on first run from the dump in
-  `data/`. The agent's queries are read-only; only `/change` writes to it.
+  `data/`. The agent's queries are read-only; only `/change`, the data-change step and the page's
+  record buttons write to it.
 - **Each agent name is a separate conversation.** `/as NAME`, and every suggested step, starts
   from an empty context. A typed follow-up by the same agent carries its previous question and
   answer. What one agent learned reaches another only through the memory file.
@@ -376,9 +426,9 @@ one line in the terminal before anything else is done.
 
 Three things were found and changed in these runs. The buttons were rebuilt on every poll, so
 a click could land on a button that had just been replaced and do nothing; they are now
-rebuilt only when the state changes. The correction was asked for in a browser dialog; it is
-now a box under the answer. The path behind an answer was drawn twice, in the answer and in
-the side panel; it is now drawn once.
+rebuilt only when the state changes. The correction was asked for in a browser dialog; it
+became a box under the answer (the present page runs the suggested correction only). The path
+behind an answer was drawn twice, in the answer and in the side panel; it was then drawn once.
 
 The page was rebuilt as two graphs on 2026-12-10 and driven again with real keys, from the
 development tree, in headless Chrome at 1440 by 900 (screenshots after every step) and
@@ -392,15 +442,38 @@ answered from, and the state after the last step were changed after that review:
 | 6 | The four example questions then offered, as support-agent | Three were worked out and stored. `How many tickets are open, by priority?` ended unverified and was taken off the page. | $0.0050 |
 | 7 | `--data ntsb`: the five steps | Done. Step 2 from memory (3.2 s against 5.1 s); step 5 from the stored conclusion (3.7 s against 13.9 s). | $0.0072 |
 | 8 | `--data ntsb` at 1280 wide: three example questions | Two were worked out and stored. `How many accidents happened in instrument weather?` ended unverified and was replaced. | $0.0044 |
-| 9 | `--data ntsb` on the final page: the five steps, then the example `Which aircraft makes appear most often?` | Step 1's query did not pass its check (stored as unverified), so step 2 was worked out again, not served from memory; the page shows the stored query dashed, "unverified". Step 5 came from the stored conclusion (4.1 s against 17.7 s). The example was worked out and stored. | $0.0105 |
+| 9 | `--data ntsb` on the final page: the five steps, then the example `Which aircraft makes appear most often?` | Step 1's query did not pass its check (stored as unverified), so step 2 was worked out again, not served from memory; the page showed the stored query dashed, "unverified". Step 5 came from the stored conclusion (4.1 s against 17.7 s). The example was worked out and stored. | $0.0105 |
 | 10 | `--data ntsb` once more: the same | Step 2 from memory (4.4 s against 5.2 s); step 5 from the stored conclusion (3.4 s against 18.3 s). The example was worked out and stored. | $0.0091 |
 | 11 | Step 1; ops-agent asks the same in other words and is told to keep a conclusion resting on that answer; then a correction of that stored query in other words (`count only invoices more than 30 days overdue`), sent as the page's `correct` action | Done. The correction lists the stored conclusion that rests on the query, with its check. Before the fix in `narrate._recall` this ended the question with "the session failed". | $0.0050 |
+
+The tables above were made on earlier versions of the page: the two-graph page and, before
+it, the page with step cards and a statements drawer. The page was then redesigned to its
+present form (one data graph, the current question, one memory line, the records behind a
+row, the record buttons and the query drawer). Runs on the present page are not in these
+tables.
 
 ## Where it falls short
 
 - **The data graph shows what a statement names, not which records it read.** The labels and
   relationship types are read from the statement's text. A query that names a label and
   matches no record lights it all the same.
+- **Skipped counts exist only for items taught in the same session.** The figures of the
+  question that taught a stored item are kept in the session, not in the memory file. With
+  `--keep`, a hit on an item from an earlier session shows the match without the skipped
+  chips.
+- **The records behind a row are found by value lookup.** The row's values are matched to
+  field values of the labels the query names; the query itself is not run backwards. A value
+  that occurs on several nodes makes the row a group. At most 200 records are read behind
+  one row, before they are narrowed. The count says "200+" only when 200 are left after
+  narrowing; a narrowed count out of a capped read can be short without saying so.
+- **A row of computed figures has no records.** When none of its values is a field value
+  (a count by segment, a total), the page says "A computed row." and shows the columns.
+- **Reuse of a stored conclusion is counted per session only.** A `find` that returns a
+  conclusion leaves no relationship in the memory graph, so "reused" for a conclusion counts
+  the agents answered from it in this session. Reuse of a stored query is in the graph.
+- **"Changed" compares with the same stored query's last rows in this session.** An answer
+  worked out again after a change, or a stored query first used in an earlier session, has
+  nothing to compare with and gets its usual verdict.
 - **The page cannot take a correction in your own words.** See above.
 
 - **A typed correction that changes what the question means ends up unverified.** The check

@@ -25,18 +25,29 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from shuttle.errors import ShuttleError
-from shuttle.graph import live
+from shuttle.graph import live, records
 from shuttle.session import graphview, narrate
-from shuttle.session.model import Exchange, Step
+from shuttle.session.model import FROM_FINDING, FROM_MEMORY, Exchange, Step
 from shuttle.session.shell import Shell
+from shuttle.session.tours import EDITS
 
 HOST = "127.0.0.1"
 PORT = 8766
 PAGE = "page.html"
 ROWS_SHOWN = 8
 SAID = {"why": "why this answer", "correct": "a correction", "change": "a change to the data"}
-ACTIONS = ("next", "step", "ask", "why", "correct", "change")
+ACTIONS = ("next", "step", "ask", "why", "correct", "change", "edit")
+CHANGED_SHOWN = 5  # rows of an answer that differ from last time, as sent to the page
+RECORDS_WAIT = 20  # seconds a look at records may take
 EXAMPLES = 3
+# the page's two-word name for each group of suggested steps
+SHORT = {
+    "A question worked out for the first time": "First ask",
+    "The same question in other words, by another agent": "Other words",
+    "A word with two readings, and one correction": "Correction",
+    "An investigation kept as a conclusion": "Investigation",
+    "The data changes under a stored conclusion": "Data changes",
+}
 LOCAL = ("127.0.0.1", "localhost")
 
 
@@ -55,6 +66,7 @@ def step_event(n: int, step: Step) -> dict[str, Any]:
     if query:
         detail = _without(detail, narrate.query_lines(query, params))
         event["query"] = " ".join(query.split())
+        event["raw"] = {"query": query, "params": params or {}}
         event["params"] = {k: narrate.value(v) for k, v in (params or {}).items()}
     if data.get("columns") and data.get("rows") is not None:
         columns, _ = narrate.served_columns(data)  # the note on them stays in the lines
@@ -67,6 +79,60 @@ def step_event(n: int, step: Step) -> dict[str, Any]:
     if data.get("answer_id"):
         event["answer_id"] = str(data["answer_id"])
     return event
+
+
+def figures(exchange: Exchange) -> dict[str, Any]:
+    """What one question took, counted off its steps: statements on the data (queries and
+    value lookups apart), tool calls by name, model turns, statements on the memory graph."""
+    on_data = [s for step in exchange.steps for s in step.data_statements]
+    lookups = sum(1 for s in on_data if "$($" in s.text)
+    tools: dict[str, int] = {}
+    for step in exchange.steps:
+        tools[step.tool] = tools.get(step.tool, 0) + 1
+    return {
+        "statements": len(on_data),
+        "lookups": lookups,
+        "queries": len(on_data) - lookups,
+        "tools": tools,
+        "turns": exchange.turns,
+        "judgments": sum(step.judgments for step in exchange.steps),
+        "memory_statements": sum(len(step.statements) for step in exchange.steps),
+        "seconds": round(exchange.seconds, 1),
+    }
+
+
+def rows_changed(
+    columns: list[str], was: list[list[Any]], now: list[list[Any]]
+) -> dict[str, Any] | None:
+    """How an answer's rows differ from the rows the same stored query gave last time, keyed
+    by each row's first value: rows whose values changed, rows that are gone, rows that are
+    new. None when they are the same."""
+    if was == now:
+        return None
+    before = {str(row[0]): row for row in was if row}
+    after = {str(row[0]): row for row in now if row}
+    told = lambda row: [narrate.value(v) for v in row]  # noqa: E731
+    changed = [
+        {"key": key, "was": told(row), "now": told(after[key]) if key in after else None}
+        for key, row in before.items()
+        if after.get(key) != row
+    ]
+    changed += [
+        {"key": key, "was": None, "now": told(row)}
+        for key, row in after.items()
+        if key not in before
+    ]
+    return {"columns": columns, "count": len(changed), "rows": changed[:CHANGED_SHOWN]}
+
+
+def command(store: Any, query: str, params: dict[str, Any]) -> str:
+    """The terminal command that runs one query on the session's data file as it is."""
+    import shlex
+
+    said = f"uv run shuttle store query {shlex.quote(str(store))} {shlex.quote(query)}"
+    if params:
+        said += f" --params {shlex.quote(json.dumps(params, ensure_ascii=False, default=str))}"
+    return said
 
 
 def relate_event(step: Step) -> dict[str, Any]:
@@ -135,6 +201,10 @@ class WebShell(Shell):
         self.shelf: list[dict[str, Any]] = []  # what the memory keeps
         self._flagged: set[str] = set()
         self._found: dict[str, list[str]] = {}  # conclusion id -> who was answered from it
+        self._taught: dict[str, dict[str, Any]] = {}  # stored id -> what teaching it took
+        self._answers: dict[str, dict[str, Any]] = {}  # answer id -> its rows and query
+        self._last: dict[str, dict[str, Any]] = {}  # stored query id -> its rows last time
+        self.changes: list[str] = []  # what was changed in the data, in order
         self.toolbox.on_data = self._ran_on_data
         self.toolbox.on_call = self._calls
         self.memory_event(start=True)
@@ -163,11 +233,6 @@ class WebShell(Shell):
             used = graphview.used_ids(step, read, graph["edges"])
             flagged = graphview.changed_findings(step)
             self._flagged |= set(flagged)
-            if step.tool == "find":
-                by_id = {n["id"]: n for n in graph["nodes"]}
-                for found in used:
-                    if by_id.get(found, {}).get("label") == "Finding":
-                        self._found.setdefault(found, []).append(who or self.who)
             if not self.trace or self.trace.get("closed"):
                 self._begin_trace(who, "", "why" if step.tool == "why" else "ask")
             asked = self.trace["question"] if self.trace["kind"] == "ask" else ""
@@ -227,13 +292,20 @@ class WebShell(Shell):
         super().do_change(statement)
         lines = [line.strip() for line in self._lines if line.strip()]
         del self._lines[:]
+        if self.working_copy and len(lines) > 1:
+            self.changes.append(lines[1].split(";")[0])
         self.emit({"t": "change", "lines": lines, "applied": self.working_copy})
 
     def _show(self, event: tuple[str, Any]) -> None:
         kind, payload = event
         if kind == "step":
             self.steps.append(payload)
-            self.emit(step_event(len(self.steps), payload))
+            event = step_event(len(self.steps), payload)
+            raw = event.pop("raw", None)
+            if raw:
+                event["command"] = command(self.toolbox.store, raw["query"], raw["params"])
+            self._keep_answer(payload, raw)
+            self.emit(event)
             self.memory_event(payload, who=self._asking)
         elif kind == "says":
             self.emit({"t": "says", "text": payload})
@@ -247,11 +319,74 @@ class WebShell(Shell):
         elif kind == "answer":
             self.emit({"t": "answer", "text": narrate.tidy(payload)})
 
+    def _keep_answer(self, step: Step, raw: dict[str, Any] | None) -> None:
+        """Keep a step's rows as they came, with the labels and relationships its query names,
+        so a row can be opened to the records behind it."""
+        data = step.data or {}
+        if not data.get("answer_id") or data.get("rows") is None:
+            return
+        schema = self.toolbox.graph.schema
+        reads = [s for s in step.data_statements if "$($" not in s.text and not s.writes]
+        names = graphview.data_event(reads[-1], step.tool, schema)["touched"] if reads else []
+        self._answers[str(data["answer_id"])] = {
+            "columns": list(data.get("columns") or []),
+            "rows": [list(row) for row in data["rows"]],
+            "labels": [t["name"] for t in names if t["kind"] == "label"],
+            "types": [t["name"] for t in names if t["kind"] == "relationship"],
+            "values": records.literals(raw["query"], raw["params"]) if raw else [],
+        }
+
+    def _match(self, exchange: Exchange, now: dict[str, Any]) -> dict[str, Any] | None:
+        """The stored query or conclusion this question was answered from, with what teaching
+        it took (when it was taught in this session) beside what this question took."""
+        if exchange.source not in (FROM_MEMORY, FROM_FINDING):
+            return None
+        want = "Template" if exchange.source == FROM_MEMORY else "Finding"
+        tool = "ask" if exchange.source == FROM_MEMORY else "find"
+        used = [
+            node
+            for stage in self.trace.get("stages", [])
+            if stage["tool"] == tool and stage["hit"]
+            for node in stage["used"]
+            if node["label"] == want
+        ]
+        if not used:
+            return None
+        kept = next((item for item in self.shelf if item["id"] == used[-1]["id"]), None)
+        if kept is None:
+            return None
+        if want == "Finding":  # the memory stores no relationship for this reuse: count it here
+            self._found.setdefault(kept["id"], []).append(exchange.who)
+            self.shelf = graphview.shelf(self._graph, self._flagged, self._found)
+            kept = next(item for item in self.shelf if item["id"] == kept["id"])
+        return kept | {"taught": self._taught.get(kept["id"]), "now": now}
+
+    def _rows_changed(self, exchange: Exchange) -> dict[str, Any] | None:
+        """How this answer's rows differ from the rows of the same stored query last time,
+        when the data was changed in between; the rows are then the ones to compare with."""
+        answer = self._answers.get(exchange.answer_id)
+        stored = exchange.template_id
+        if answer is None or not stored:
+            return None
+        last = self._last.get(stored)
+        self._last[stored] = {"rows": answer["rows"], "changes": len(self.changes)}
+        if last is None or last["changes"] == len(self.changes):
+            return None
+        differ = rows_changed(answer["columns"], last["rows"], answer["rows"])
+        if differ is not None:
+            differ["because"] = self.changes[last["changes"] :]
+        return differ
+
     def show_closing(self, exchange: Exchange, before: float | None) -> None:
         statements = [s for step in exchange.steps for s in step.statements]
         loose = self.loose_finding(exchange)
+        now = figures(exchange)
         if self.trace:
             self.trace |= {"closed": True, "source": exchange.source}
+            for stage in self.trace.get("stages", []):
+                for node in stage["added"]:
+                    if node["label"] in graphview.STORED:
+                        self._taught[node["id"]] = now
         self.emit(
             {
                 "t": "closing",
@@ -268,6 +403,31 @@ class WebShell(Shell):
                 "can_why": bool(exchange.answer_id),
                 "can_correct": bool(exchange.template_id) and exchange.who != "you",
                 "conclusion": narrate.finding_lines(loose) if loose else [],
+                "figures": now,
+                "match": self._match(exchange, now),
+                "shelf": self.shelf,
+                "rows_changed": self._rows_changed(exchange),
+                "answer_id": exchange.answer_id,
+            }
+        )
+
+    def do_edit(self, key: str) -> None:
+        """One record of the working copy is changed, as the data set's edit says."""
+        self.flush()
+        self.emit({"t": "intro", "n": 0, "of": 0, "kind": "edit"})
+        edit = self.tour.edit if self.tour else None
+        if not self.working_copy or edit is None or edit.name not in EDITS:
+            self.emit({"t": "change", "lines": ["This data is read-only here."], "applied": False})
+            return
+        said = self.toolbox.change_data(lambda conn: EDITS[edit.name](conn, key))
+        if said:
+            self.changes.append(said)
+        self.emit(
+            {
+                "t": "change",
+                "lines": [said or f"{edit.label} {key}: nothing to change"],
+                "applied": bool(said),
+                "edit": {"label": edit.label, "key": key},
             }
         )
 
@@ -338,6 +498,56 @@ class WebSession:
         self._pool.submit(self._run, action, who.strip(), text.strip())
         return ""
 
+    def look(self, what: str, **asked: Any) -> dict[str, Any]:
+        """Read single records now, on the worker thread: `what` is "label" (a few records
+        of `label`) or "row" (the records behind row `row` of answer `answer`). While a
+        question runs it says so and reads nothing."""
+        shell = self.shell
+        if self.error or shell is None:
+            return {"error": self.error or "the session is not running"}
+        with self._lock:
+            if self.busy:
+                return {"busy": True}
+
+        def job() -> dict[str, Any]:
+            edit = shell.tour.edit if shell.tour else None
+            offered = (
+                {"label": edit.label, "says": edit.says, "field": edit.field,
+                 "done": edit.done, "prefix": edit.prefix}
+                if edit and shell.working_copy
+                else None
+            )  # fmt: skip
+            if what == "label":
+                label = str(asked.get("label", ""))
+                if label not in shell.toolbox.graph.schema.labels:
+                    return {"error": f"no label {label!r} in this data"}
+                found = shell.toolbox.read_data(lambda conn: records.sample(conn, label))
+                return found | {"edit": offered}
+            answer = shell._answers.get(str(asked.get("answer", "")))
+            index = asked.get("row", -1)
+            if answer is None or not isinstance(index, int) or not 0 <= index < len(answer["rows"]):
+                return {"error": "that row is not kept"}
+            row = answer["rows"][index]
+            found = shell.toolbox.read_data(
+                lambda conn: records.behind(
+                    conn,
+                    row,
+                    answer["labels"],
+                    answer["types"],
+                    answer["values"],
+                    prefer=edit.label if edit else "",
+                )
+            )
+            told = [[c, narrate.value(v)] for c, v in zip(answer["columns"], row, strict=False)]
+            return found | {"row": told, "edit": offered}
+
+        try:
+            return self._pool.submit(job).result(timeout=RECORDS_WAIT)
+        except ShuttleError as error:
+            return {"error": str(error)}
+        except TimeoutError:
+            return {"busy": True}
+
     def _run(self, action: str, who: str, text: str) -> None:
         try:
             with narrate.unwrapped():  # the page wraps text itself
@@ -374,6 +584,9 @@ class WebSession:
             elif action == "change":
                 label = SAID["change"]
                 shell.do_change("")
+            elif action == "edit":
+                label = SAID["change"]
+                shell.do_edit(text)
         except ShuttleError as error:
             self.emit({"t": "error", "text": str(error)})
         except Exception as error:  # the page must hear about it; the server goes on
@@ -459,6 +672,7 @@ class WebSession:
                         "text": s.text,
                         "look_for": s.look_for,
                         "shows": s.shows,
+                        "short": SHORT.get(s.shows, " ".join(s.shows.split()[:2])),
                         "label": s.label,
                     }
                     for s in steps
@@ -550,6 +764,9 @@ def _handler(session: WebSession) -> type[BaseHTTPRequestHandler]:
                 self._json(403, {"error": "this page is served to this machine only"})
             elif url.path in ("/", "/index.html"):
                 self._send(200, page(), "text/html")
+            elif url.path == "/api/records":
+                label = parse_qs(url.query).get("label", [""])[0]
+                self._json(200, session.look("label", label=label))
             elif url.path == "/api/state":
                 after = parse_qs(url.query).get("after", ["0"])[0]
                 self._json(200, session.state(int(after) if after.isdigit() else 0))
@@ -561,7 +778,8 @@ def _handler(session: WebSession) -> type[BaseHTTPRequestHandler]:
             if not self._local() or kind != "application/json":
                 self._json(403, {"error": "JSON from the local page only"})
                 return
-            if urlparse(self.path).path != "/api/do":
+            path = urlparse(self.path).path
+            if path not in ("/api/do", "/api/behind"):
                 self._json(404, {"error": "not found"})
                 return
             try:
@@ -571,6 +789,9 @@ def _handler(session: WebSession) -> type[BaseHTTPRequestHandler]:
                     raise ValueError
             except ValueError:
                 self._json(400, {"error": "the body must be a JSON object"})
+                return
+            if path == "/api/behind":
+                self._json(200, session.look("row", answer=body.get("answer"), row=body.get("row")))
                 return
             refused = session.do(
                 str(body.get("action", "")), str(body.get("who", "")), str(body.get("text", ""))

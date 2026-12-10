@@ -20,49 +20,59 @@ cp .env.example .env                     # put the two keys in it
 uv run shuttle try --web                 # opens http://127.0.0.1:8766/
 ```
 
-`shuttle try --web` serves one page on your machine and opens it. The page is two graphs.
-On the left is the company's data, drawn as its schema: one circle per kind of thing, sized
-by how many there are, and one line per kind of relationship. On the right is shuttle's
-memory, a Relate graph that starts empty. Above them are ten suggested steps, each with its
-question and who asks it. Run a step and a real agent answers it through shuttle's tools.
-Nothing is recorded or scripted: the models are called each time, so wording and timings
-differ from run to run.
+`shuttle try --web` serves one page on your machine and opens it. The page shows three
+things: the company's data on the left, the current question with its answer on the right,
+and one line about the memory under it. The black band on top has the next suggested
+question and "Run". Run it and a real agent answers through shuttle's tools. Nothing is
+recorded or scripted: the models are called each time, so wording and timings differ from
+run to run.
 
-![Step 1 under way: the query the agent wrote lights the labels and relationships it names](docs/img/live-worked-out.jpg)
+The data is drawn as its schema: one circle per kind of thing, sized by how many there are,
+and one arrow per kind of relationship. When a statement runs on the data, the labels and
+relationships it names light up, numbered in the order it names them. On a miss, a rail
+lights Memory, Data, Answer as each happens, the seconds tick, and the rows land. The query
+the agent taught drops into the memory line as a mark.
 
-What moves is what ran. When the agent writes a query, the labels and relationships the
-query names light up on the left, numbered in the order they appear in it, and the question,
-answer, query and stored query appear on the right. When another agent asks the same thing
-in other words, the stored query is ringed on the right first, and then that one query runs
-on the left in green.
+![A first question: memory miss, the query the agent wrote lit on the data, 26 rows, and the first mark in the memory line](docs/img/live-worked-out.jpg)
 
-![Step 2: another agent, other words. The stored query is used, then run on the data](docs/img/live-from-memory.jpg)
+When another agent asks the same thing in other words, the page shows the match: the new
+question, "same as", the stored question, who taught it and how often it was reused. Under it,
+struck through, is what this answer did not have to do, counted against the question that
+taught it: lookups, queries written, checks, model turns, statements on the data.
+
+![A hit: the new question matched to the stored one, with the skipped work struck through](docs/img/live-from-memory.jpg)
 
 | Colour | Means |
 | --- | --- |
-| violet | worked out now: the agent wrote this query |
-| green | from memory: a stored query or stored conclusion was used |
-| plum | corrected: a person said a stored query was wrong |
-| amber | changed: the data was written to, or a stored conclusion no longer matches it |
+| violet | "Worked out now": the agent wrote this query |
+| green | "From memory": a stored query or stored conclusion was used |
+| plum | "Corrected": a person said a stored query was wrong |
+| amber | "Changed": the data was written to, or an answer differs from last time |
 
-A correction shows as a `CORRECTS` relationship from the new stored query to the old one. A
-stored conclusion is a diamond with a line to every answer it rests on. When the data
-changes under it, the label that was written is marked on the left and the conclusion is
-marked "Changed" and then "Replaced" on the right.
+Every answer row opens to the records behind it, read from the store at that moment. On the
+company data an overdue invoice has a "Mark paid" button: it changes that record in the
+session's working copy. "Ask again" then runs the same question; when the stored query's rows
+differ from what it gave before, the answer is "Changed", with the old figure struck through
+beside the new one.
 
-![Step 10: the data changed, the stored conclusion is replaced](docs/img/live-changed.jpg)
+![After an invoice was marked paid: the same question again, "Changed"](docs/img/live-changed.jpg)
 
-Click any node for what it holds: a label's fields and count, a stored query's text, an
-answer's rows. "Relate statements" opens the statements behind the current question, on the
-data and on the memory graph. You can type your own question at any time, or click one of
-the examples next to the box. Any suggested step can be clicked, in any order; each uses
-what the earlier ones put in the memory, so top to bottom is the order that shows the most.
+![An answer row opened to the invoice records behind it, each with "Mark paid"](docs/img/live-popover.jpg)
 
-![A stored query, opened from the memory graph](docs/img/live-popover.jpg)
+Everything else is one click away. "n of N" on the band opens every suggested step, the money
+spent and the theme button; any step can be run, in any order, but each uses what the earlier
+ones put in the memory, so top to bottom shows the most. "Ask your own" opens a box for your
+own question. A data circle opens its live count and three records. The memory line opens
+into the list of stored items. "Query" opens the Cypher that ran and the command that runs it
+again on the session's data file:
 
-The page is light by default, with a dark theme behind the button at the top right. Its
-design rules (what each motion and colour means, the wording, the layout) are in
-[DESIGN.md](DESIGN.md), which follows the
+```sh
+uv run shuttle store query data/live/company.rl '<the query>' --params '{"p1": "overdue"}'
+```
+
+`shuttle store query` opens the file read-only and prints the rows; it works while the page
+is running. The page is light by default. Its design rules (the layout, what each motion and
+colour means, the wording) are in [DESIGN.md](DESIGN.md), which follows the
 [DESIGN.md format](https://github.com/google-labs-code/design.md).
 
 `uv run shuttle try` (without `--web`) is the same session in the terminal: Enter runs the
@@ -87,7 +97,8 @@ does:
 
 Each agent is a separate model conversation. The only thing they share is the memory.
 
-Step 2 of one run, as the terminal session prints it (the page shows the same lines):
+Step 2 of one run, as the terminal session prints it (the page shows the same match, query,
+rows and verdict):
 
 ```text
 [finance-agent] Who owes us money on overdue invoices?
@@ -116,8 +127,8 @@ Step 2 of one run, as the terminal session prints it (the page shows the same li
 
 A longer transcript, and how the session was checked: [docs/live-demo.md](docs/live-demo.md).
 
-**Your own questions.** Type anything about the data in the box (or at the terminal prompt).
-Three that work on the demo company are offered next to the box: `Which services had the most
+**Your own questions.** Type anything about the data under "Ask your own" (or at the terminal
+prompt), and pick who asks. Three that work on the demo company are offered under the box: `Which services had the most
 incidents?`, `How many customers are on each plan tier?` and `Which team owns the most
 services?`. After step 1 or 2, the follow-up
 `and which of them are in EMEA?` continues the same agent's conversation. Then pick another
