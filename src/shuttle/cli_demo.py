@@ -254,19 +254,31 @@ def _doctor(args: argparse.Namespace) -> None:
         print(f"openrouter {'ok' if state['ok'] else 'PROBLEM'}: {state['detail']}")
     print(f"ledger     {report['ledger'] or '(SHUTTLE_LEDGER not set; the demo needs none)'}")
     demo = report["demo"]
+    sql_lines = [line for line in report["targets"] if line.startswith("sql store")]
     for line in report["targets"]:
-        print(line)
+        if line not in sql_lines:
+            print(line)
+    print(
+        "optional   the keyless recording; `shuttle try` does not need it "
+        "(`uv run shuttle demo setup` builds it)"
+    )
+    for line in sql_lines:
+        print("  " + line)
     if "problem" in demo:
-        print(f"demo data  {demo['problem']}")
+        print(f"  demo data  {demo['problem']}")
         return
     print(
-        f"demo store {demo['store']}: "
-        + ("found" if demo["store_exists"] else "MISSING: run `uv run shuttle demo setup`")
+        f"  demo store {demo['store']}: "
+        + ("found" if demo["store_exists"] else "not built (optional)")
     )
     state = demo["recording"]
-    print(f"recording  {state['folder']}: {_recording_words(state)}")
+    print(f"  recording  {state['folder']}: {_recording_words(state)}")
     ready = demo["store_exists"] and state["complete"]
     print(
-        "replay     "
-        + ("ready: `uv run shuttle demo run` needs no key" if ready else "not complete (see above)")
+        "  replay     "
+        + (
+            "ready: `uv run shuttle demo run` needs no key"
+            if ready
+            else "not built (optional; only for the keyless recording)"
+        )
     )

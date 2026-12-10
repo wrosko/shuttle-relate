@@ -6,6 +6,24 @@ loads it into `data/memory.rl`; `uv run shuttle ui --demo` and `uv run shuttle d
 on it with no key and no network. Nothing in it was edited afterwards, so the mistakes the
 agents made are in it as they happened. The story is told around one of them.
 
+## Without keys: replay it
+
+```sh
+uv sync && uv run shuttle demo setup     # builds the data and a recorded memory
+uv run shuttle demo run                  # a recorded session, replayed in the terminal
+uv run shuttle ui --demo                 # the same recording as pages: http://127.0.0.1:8765/
+```
+
+This replays what three agents left behind after 225 asks (66 stored queries, recorded, not
+edited): one mistake found and corrected across 5 answers, and a field rename caught. It calls
+no model and takes no questions; it is there for when you have no key. `shuttle ui --demo
+--live` adds an ask box to the page. The page can also show the memory a live session built:
+`uv run shuttle ui --store data/live/company.rl --ledger data/live/company-memory.rl` (after
+quitting the session). `uv run shuttle demo setup` also writes `data/memory-findings.rl` with
+three findings from a recorded agent run; `uv run shuttle ui --demo` shows them under More.
+
+![The explorer's first screen on the recorded memory](landing.png)
+
 ## How it was made
 
 Recorded on 2026-12-09 with the repository's own benchmark agent in teach mode (`bench/`,

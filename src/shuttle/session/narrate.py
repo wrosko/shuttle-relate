@@ -448,8 +448,8 @@ def _recall(data: Mapping[str, Any], corrected: bool) -> tuple[str, str, list[st
 
 
 def closing(exchange: Exchange, worked_out_s: float | None = None) -> str:
-    """The line under an exchange, in the order DESIGN.md gives the page's verdict line: where
-    the answer came from, how long it took, what it cost."""
+    """The line under an exchange, in the order docs/page-design.md gives the page's verdict
+    line: where the answer came from, how long it took, what it cost."""
     source = exchange.source
     parts: list[str] = []
     if exchange.failure:

@@ -26,6 +26,54 @@ What is in the repository and what is not:
 Paths below assume `uv run shuttle demo setup` has built `data/company.rl` and
 `data/finance.sqlite`.
 
+## The headline figures
+
+This section was the README's Results section. A `claude-haiku-5-5` agent on a synthetic
+company graph (5,098 nodes). Answers are scored by comparing rows with a reference query's
+rows. Measured 2026-12-09, before the 2026-12-10 behaviour change described under the next
+heading; not rerun.
+
+| What was measured | n | Result |
+| --- | --- | --- |
+| Against Relate's stock MCP server, first asks | 70 | stock server 54 right, shuttle 59 to 61. The cause is one rare relationship missing from the stock server's sampled schema. |
+| Against a well-built plain agent (full schema, its own queries): first asks, then later asks in other words | 70, 68 | plain 62 and 58; shuttle 59 to 61 and 56 to 61 in six repetitions. Level within a few questions: 1 to 3 below on first asks, 2 below to 3 above on later asks. 28 to 43% of later asks came from memory. |
+| Badly named schema (terse names, coded values) | 100 | plain agent 60 right, shuttle with field meanings drafted once ($0.37) 77, asked again 80. shuttle ran with its writer models, at $0.0094 per question against $0.0017. |
+| One question in five wordings, 16 kinds of question | 80 | shuttle 70 right, one answer for all five wordings in 11 of 16 kinds; plain agent 61 to 63 right, 9 or 10 kinds. shuttle ran with its writer models, at about five times the cost. |
+
+**Real public data.** On real public data with real cryptic names (one year of the NTSB
+aviation accident database, 18,579 nodes, columns such as `ev_highest_injury`, `far_part` and
+`inj_person_category`), a plain Haiku agent with the full schema already got 29 to 30 of 30
+first asks right. shuttle could not beat it on accuracy, and it cost more per first ask:
+$0.0017 for teach mode and $0.0031 with drafted meanings, against $0.0012. Asking the same
+questions again from memory was the fastest condition (4.9 s median). The meanings `shuttle
+describe` drafted matched the NTSB's official data dictionary on 57 of 60 sampled fields
+(model-judged). Details: [real-data.md](real-data.md).
+
+shuttle does not make a good agent smarter on a clean schema, and it did not cost less there
+($0.0016 to $0.0034 per question against $0.0016 to $0.0017). It makes what agents learn
+shared, explainable, consistent and correctable, and it helped where the schema was hard to
+read.
+
+**What goes wrong.** Memory repeats a mistake as faithfully as a success, until someone or
+something notices. That is why recall and blind-spot notes exist. In the recorded memory, 7
+wrong answers were served from memory; notes flagged the stored query behind 4 of them and
+missed the other 3. Of the 7 stored queries with a note, 3 had answers scored right, so a
+note is a prompt to look, not a verdict. A correction puts another agent's reading in place;
+it is not ground truth. Only 28 to 43% of reworded questions were answered from memory. All of
+this is one synthetic company plus one public dataset; no real users' questions were tested,
+and most rows are a single run.
+
+### What we learned
+
+- **Agents reword questions, and that defeats a cache.** With our first tool description the
+  agent reworded all but 7 of 115 questions. Telling it to pass them verbatim fixed reuse.
+- **A shared memory spreads a mistake, and also makes it findable.** A plain agent makes the
+  same mistake one answer at a time, where nobody can list them. Here it is one node with
+  every answer that used it a short path away.
+- **A sampled schema can hide a rare relationship.** At the sample size our agent chose,
+  Relate's stock `get_schema` left out a relationship type that 74 of 515 tickets have.
+  shuttle reads the schema whole once and keeps it in the memory graph.
+
 ## Every measurement in one table
 
 One row per measurement; the sections below give the detail. Each row is one run.

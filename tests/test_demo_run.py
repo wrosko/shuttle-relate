@@ -329,7 +329,10 @@ def test_doctor_reports_keys_by_name_and_the_state_of_the_demo(world, capsys, mo
     text = capsys.readouterr().out
     assert "OPENROUTER_API_KEY: set" in text and "ANTHROPIC_API_KEY: not set" in text
     assert "test-value-2" not in text
-    assert "MISSING" in text and "recording" in text and "not complete" in text
+    assert "MISSING" not in text and "recording" in text
+    assert "demo store" in text and "not built (optional)" in text
+    assert "optional   the keyless recording; `shuttle try` does not need it" in text
+    assert "not built (optional; only for the keyless recording)" in text
     assert main(["doctor", "--data", str(data), "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["keys"] == {"OPENROUTER_API_KEY": True, "ANTHROPIC_API_KEY": False}

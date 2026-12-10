@@ -325,7 +325,7 @@ def doctor_lines(ledger_path: Path | None, data: Path | None) -> list[str]:
         sqlite_file = data / SQL_NAME
         lines.append(
             f"sql store  {sqlite_file}: "
-            + ("found" if sqlite_file.exists() else "missing: run `uv run shuttle demo setup`")
+            + ("found" if sqlite_file.exists() else "not built (optional)")
         )
     if ledger_path is None or not Path(str(ledger_path)).exists():
         lines.append("targets    (no memory store yet: none recorded)")

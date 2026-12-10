@@ -9,6 +9,17 @@ thing changed.
 
 This page says what is kept, how it is searched, what was measured, and where it falls short.
 
+In short: an agent stores a conclusion with `note`: its text, the answers it rests on, and the
+ordered steps it took, dead ends included (its flow). `find` searches findings with one Relate
+statement (full-text, vector and graph lookups fused by rank) and returns each with its flow
+and a freshness status, computed by running its queries again and comparing rows:
+`supported`, `rows_changed` or `cannot_check`. `rerun` runs a flow again with one component
+changed, with no model call and no write to the data. `why`, `impact` and `recall` list the
+findings that rest on a field or a stored query. Steps 7 to 10 of `shuttle try` do this live.
+Measured on 14 multi-step tasks and 42 follow-ons: with findings, follow-ons had 5 points more
+facts right and took fewer tool calls, at about twice the cost, and `rerun` went nearly
+unused (details below).
+
 ## What is deterministic and what is not
 
 The parts described here that involve no model: deriving the fields a finding is about,

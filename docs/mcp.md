@@ -87,6 +87,18 @@ happen and writes nothing.
 
 ## Teach mode: the calling agent writes the query
 
+In short:
+
+1. The agent calls `ask` with the user's question, word for word. A hit returns rows, the reading (one sentence on how the question was understood), a trust level (high, medium or low, computed from stored evidence) and any blind-spot note.
+2. A miss returns a brief: the labels the question is about, their stored field meanings, the join route between them and the nearest stored queries.
+3. The agent writes one query and calls `run`. shuttle refuses anything that is not read-only.
+4. The agent calls `remember`. One independent check of the result decides whether the query is served to the next agent.
+
+For a conclusion that took several queries the agent calls `note`, and later agents `find` it
+([findings.md](findings.md)). The agent writes the queries and teaches the memory; shuttle's
+own model calls are the small judgments. Also served: `why`, `impact`, `recall`,
+`definitions`.
+
 `SHUTTLE_MISS` chooses what the server does when memory holds no stored query for a question:
 
 | `SHUTTLE_MISS` | On a miss | Tools added |
@@ -299,6 +311,10 @@ directory the repository root, `env` optional (for example `SHUTTLE_DECIDE_BACKE
 Keys go in the `.env` file (see `.env.example`), never in `.mcp.json`. shuttle finds `.env`
 from any working directory. Replay mode serves only judgments the memory store already holds
 and needs no key: `SHUTTLE_DECIDE_BACKEND=replay SHUTTLE_GENERATE_BACKEND=replay`.
+
+The memory is one `.rl` file a team can copy. Relate's own MCP server can open it read-only:
+`relate serve --mcp stdio --database data/memory.rl --read-only` (needs the `relate` binary;
+shuttle does not).
 
 ## Approval
 

@@ -1922,14 +1922,14 @@ def test_the_page_starts_from_an_empty_memory_unless_told_to_keep_one(tmp_path):
 
 
 def test_the_page_uses_the_colours_and_words_of_design_md():
-    """DESIGN.md at the repository root is the page's design document: its colour tokens are
+    """docs/page-design.md (DESIGN.md format) is the page's design document: its colour tokens are
     the page's CSS variables, and the page says the fixed words it lists."""
     import re
     from pathlib import Path
 
     from shuttle.session import web
 
-    design = (Path(__file__).parent.parent / "DESIGN.md").read_text()
+    design = (Path(__file__).parent.parent / "docs" / "page-design.md").read_text()
     front = design.split("---")[1]
     colours = set(re.findall(r'"(#[0-9A-Fa-f]{6})"', front))
     page = web.page().decode()

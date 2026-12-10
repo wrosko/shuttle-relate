@@ -29,7 +29,7 @@ DUMPS = {
 }
 # Measured on the suggested steps of each shipped data set, claude-haiku-5-5: company $0.012 to
 # $0.014, retail $0.011 to $0.015, ntsb under $0.011 (docs/live-demo.md).
-TOUR_COST = "under $0.05"
+TOUR_COST = "about $0.015"
 NO_KEY = (
     "{var} is not set. Copy .env.example to .env in the repository root and put your key in "
     "it ({why}). Without keys, `uv run shuttle demo run` replays a recorded session."
