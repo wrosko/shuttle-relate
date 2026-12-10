@@ -212,11 +212,14 @@ class Filters:
 
 @dataclass(frozen=True)
 class FindingSettings:
-    """Named knobs of `find`. The fusion constant and the weights of the three structural
-    arms were set on five tasks of the investigation set (15 follow-on questions; see
-    docs/findings.md): with the usual constant of 60 the top ranks of an arm are nearly tied,
-    and the structural arms, which order findings by what they touch and not by the question,
-    pushed the matching finding off the top. They now break ties. The rest is untuned."""
+    """Named knobs of `find`. The fusion constant `c` and the weights of the three
+    structural arms (`w_fields`, `w_session`, `w_dead_ends`) were changed once, after the
+    first benchmark run, using the follow-ons of tasks I01 to I05 of the investigation set
+    (15 follow-on questions, two runs): docs/findings.md, "What was tuned on which tasks".
+    With the usual constant of 60 the top ranks of an arm are nearly tied, and the structural
+    arms, which order findings by what they touch and not by the question, pushed the
+    matching finding off the top; at 10 and a quarter weight they break ties. Nothing else
+    here was tuned, `vector_min_cos` included."""
 
     top: int = 5  # findings returned
     k: int = 20  # candidates per search arm
@@ -232,7 +235,16 @@ class FindingSettings:
     check_findings: int = 5  # at most this many findings are checked per call
     check_queries: int = 8  # at most this many queries per finding
     check_timeout_s: int = 5
+    # rows read per query by the check; raised to the rows recorded then when those were more,
+    # so a result is never cut short of what it is compared with
     check_row_cap: int = 200
+    # The floor of the vector arm with an embedding model: a finding whose cosine similarity
+    # to the question is under it is not a vector match. Not tuned on any data: set low on
+    # purpose so that a rewording of a finding's question still passes, at the cost of
+    # letting some loosely related findings through. With the hashed bag-of-words embedder
+    # (the fallback) cosine says little, so this floor is not used there; instead a finding
+    # reached by the vector arm alone must share at least one word with the question.
+    vector_min_cos: float = 0.3
     session: int = 12  # the caller's latest answers used as seeds of the flow-shape arm
     w_session: float = 0.25
     w_dead_ends: float = 0.25  # the dead-end steps of flows (what was tried, why it failed)

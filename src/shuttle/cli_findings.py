@@ -197,11 +197,11 @@ def _note(args: argparse.Namespace) -> None:
 
 
 def _find(args: argparse.Namespace) -> None:
-    graph, ledger, provider, ask_settings = _open(args, write=True)
+    graph, ledger, provider, _ask_settings = _open(args, write=True)
     try:
         hits = findings.find(
             args.question, graph, ledger, provider, filters=_filter(args), caller=args.caller,
-            check=not args.no_check, limit=args.limit, ask_settings=ask_settings,
+            check=not args.no_check, limit=args.limit,
         )  # fmt: skip
     finally:
         ledger.close()

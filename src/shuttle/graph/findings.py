@@ -344,7 +344,10 @@ _CARRY = (
          AS shares_steps
 """
 )
-# The structural filters of `find` and `list`: each one given must hold.
+# The structural filters of `find` and `list`: each one given must hold. `find` applies them
+# inside every search arm, before the arm is cut to its `k` candidates, so a finding that
+# passes them is not lost behind ones that do not. The names inside (`fx`, `fe`, `fn`) are not
+# used by any arm, so the subqueries do not bind to an arm's own variables.
 _FILTERS = """
       f.graph = $graph
   AND ($kind = '' OR f.kind = $kind)
@@ -353,92 +356,118 @@ _FILTERS = """
   AND ($superseded OR NOT EXISTS { (:Finding)-[:SUPERSEDES]->(f) })
   AND (NOT $ruled_out OR f.kind = 'dead_end'
        OR EXISTS { (f)-[:REACHED_BY]->(:Plan)-[:FLOW_STEP]->(:Step {role: 'dead_end'}) })
-  AND all(x IN $fields WHERE EXISTS { (f)-[:ABOUT]->(:SchemaElement {name: x}) })
-  AND all(x IN $labels WHERE
-        EXISTS { (f)-[:ABOUT]->(e:SchemaElement)
-                 WHERE e.name = x OR e.name STARTS WITH x + '.' }
-        OR EXISTS { (f)-[:ABOUT]->(:Entity {label: x}) })
-  AND all(x IN $entities WHERE
-        EXISTS { (f)-[:ABOUT]->(n:Entity)
-                 WHERE n.ref = x OR toLower(n.name) CONTAINS toLower(x) })
+  AND all(fx IN $fields WHERE EXISTS { (f)-[:ABOUT]->(:SchemaElement {name: fx}) })
+  AND all(fx IN $labels WHERE
+        EXISTS { (f)-[:ABOUT]->(fe:SchemaElement)
+                 WHERE fe.name = fx OR fe.name STARTS WITH fx + '.' }
+        OR EXISTS { (f)-[:ABOUT]->(:Entity {label: fx}) })
+  AND all(fx IN $entities WHERE
+        EXISTS { (f)-[:ABOUT]->(fn:Entity)
+                 WHERE fn.ref = fx OR toLower(fn.name) CONTAINS toLower(fx) })
 """
 # The search arms of `find`. Each ranks findings and contributes weight / (c + rank + 1).
-_ARM_TEXT = """
+# A WHERE right after SEARCH is applied by the index search before its LIMIT.
+_ARM_TEXT = (
+    """
   MATCH (f:Finding) SEARCH f IN (FULLTEXT INDEX finding_text FOR $qtext LIMIT $k) SCORE AS s
-  WHERE f.graph = $graph
-  WITH f ORDER BY s DESC
+  WHERE"""
+    + _FILTERS
+    + """  WITH f ORDER BY s DESC
   WITH collect(f) AS fs
   UNWIND range(0, size(fs) - 1) AS r
   RETURN fs[r] AS f, $w_text / ($c + r + 1) AS part, 'text' AS arm
 """
-_ARM_VECTOR = """
+)
+# Only findings embedded by the question's model, and only above the score floor (the store's
+# vector score is (1 + cosine) / 2).
+_ARM_VECTOR = (
+    """
   MATCH (f:Finding) SEARCH f IN (VECTOR INDEX finding_vec FOR $qvec LIMIT $k) SCORE AS s
-  WHERE f.graph = $graph
+  WHERE f.embedding_model = $embedding_model AND"""
+    + _FILTERS
+    + """  WITH f, s WHERE s >= $vector_min
   WITH f ORDER BY s DESC
   WITH collect(f) AS fs
   UNWIND range(0, size(fs) - 1) AS r
   RETURN fs[r] AS f, $w_vector / ($c + r + 1) AS part, 'vector' AS arm
 """
+)
 # Graph proximity: the schema elements the question's words match, then the findings about
 # them (directly, or about a field of a matching label or relationship type).
-_ARM_FIELDS = """
+_ARM_FIELDS = (
+    """
   MATCH (e:SchemaElement) SEARCH e IN (FULLTEXT INDEX el_text FOR $qtext LIMIT $ke) SCORE AS es
   WHERE e.graph = $graph
   MATCH (f:Finding)-[:ABOUT]->(:SchemaElement)-[:PROPERTY_OF]->{0,1}(e)
-  WITH f, sum(es) AS g ORDER BY g DESC LIMIT $k
+  WHERE"""
+    + _FILTERS
+    + """  WITH f, sum(es) AS g ORDER BY g DESC LIMIT $k
   WITH collect(f) AS fs
   UNWIND range(0, size(fs) - 1) AS r
   RETURN fs[r] AS f, $w_fields / ($c + r + 1) AS part, 'fields' AS arm
 """
-_ARM_ENTITIES = """
+)
+_ARM_ENTITIES = (
+    """
   MATCH (n:Entity) SEARCH n IN (FULLTEXT INDEX entity_text FOR $qtext LIMIT $ke) SCORE AS es
   WHERE n.graph = $graph
   MATCH (f:Finding)-[:ABOUT]->(n)
-  WITH f, sum(es) AS g ORDER BY g DESC LIMIT $k
+  WHERE"""
+    + _FILTERS
+    + """  WITH f, sum(es) AS g ORDER BY g DESC LIMIT $k
   WITH collect(f) AS fs
   UNWIND range(0, size(fs) - 1) AS r
   RETURN fs[r] AS f, $w_entities / ($c + r + 1) AS part, 'entities' AS arm
 """
+)
 # The wordings of the question a finding answers and of the questions its answers answered.
-_ARM_QUESTIONS = """
+_ARM_QUESTIONS = (
+    """
   MATCH (q:Question) SEARCH q IN (FULLTEXT INDEX question_text FOR $qtext LIMIT $kq) SCORE AS s
   WHERE q.graph = $graph
   MATCH (q)-[:GOT]->{0,1}()<-[:ANSWERS|RESTS_ON]-(f:Finding)
-  WITH f, max(s) AS best ORDER BY best DESC LIMIT $k
+  WHERE"""
+    + _FILTERS
+    + """  WITH f, max(s) AS best ORDER BY best DESC LIMIT $k
   WITH collect(f) AS fs
   UNWIND range(0, size(fs) - 1) AS r
   RETURN fs[r] AS f, $w_questions / ($c + r + 1) AS part, 'questions' AS arm
 """
+)
 # Flow shape: the fields and stored queries the asking agent has touched in its recent answers,
 # then the findings whose flow steps read the same fields or used the same stored queries.
-_ARM_SESSION = """
+_ARM_SESSION = (
+    """
   MATCH (:Agent {name: $caller})<-[:ASKED_BY]-(a:Answer)
   WITH a ORDER BY a.at DESC LIMIT $ks
   MATCH (a)-[:FROM_QUERY]->(:Query)-[:TOUCHES|INSTANCE_OF]->(n)
   MATCH (n)<-[:READS|ROUTED_TO]-(:Step)<-[:FLOW_STEP]-(:Plan)<-[:REACHED_BY]-(f:Finding)
-  WHERE f.graph = $graph
-  WITH f, count(DISTINCT n) AS g ORDER BY g DESC LIMIT $k
+  WHERE"""
+    + _FILTERS
+    + """  WITH f, count(DISTINCT n) AS g ORDER BY g DESC LIMIT $k
   WITH collect(f) AS fs
   UNWIND range(0, size(fs) - 1) AS r
   RETURN fs[r] AS f, $w_session / ($c + r + 1) AS part, 'session' AS arm
 """
+)
 # Ruled out: the dead-end steps of flows (what was tried, the query, why it led nowhere),
 # then the findings those flows led to.
-_ARM_DEAD_ENDS = """
+_ARM_DEAD_ENDS = (
+    """
   MATCH (s:Step) SEARCH s IN (FULLTEXT INDEX dead_end_text FOR $qtext LIMIT $kq) SCORE AS ss
   MATCH (s)<-[:FLOW_STEP]-(:Plan)<-[:REACHED_BY]-(f:Finding)
-  WHERE f.graph = $graph
-  WITH f, max(ss) AS best ORDER BY best DESC LIMIT $k
+  WHERE"""
+    + _FILTERS
+    + """  WITH f, max(ss) AS best ORDER BY best DESC LIMIT $k
   WITH collect(f) AS fs
   UNWIND range(0, size(fs) - 1) AS r
   RETURN fs[r] AS f, $w_dead_ends / ($c + r + 1) AS part, 'dead_ends' AS arm
 """
+)
 _FUSE = (
     """
 WITH f, sum(part) AS score, collect(DISTINCT arm) AS matched
-WHERE"""
-    + _FILTERS
-    + "RETURN score, matched,"
+RETURN score, matched,"""
     + _CARRY
     + "ORDER BY score DESC, id\nLIMIT $top\n"
 )
@@ -521,7 +550,7 @@ CALL (t) {
   MATCH (t)-[:APPROVED_FROM]->(a:Answer) RETURN a
 }
 MATCH (a)<-[:RESTS_ON]-(f:Finding)
-RETURN f.id AS id, f.title AS title, f.kind AS kind, f.at AS at,
+RETURN f.id AS id, f.graph AS graph, f.title AS title, f.kind AS kind, f.at AS at,
        collect(DISTINCT a.id) AS answers,
        COLLECT { MATCH (f)-[:WRITTEN_BY]->(g:Agent) RETURN g.name ORDER BY g.name } AS by
 ORDER BY at, id
@@ -558,8 +587,9 @@ def ensure_indexes(conn: Connection, dims: int = DEFAULT_DIMS) -> None:
 
 
 def state(conn: Connection) -> dict[str, Any]:
-    """Which search indexes exist, how many findings there are, and the one embedding model
-    their vectors share (None when there are none or they mix models)."""
+    """Which search indexes exist, how many findings there are, and the embedding models
+    their vectors were made by (`models`; a store may mix them: the vector arm of `find`
+    reads the findings of the question's model only)."""
     present = {row["name"] for row in _run(conn, _SHOW)}
     models = [row["model"] for row in _run(conn, _MODELS)]
     return {
@@ -569,8 +599,16 @@ def state(conn: Connection) -> dict[str, Any]:
         "questions": QUESTION_TEXT in present,
         "dead_ends": DEAD_END_TEXT in present,
         "findings": _run(conn, _COUNT)[0]["n"],
-        "embedding_model": models[0] if len(models) == 1 else None,
+        "models": models,
     }
+
+
+def graph_of(conn: Connection, finding_id: str) -> str:
+    """The graph a finding is about."""
+    rows = _run(conn, "MATCH (f:Finding {id: $id}) RETURN f.graph AS graph", id=finding_id)
+    if not rows:
+        raise LedgerError(f"no finding with id {finding_id!r}")
+    return rows[0]["graph"] or ""
 
 
 def graphs(conn: Connection) -> list[str]:
@@ -731,10 +769,14 @@ def find(
     ruled_out: bool = False,
     dead_ends: bool = True,
     w_dead_ends: float = 0.5,
+    embedding_model: str = "",
+    vector_min: float = 0.0,
 ) -> list[dict[str, Any]]:
     """Findings for a question, best first, each with what it rests on: one statement. With
-    `qvec` None the vector arm is left out; with a `caller` the flow-shape arm is added (the
-    fields and stored queries of the caller's last `ks` answers). Needs the indexes
+    `qvec` None the vector arm is left out; otherwise it reads the findings embedded by
+    `embedding_model` whose score is at least `vector_min` ((1 + cosine) / 2). With a `caller`
+    the flow-shape arm is added (the fields and stored queries of the caller's last `ks`
+    answers). The structural filters hold inside every arm. Needs the indexes
     (`ensure_indexes`, and the schema-element and question indexes teach mode keeps)."""
     params = _filters(graph, fields=fields, labels=labels, entities=entities, agent=agent,
                       kind=kind, since=since, superseded=superseded, top=top,
@@ -744,7 +786,8 @@ def find(
     params.update(qtext=lucene_text(question), k=k, ke=ke, kq=kq, c=c, w_text=w_text,
                   w_fields=w_fields, w_entities=w_entities, w_questions=w_questions)  # fmt: skip
     if qvec is not None:
-        params.update(qvec=[float(x) for x in qvec], w_vector=w_vector)
+        params.update(qvec=[float(x) for x in qvec], w_vector=w_vector,
+                      embedding_model=embedding_model, vector_min=float(vector_min))  # fmt: skip
     if caller:
         params.update(caller=caller, ks=ks, w_session=w_session)
     statement = find_statement(vector=qvec is not None, session=bool(caller), dead_ends=dead_ends)

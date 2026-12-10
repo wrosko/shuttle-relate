@@ -24,12 +24,14 @@ import datetime as dt
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from shuttle import teach as teaching
 from shuttle.compare import rows_digest
 from shuttle.contracts import Answer, CompiledQuery, QuerySource, QueryTarget, Question
 from shuttle.errors import LedgerError, ProviderError, RegistryError, ShuttleError, StoreError
+from shuttle.findings import swap
 from shuttle.findings.model import (
     ANSWERS_MAX,
     CANNOT_CHECK,
@@ -76,7 +78,7 @@ from shuttle.graph.registry import element_key
 from shuttle.graph.retrieval import STOP
 from shuttle.pipeline import NOT_IN_MEMORY, AskSettings, Graph
 from shuttle.providers.base import Provider
-from shuttle.targets import check_read_only, run_query
+from shuttle.targets import run_query
 from shuttle.teach.flow import _elements
 from shuttle.teach.model import RunError
 
@@ -529,11 +531,16 @@ def find(
     check: bool | None = None,
     limit: int | None = None,
     settings: FindingSettings | None = None,
-    ask_settings: AskSettings | None = None,
 ) -> tuple[Hit, ...]:
     """Findings for a question, best first. With no question the filters alone select, newest
     first. Each hit carries the arms that reached it, its word overlap with the question and,
-    unless `check` is off, its freshness from running its queries again. Reads only."""
+    unless `check` is off, its freshness from running its queries again. Reads only.
+
+    The vector arm reads only findings embedded by the provider's own model (a store may hold
+    findings embedded by several). A vector hit counts only above a floor: with the hashed
+    bag-of-words embedder, a finding reached by the vector arm alone that shares no word with
+    the question is dropped; with a model, the arm ignores findings under
+    `FindingSettings.vector_min_cos`."""
     settings = settings or FindingSettings()
     filters = filters or Filters()
     top = max(1, min(int(limit or settings.top), 20))
@@ -561,31 +568,41 @@ def find(
             )
         qvec = None
         model = getattr(provider, "embedding_model", None)
-        if provider is not None and model and state["vector"] and state["embedding_model"] == model:
+        if provider is not None and model and state["vector"] and model in state["models"]:
             with contextlib.suppress(ProviderError, AttributeError):
                 qvec = provider.embed([asked])[0]
+        hashed = bool(model) and str(model).startswith("hash")
+        # the store's vector score is (1 + cosine) / 2; with the hash embedder the floor is
+        # the word rule below instead
+        vector_min = 0.0 if hashed else (1.0 + settings.vector_min_cos) / 2
         rows = store.find(
             conn, graph.name, asked, qvec, fields=filters.fields, labels=filters.labels,
             entities=filters.entities, agent=filters.agent, kind=filters.kind,
-            since=filters.since, superseded=filters.include_superseded, top=top, k=settings.k,
-            ke=settings.ke, kq=settings.kq, c=settings.c, w_text=settings.w_text,
+            since=filters.since, superseded=filters.include_superseded,
+            top=min(top + settings.k, 40) if hashed and qvec is not None else top,
+            k=settings.k, ke=settings.ke, kq=settings.kq, c=settings.c, w_text=settings.w_text,
             w_vector=settings.w_vector, w_fields=settings.w_fields,
             w_entities=settings.w_entities, w_questions=settings.w_questions,
             caller=caller.strip(), ks=settings.session, w_session=settings.w_session,
             ruled_out=filters.ruled_out, dead_ends=bool(state.get("dead_ends")),
-            w_dead_ends=settings.w_dead_ends,
+            w_dead_ends=settings.w_dead_ends, embedding_model=str(model or ""),
+            vector_min=vector_min,
         )  # fmt: skip
         found = []
         for row in rows:
             finding = finding_of(row)
-            found.append(Hit(finding, float(row["score"]), tuple(sorted(row["matched"])),
-                             round(overlap(asked, finding), 3)))  # fmt: skip
+            hit = Hit(finding, float(row["score"]), tuple(sorted(row["matched"])),
+                      round(overlap(asked, finding), 3))  # fmt: skip
+            if hashed and hit.matched == ("vector",) and not hit.overlap:
+                continue  # hashed vectors share buckets by chance: no shared word, no match
+            found.append(hit)
+        found = found[:top]
     checking = settings.check if check is None else check
     out = []
     for n, hit in enumerate(found):
         fresh = Freshness()
         if checking and n < settings.check_findings:
-            fresh = freshness(hit.finding.id, graph, ledger, settings, ask_settings)
+            fresh = freshness(hit.finding.id, graph, ledger, settings)
         out.append(Hit(hit.finding, hit.score, hit.matched, hit.overlap, fresh))
     return tuple(out)
 
@@ -596,7 +613,6 @@ def for_brief(
     ledger: Ledger,
     provider: Provider | None,
     settings: FindingSettings | None = None,
-    ask_settings: AskSettings | None = None,
 ) -> tuple[Hit, ...]:
     """The findings worth showing with a miss: the best few that share enough of the
     question's words. Empty when there are none, or when anything about the search fails: a
@@ -614,7 +630,7 @@ def for_brief(
             return tuple(kept)
         return tuple(
             Hit(h.finding, h.score, h.matched, h.overlap,
-                freshness(h.finding.id, graph, ledger, settings, ask_settings))
+                freshness(h.finding.id, graph, ledger, settings))
             for h in kept
         )  # fmt: skip
     except ShuttleError:
@@ -624,25 +640,37 @@ def for_brief(
 # --------------------------------------------------------------------------- freshness
 
 
+def _same_graph(owner: str, graph: Graph, what: str) -> None:
+    if owner and owner != graph.name:
+        raise ShuttleError(
+            f"{what} was recorded on graph {owner!r}, not on {graph.name!r}: open {owner!r} "
+            "to run its queries"
+        )
+
+
 def freshness(
     finding_id: str,
     graph: Graph,
     ledger: Ledger,
     settings: FindingSettings | None = None,
-    ask_settings: AskSettings | None = None,
 ) -> Freshness:
     """Run the queries behind one finding again and compare each result with the digest
     recorded when the finding was written. Read-only on the data store, capped and timed; no
     model call and nothing written. For an answer that was recomputed after its stored query
-    was corrected, the correcting query is the one run."""
+    was corrected, the correcting query is the one run. A finding of another graph than
+    `graph` is refused."""
     settings = settings or FindingSettings()
-    cap = (ask_settings or AskSettings()).row_cap
+    try:
+        owner = store.graph_of(ledger.conn, finding_id)
+    except LedgerError as exc:
+        raise ShuttleError(str(exc)) from None
+    _same_graph(owner, graph, f"finding {finding_id[:8]}")
     rows = store.current_queries(ledger.conn, finding_id)
     if not rows:
         return Freshness(CANNOT_CHECK, (), "it rests on no recorded answer")
     checks = []
     for row in rows[: settings.check_queries]:
-        checks.append(_check(row, graph, settings.check_timeout_s, cap))
+        checks.append(_check(row, graph, settings.check_timeout_s, settings.check_row_cap))
     left = len(rows) - len(checks)
     changed = [c for c in checks if c.status == ROWS_CHANGED]
     unknown = [c for c in checks if c.status == CANNOT_CHECK]
@@ -676,12 +704,17 @@ def _check(row: Mapping[str, Any], graph: Graph, timeout_s: int, row_cap: int) -
     if target != graph.schema.target:
         return cannot(f"the query is for a {target.kind} store, not this one")
     query = CompiledQuery(source["query"], _params(source.get("params")), target, QuerySource.AGENT)
+    # never below the rows recorded then: a result cut short of them could not be compared
+    cap = max(row_cap, then)
     try:
-        result = run_query(graph.handle, query, timeout_s=timeout_s, row_cap=row_cap)
+        result = run_query(graph.handle, query, timeout_s=timeout_s, row_cap=cap)
     except StoreError as exc:
         return cannot(f"the query no longer runs: {' '.join(str(exc).split())[:200]}")
     now = len(result.rows)
-    if not result.truncated and rows_digest(result) == row["rows_digest"]:
+    if result.truncated:  # more than `cap` (>= then) rows now: the result did change
+        detail = f"{then} rows then, more than {cap} now"
+        return Check(row["answer"], ROWS_CHANGED, detail, then, now, ran)
+    if rows_digest(result) == row["rows_digest"]:
         ordered = re.search(r"\bORDER\s+BY\b", source["query"], re.IGNORECASE)
         detail = "the same rows; their order is not compared" if ordered else ""
         return Check(row["answer"], SUPPORTED, detail, then, now, ran)
@@ -693,7 +726,6 @@ def resting_on_template(
     graph: Graph | None,
     template_id: str,
     settings: FindingSettings | None = None,
-    ask_settings: AskSettings | None = None,
 ) -> list[dict[str, Any]]:
     """The findings that rest on an answer of one stored query, by path; with a `graph`, each
     with its freshness (the queries run again; no model call)."""
@@ -703,8 +735,11 @@ def resting_on_template(
                 "by": ", ".join(row["by"]), "at": row["at"], "answers": row["answers"]}  # fmt: skip
         marks = finding_of(store.get(ledger.conn, row["id"])).changed
         item["changed"] = sorted({f"{c.what}: {c.name}" for c in marks})
-        if graph is not None:
-            fresh = freshness(row["id"], graph, ledger, settings, ask_settings)
+        if graph is not None and row.get("graph") and row["graph"] != graph.name:
+            item["freshness"] = CANNOT_CHECK
+            item["detail"] = f"recorded on graph {row['graph']!r}, not on {graph.name!r}"
+        elif graph is not None:
+            fresh = freshness(row["id"], graph, ledger, settings)
             item["freshness"] = fresh.status
             item["detail"] = fresh.detail
         out.append(item)
@@ -782,59 +817,133 @@ def _overrides(raw: Mapping[Any, Any] | None) -> dict[int, StepOverride]:
     return out
 
 
-def _swaps(replace: Mapping[str, str] | None) -> tuple[tuple[str, str], ...]:
+def _swaps(replace: Mapping[str, str] | None) -> dict[str, str]:
     if replace is None:
-        return ()
+        return {}
     if not isinstance(replace, Mapping) or len(replace) > 20:
         raise ShuttleError("`replace` must be an object of at most 20 text pairs")
-    out = []
+    out = {}
     for old, new in replace.items():
         old, new = str(old), str(new)
         if not old or max(len(old), len(new)) > NAME_MAX:
             raise ShuttleError(
                 f"`replace` pairs are non-empty texts of at most {NAME_MAX} characters"
             )
-        out.append((old, new))
-    return tuple(out)
+        out[old] = new
+    return out
 
 
-def _query_change(before: str, after: str, swaps: Sequence[tuple[str, str]]) -> str:
-    used = [f"{old} -> {new}" for old, new in swaps if old in before and new in after]
-    return "text " + ", ".join(used) if used else "another query"
+def _unmatched(old: str, skipped: set[str], queries: Sequence[str]) -> str:
+    """Why a `replace` pair matched nothing, as an error message."""
+    said = f"`replace` {old!r} matches no value written into the steps that run"
+    if old in skipped:
+        return said + (
+            ": only steps recorded as errors or refusals have it, and those are not run "
+            "unless overridden (`overrides`)"
+        )
+    containing = swap.near(queries, old)
+    if containing:
+        values = ", ".join(repr(v) for v in containing)
+        return said + f"; values that contain it: {values} (`replace` swaps whole values)"
+    if any(old in q for q in queries):
+        return said + (
+            "; it occurs only as part of a name, keyword or number that is syntax (LIMIT, a "
+            "range), which `replace` does not change"
+        )
+    return said
 
 
-def _dry_step(
-    base: Mapping[str, Any],
-    step: FlowStep,
-    text: str,
-    values: Mapping[str, Any],
-    changed: bool,
-    graph: Graph,
-    settings: FindingSettings,
-    ask_settings: AskSettings,
-) -> StepRun:
-    """One step of a dry rerun: the query is checked and run read-only on the data store;
-    nothing is recorded in the memory store."""
-    check = check_read_only(graph.handle, text, values)
-    if not check.ok:
-        return StepRun(**base, outcome=REFUSED, detail=f"not read-only: {check.error}")
-    query = CompiledQuery(text, dict(values), graph.schema.target, QuerySource.AGENT)
-    try:
-        result = run_query(
-            graph.handle, query, timeout_s=ask_settings.statement_timeout_s,
-            row_cap=ask_settings.row_cap,
-        )  # fmt: skip
-    except StoreError as exc:
-        return StepRun(**base, outcome=ERROR, detail=" ".join(str(exc).split())[:400])
-    digest = "" if result.truncated else rows_digest(result)
-    count = len(result.rows)
-    matches = None if changed or not step.rows_digest or not digest else digest == step.rows_digest
-    return StepRun(
-        **base, outcome=ROWS if count else EMPTY, matches_recorded=matches,
-        columns=tuple(result.columns),
-        rows=tuple(tuple(r) for r in result.rows[: settings.rerun_rows]),
-        row_count=count, rows_digest=digest,
-    )  # fmt: skip
+@dataclass(frozen=True)
+class _Planned:
+    """One step of a rerun, worked out before anything runs."""
+
+    step: FlowStep
+    runs: bool
+    text: str
+    template_id: str
+    values: dict[str, Any]
+    note: str  # what was changed, for the run's `changed` ("" when nothing)
+
+
+def _plan(
+    flow: Flow,
+    ledger: Ledger,
+    start: int,
+    changes: Mapping[int, StepOverride],
+    shared: Mapping[str, Any],
+    swaps: Mapping[str, str],
+) -> list[_Planned]:
+    """Every step from `start` on with its query and values for this run. Raises before
+    anything runs when a `params` name or a `replace` value is used by no step that runs."""
+    planned: list[_Planned] = []
+    used: set[str] = set()
+    used_skipped: set[str] = set()
+    names: set[str] = set()
+    names_skipped: set[str] = set()
+    queries: list[str] = []
+    for step in flow.steps:
+        if step.ord < start:
+            continue
+        change = changes.get(step.ord)
+        values = dict(step.params)
+        text, template_id = step.query, step.template_id
+        if change and change.template_id:
+            try:
+                record = TemplateStore(ledger.conn, read_only=True).get(change.template_id)
+            except RegistryError as exc:
+                raise ShuttleError(str(exc)) from None
+            text, template_id = record.template.text, record.id
+            values = {**{p.name: p.example for p in record.parameters},
+                      **{k: v for k, v in values.items()
+                         if k in {p.name for p in record.parameters}}}  # fmt: skip
+        swapped: tuple[str, ...] = ()
+        before = text
+        if change and change.query:
+            text, template_id = change.query, ""
+        elif swaps:
+            new_text, swapped = swap.swap_text(text, swaps)
+            if swapped:
+                text, template_id = new_text, ""
+        values, swapped_values = swap.swap_values(values, swaps)
+        # a step recorded as an error or a refusal runs only when it is overridden
+        runs = bool(text) and (step.outcome not in (ERROR, REFUSED) or change is not None)
+        if not runs:
+            used_skipped.update((*swapped, *swapped_values))
+            names_skipped.update(values)
+            planned.append(_Planned(step, False, step.query, step.template_id,
+                                    dict(step.params), ""))  # fmt: skip
+            continue
+        used.update((*swapped, *swapped_values))
+        names.update(values)
+        queries.append(before)
+        values.update({k: v for k, v in shared.items() if k in values})
+        if change:
+            values.update(dict(change.params))
+        note = ""
+        if text != step.query:
+            pairs = [f"{old} -> {swaps[old]}" for old in swapped]
+            other = change is not None and bool(change.query or change.template_id)
+            note = "text " + ", ".join(pairs) if pairs and not other else "another query"
+        elif _pairs(values) != step.params:
+            note = "values " + ", ".join(k for k, v in values.items()
+                                         if dict(step.params).get(k) != v)  # fmt: skip
+        planned.append(_Planned(step, True, text, template_id, values, note))
+    lost = sorted(set(shared) - names)
+    if lost:
+        if lost[0] in names_skipped:
+            raise ShuttleError(
+                f"only steps recorded as errors or refusals have a value named {lost[0]!r}; "
+                "they are not run unless overridden (`overrides`)"
+            )
+        raise ShuttleError(
+            f"no step of the flow has a value named {lost[0]!r} "
+            f"(values: {', '.join(sorted(names)) or 'none'}); for text written into a query "
+            "use `replace`"
+        )
+    for old in swaps:
+        if old not in used:
+            raise ShuttleError(_unmatched(old, used_skipped, queries))
+    return planned
 
 
 def rerun(
@@ -852,17 +961,21 @@ def rerun(
     ask_settings: AskSettings | None = None,
 ) -> Rerun:
     """Run a recorded flow again, step by step, read-only on the data store and with no model
-    call. `params` replaces a value by name in every step that has it; `replace` swaps a
-    piece of text for another in every step's query and string values (for a value the author
-    wrote into the query: a month, a segment, an id); `overrides` changes one
-    step (other values, another query, or a stored query swapped in); `from_step` starts later.
-    A step recorded as an error or a refusal is skipped unless it is overridden. Each step
-    reports its rows and whether they match the recorded digest (None when the step was
-    changed). Unless dry, each run is recorded as an answer and the whole as a flow derived
-    from the original (`DERIVED_FROM`), attributed to `caller`."""
+    call. `params` replaces a value by name in every step that has it; `replace` swaps a value
+    the author wrote into the queries (a whole quoted string or number: a month, a segment, an
+    id; never a name, a keyword or part of a longer value) and the equal string or number
+    values, in every step; `overrides` changes one step (other values, another query, or a
+    stored query swapped in); `from_step` starts later. A `params` name or a `replace` value
+    that no step that runs has is an error, raised before anything runs. A step recorded as
+    an error or a refusal is skipped unless `overrides` changes it. Each step reports its
+    rows and whether they match the recorded digest (None when the step was changed). Unless
+    dry, each run is recorded as an answer and the whole as a flow derived from the original
+    (`DERIVED_FROM`), attributed to `caller`. A flow of another graph than `graph` is
+    refused."""
     settings = settings or FindingSettings()
     ask_settings = ask_settings or AskSettings()
     flow = flow_of(ledger, ref)
+    _same_graph(flow.graph, graph, f"flow {flow.plan_id[:8]}")
     changes = _overrides(overrides)
     known = {s.ord for s in flow.steps}
     stray = sorted(set(changes) - known)
@@ -870,67 +983,35 @@ def rerun(
         raise ShuttleError(f"the flow has no step {stray[0]} (it has {len(flow.steps)})")
     if params is not None and not isinstance(params, Mapping):
         raise ShuttleError("`params` must be an object")
-    shared = dict(params or {})
-    have = sorted({k for s in flow.steps for k, _ in s.params})
-    lost = sorted(set(shared) - set(have))
-    if lost:
-        raise ShuttleError(
-            f"no step of the flow has a value named {lost[0]!r} "
-            f"(values: {', '.join(have) or 'none'}); for text written into a query use `replace`"
-        )
     if int(from_step or 1) > len(flow.steps):
         raise ShuttleError(f"the flow has {len(flow.steps)} steps: nothing from {from_step} on")
-    swaps = _swaps(replace)
+    planned = _plan(flow, ledger, max(int(from_step or 1), 1), changes, dict(params or {}),
+                    _swaps(replace))  # fmt: skip
     who = caller.strip() or ANONYMOUS
+    dry = dry_run or ledger.read_only
     done: list[StepRun] = []
-    notes: list[str] = []
     stored: list[dict[str, Any]] = []
-    for step in flow.steps:
-        if step.ord < max(int(from_step or 1), 1):
-            continue
-        change = changes.get(step.ord)
-        values = dict(step.params)
-        text, template_id = step.query, step.template_id
-        if change and change.template_id:
-            try:
-                record = TemplateStore(ledger.conn, read_only=True).get(change.template_id)
-            except RegistryError as exc:
-                raise ShuttleError(str(exc)) from None
-            text, template_id = record.template.text, record.id
-            values = {**{p.name: p.example for p in record.parameters},
-                      **{k: v for k, v in values.items()
-                         if k in {p.name for p in record.parameters}}}  # fmt: skip
-        if change and change.query:
-            text, template_id = change.query, ""
-        else:
-            for old, new in swaps:  # a value written into the query, or passed as a string
-                if old in text:
-                    text, template_id = text.replace(old, new), ""
-                values = {
-                    k: v.replace(old, new) if isinstance(v, str) else v for k, v in values.items()
-                }
-        values.update({k: v for k, v in shared.items() if k in values})
-        if change:
-            values.update(dict(change.params))
-        changed = text != step.query or _pairs(values) != step.params
-        if changed:
-            what = [k for k, v in values.items() if dict(step.params).get(k) != v]
-            notes.append(
-                f"step {step.ord}: "
-                + (
-                    _query_change(step.query, text, swaps)
-                    if text != step.query
-                    else "values " + ", ".join(what)
-                )  # fmt: skip
-            )
+    for item in planned:
+        step, text, values = item.step, item.text, item.values
+        changed = item.runs and (text != step.query or _pairs(values) != step.params)
         base = {
             "ord": step.ord,
             "purpose": step.purpose,
             "query": text,
             "params": _pairs(values),
             "overridden": changed,
-            "template_id": template_id,
+            "template_id": item.template_id,
         }
+        if not item.runs:
+            why_not = "no query was recorded" if not text else f"recorded as {step.outcome}"
+            done.append(StepRun(**base, outcome=SKIPPED, detail=f"{why_not}: not run"))
+            continue
+        if len(text) > QUERY_MAX:
+            raise ShuttleError(f"step {step.ord}: a query is at most {QUERY_MAX} characters")
+        # the same path dry or not: with no question nothing is recorded. A real run is
+        # recorded under the flow's own question (a step's purpose is not a question)
+        asked = "" if dry else flow.question
+        outcome = teaching.run(text, values, asked, graph, ledger, ask_settings, caller=who)
         kept = {
             "ord": step.ord,
             "purpose": step.purpose,
@@ -938,17 +1019,6 @@ def rerun(
             "query": text,
             "params": json.dumps(values, default=str),
         }
-        if not text or (step.outcome in (ERROR, REFUSED) and not changed):
-            why_not = "no query was recorded" if not text else f"recorded as {step.outcome}"
-            done.append(StepRun(**base, outcome=SKIPPED, detail=f"{why_not}: not run"))
-            continue
-        if len(text) > QUERY_MAX:
-            raise ShuttleError(f"step {step.ord}: a query is at most {QUERY_MAX} characters")
-        if dry_run or ledger.read_only:  # run it, read-only, and record nothing
-            done.append(_dry_step(base, step, text, values, changed, graph, settings, ask_settings))
-            continue
-        # recorded under the flow's own question: a step's purpose is not a question
-        outcome = teaching.run(text, values, flow.question, graph, ledger, ask_settings, caller=who)
         if isinstance(outcome, RunError):
             done.append(
                 StepRun(**base, outcome=ERROR, detail=f"{outcome.reason}: {outcome.detail}")
@@ -983,13 +1053,13 @@ def rerun(
                 "row_count": count,
                 "rows_digest": digest,
                 "answer_id": outcome.answer_id,
-                "template_id": template_id,
+                "template_id": item.template_id,
                 "path": outcome.path,
                 "trust": outcome.trust,
             }
         )
-    summary = "; ".join(notes)[:400]
-    if dry_run or ledger.read_only:
+    summary = "; ".join(f"step {p.step.ord}: {p.note}" for p in planned if p.note)[:400]
+    if dry:
         return Rerun(flow.plan_id, tuple(done), "", flow.finding_id, who, summary, True)
     asked_q = Question(flow.question, graph.name)
     ledger.record_question(asked_q, graph.schema.fingerprint)

@@ -205,7 +205,14 @@ def test_find_reaches_a_finding_by_text_fields_entities_and_questions(commits, l
     hits = findings.find("which files changed together with ada's", commits, ledger, provider)
     assert hits[0].finding.id == finding.id
     assert {"text", "fields", "questions"} <= set(hits[0].matched)
-    assert hits[0].overlap >= 0.5 and hits[0].score > hits[-1].score
+    assert hits[0].overlap >= 0.5
+    # "Commit count" shares no word with the question and only the hashed vector arm reached
+    # it: it is no longer returned (it was the last hit before the vector floor)
+    assert [h.finding.id for h in hits] == [finding.id]
+    both = findings.find("which files changed together with ada's commits", commits, ledger,
+                         provider, check=False)  # fmt: skip
+    assert both[0].finding.id == finding.id and both[0].score > both[-1].score
+    assert both[-1].finding.title == "Commit count"
     by_entity = findings.find("app.py", commits, ledger, provider)
     assert by_entity[0].finding.id == finding.id and "entities" in by_entity[0].matched
     # the same statement returns what each finding rests on and its flow
@@ -225,8 +232,11 @@ def test_structural_filters_must_all_hold(commits, ledger, provider):
 
     def ids(**filters):
         chosen = findings.Filters(**filters)
-        return [h.finding.id for h in findings.find("files", commits, ledger, provider,
-                                                    filters=chosen, check=False)]  # fmt: skip
+        # both findings share a word with the question ("Commit count" was reached by the
+        # hashed vector arm alone with "files", which the vector floor now drops)
+        return [h.finding.id for h in findings.find("files and commits", commits, ledger,
+                                                    provider, filters=chosen,
+                                                    check=False)]  # fmt: skip
 
     assert len(ids()) == 2
     assert ids(fields=("CO_CHANGED.times",)) == [finding.id]

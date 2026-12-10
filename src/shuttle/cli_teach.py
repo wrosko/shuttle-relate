@@ -62,7 +62,7 @@ def ask(args: argparse.Namespace) -> None:
     if isinstance(outcome, teach.Miss):
         from shuttle import findings
 
-        hits = findings.for_brief(args.question, graph, ledger, provider, None, ask_settings)
+        hits = findings.for_brief(args.question, graph, ledger, provider)
         data = findings.with_findings(teach.miss_dict(outcome), hits)
         if args.json:
             print(json.dumps(data, ensure_ascii=False, default=str))

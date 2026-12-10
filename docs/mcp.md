@@ -158,8 +158,8 @@ with the configured embedder (the local hash embedder when none is configured).
 | Tool | Arguments | Returns | Use it when |
 | --- | --- | --- | --- |
 | `note` | `text` (the conclusion, in your words), `title`, `kind` (`finding`, `definition`, `route`, `dead_end`), `answer_ids` (from `run` or `ask`), optional `question`, `purposes` (answer id to one line), `entities` (`{label, key, name}`), `supersedes`, `caller`, `dry_run` | `noted`: `finding_id`, `rests_on` (each answer's question, query and values), `fields` (derived by following the answers to their queries), `entities`, `flow` | You reached a conclusion over several queries and a later agent should not have to work it out again. |
-| `find` | `question`, optional filters `fields`, `labels`, `entities`, `agent`, `kind`, `since`, `ruled_out` (search what flows tried and ruled out); `caller`, `check` (default true), `limit` (at most 20; the first five are checked for freshness) | `found` or `none`; each finding with `title`, `text`, `by`, `at`, `matched`, `word_overlap`, `rests_on`, `fields`, `flow`, `freshness`, and `changed` when something under it changed | Before a multi-step investigation. |
-| `rerun` | `id` (a finding id or a flow's `plan_id`), `params` (values replaced by name in every step), `replace` (text swapped in every step's query and string values, for a value written into the query), `overrides` (per step: `params`, `query` or `template_id`), `from_step`, `caller`, `dry_run` | `reran`: per step `rows`, `row_count`, `answer_id`, `matches_recorded`, `overridden`; `plan_id` of the recorded run and `derived_from` | You want to check a finding's flow still holds, or run the same investigation with one component changed. |
+| `find` | `question`, optional filters `fields`, `labels`, `entities`, `agent`, `kind`, `since`, `ruled_out` (search what flows tried and ruled out); `caller`, `check` (default true), `limit` (at most 20; the first five are checked for freshness) | `found` or `none` (an unrelated question is `none`: see the vector floor below); each finding with `title`, `text`, `by`, `at`, `matched`, `word_overlap`, `rests_on`, `fields`, `flow`, `freshness`, and `changed` when something under it changed | Before a multi-step investigation. |
+| `rerun` | `id` (a finding id or a flow's `plan_id`, of the server's graph), `params` (values replaced by name in every step), `replace` (a value written into the queries, swapped in every step: a whole quoted string or number, never a name, keyword or part of a longer value), `overrides` (per step: `params`, `query` or `template_id`), `from_step`, `caller`, `dry_run`. A `params` name or `replace` value that no step that runs has is an error | `reran`: per step `rows`, `row_count`, `answer_id`, `matches_recorded`, `overridden`; `plan_id` of the recorded run and `derived_from` | You want to check a finding's flow still holds, or run the same investigation with one component changed. |
 
 What `note` stores: the text as written, who wrote it, the question it answers, and a
 `RESTS_ON` relationship to each answer with the digest of the rows that answer returned. The
@@ -174,12 +174,16 @@ gave its id and a question; what `run` returns is unchanged. The flow is traced 
 A flow is a `Plan` with `Step` nodes, on relationship types of its own (`FLOW_FOR`,
 `FLOW_STEP`), so `plan`, `plan replay` and the explorer's plan pages list what they listed
 before. `rerun` runs a flow's steps again; with `dry_run` the steps are run read-only and
-nothing is recorded.
+nothing is recorded. A step recorded as an error or a refusal is skipped unless `overrides`
+changes it (`params` and `replace` do not make it run). A finding or flow of another graph than
+the one being queried is refused, by `rerun` and by the freshness check.
 
 `freshness` comes from running the queries under a finding again, read-only, with a row cap
-and a timeout: `supported` (every query returns the rows it returned when the finding was
-written), `rows_changed` (at least one does not; `checks` says which) or `cannot_check` (no
-digest, the query no longer runs, or the cap was reached). It says whether the supporting
+(200, raised to the rows recorded then when those were more) and a timeout: `supported` (every
+query returns the rows it returned when the finding was written), `rows_changed` (at least one
+does not, including one that now returns more rows than the cap; `checks` says which) or
+`cannot_check` (no digest because the recorded result was cut at the row cap, the query no
+longer runs, or more than eight queries: the rest are not checked). It says whether the supporting
 rows changed. It does not say the conclusion was right to begin with. The digest ignores row
 order, so a result whose rows only changed places still reads `supported`; and a query with
 `ORDER BY ... LIMIT` over tied rows may read `rows_changed` when the store returns another of
@@ -188,6 +192,13 @@ the tied rows.
 On a miss, `ask` adds `findings` to the brief: up to three stored findings that share at
 least half of the question's words, each with its text, the queries it rests on and its
 freshness. The key is absent when there are none.
+
+`find`'s filters hold inside every search arm, before the arm keeps its best candidates. The
+vector arm reads only findings embedded by the configured embedder's model, and has a floor:
+with a model, a cosine similarity of at least 0.3 (`FindingSettings.vector_min_cos`, not
+tuned); with the hashed bag-of-words fallback, a finding reached by the vector arm alone must
+share at least one word with the question. A question that only shares words with a schema
+field a finding is about can still reach it through the fields arm.
 
 The dead-end steps of flows have a full-text index of their own, over what the step was for,
 its query and why it led nowhere (the error, or that it returned nothing). `find` searches it

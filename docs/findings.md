@@ -100,7 +100,7 @@ Each command also takes `--store GRAPH.rl` (the data, opened read-only) and `--l
 ```sh
 uv run shuttle note "TEXT" --title "TITLE" --answer ANSWER_ID --answer ANSWER_ID --caller me
 uv run shuttle find "why did support tickets jump in October" --caller me
-uv run shuttle rerun FINDING_ID --replace 2026-10-01=2026-04-01 --dry-run
+uv run shuttle rerun FINDING_ID --replace 2026-10-01T00:00:00=2026-04-01T00:00:00 --dry-run
 uv run shuttle findings list
 uv run shuttle findings show FINDING_ID
 uv run shuttle why FINDING_ID          # the paths from the finding to the fields
@@ -166,6 +166,8 @@ Ids differ on every setup, since the layer is replayed.
 CALL {
   // text: full-text over the finding's title, text and question
   MATCH (f:Finding) SEARCH f IN (FULLTEXT INDEX finding_text FOR $qtext LIMIT $k) SCORE AS s
+  WHERE <the structural filters: graph, kind, since, agent, not superseded, fields, labels,
+         entities, ruled_out>   // in every arm, before it is cut to k
   ...
   RETURN fs[r] AS f, $w_text / ($c + r + 1) AS part, 'text' AS arm
   UNION ALL
@@ -184,8 +186,10 @@ CALL {
   MATCH (q)-[:GOT]->{0,1}()<-[:ANSWERS|RESTS_ON]-(f:Finding)
   ...
   UNION ALL
-  // vector: the question's embedding against the findings'
+  // vector: the question's embedding against the findings' (of the same model, over a floor)
   MATCH (f:Finding) SEARCH f IN (VECTOR INDEX finding_vec FOR $qvec LIMIT $k) SCORE AS s
+  WHERE f.embedding_model = $embedding_model AND <the structural filters>
+  WITH f, s WHERE s >= $vector_min
   ...
   UNION ALL
   // session: fields and stored queries of the caller's latest answers, then the findings
@@ -202,8 +206,6 @@ CALL {
   ...
 }
 WITH f, sum(part) AS score, collect(DISTINCT arm) AS matched
-WHERE <the structural filters: graph, kind, since, agent, not superseded, fields, labels,
-       entities, ruled_out>
 RETURN score, matched, f.title, f.text, ...,
        COLLECT { ... } AS rests_on,     // each answer, its query, values and rows digest
        COLLECT { ... } AS fields,       // by path, with whether each is still in the schema
@@ -214,11 +216,27 @@ ORDER BY score DESC LIMIT $top
 ```
 
 Each arm ranks findings and gives `weight / (c + rank + 1)`; the parts are summed (reciprocal
-rank fusion). The vector arm is left out when the question has no vector, the session arm when
-there is no caller. `matched` names the arms that reached each finding. The weights
+rank fusion). `matched` names the arms that reached each finding. The weights
 (`FindingSettings`) are 1.0 for text, vector, entities and questions and 0.25 for fields,
 session and dead ends, with `c` = 10. They started at 0.5 and `c` = 60 and were changed after the
 first benchmark run, using the follow-ons of tasks I01 to I05 only (see the measurement below).
+
+The structural filters are applied inside each arm (a WHERE right after a `SEARCH` is applied by
+the index search before its LIMIT), so a finding that passes them is not lost behind `k`
+findings that do not. The vector arm is left out when the question has no vector, the session
+arm when there is no caller. The vector arm reads only the findings embedded by the question's
+model, so a store that mixes embedders keeps the arm for the rest.
+
+The vector arm has a floor. Relate's vector score is (1 + cosine) / 2; with an embedding model a
+finding under a cosine of 0.3 (`FindingSettings.vector_min_cos`) is not a vector match. That
+value was not tuned on anything: it is set low so that a reworded question still passes. With
+the hashed bag-of-words embedder (the fallback; `bench/` installs shuttle without the `embed`
+extra, so the benchmark below ran with it) cosine says little, so instead a finding reached by
+the vector arm alone is dropped when it shares no word with the question. Before the floor,
+any question returned the stored findings once they had vectors. A question can still reach a
+finding through the fields arm when its words match a field the finding is about: on the demo
+memory, "quarterly revenue by region" matches `Customer.region` and `Customer.arr` and returns
+the churn risk finding.
 
 Output on the memory store of a pilot run (two findings written by a Haiku agent; shortened):
 
@@ -247,14 +265,15 @@ finding 3608c66e: "At-risk active customers: overdue invoice plus open/pending t
 
 Nothing about freshness is stored. `RESTS_ON` carries the digest of the rows each answer
 returned when the finding was written. `find` (for the findings it returns, at most 5 findings
-and 8 queries each) runs those queries again, read-only, with the row cap and a 5 second
-timeout, and compares:
+and 8 queries each) runs those queries again, read-only, with a row cap of 200
+(`FindingSettings.check_row_cap`, raised to the rows recorded then when those were more) and a
+5 second timeout, and compares:
 
 | Status | Meaning |
 | --- | --- |
 | `supported` | every query returns the rows it returned then |
-| `rows_changed` | at least one does not; `checks` names it with the row counts then and now |
-| `cannot_check` | no digest (the result was cut at the row cap), the query no longer runs, or not all queries were checked |
+| `rows_changed` | at least one does not, or now returns more rows than the cap; `checks` names it with the row counts then and now |
+| `cannot_check` | no digest (the result was cut at the row cap when it was recorded), the query no longer runs, or not all queries were checked |
 | `not_checked` | `check` was off |
 
 For an answer that was recomputed after its stored query was corrected, the correcting query
@@ -269,26 +288,38 @@ conclusion was right.
 
 `rerun` runs the recorded steps again in order. As is, it reports per step whether the rows
 match the recorded digest. To rework a flow: `params` replaces a named value in every step
-that has it, `replace` swaps a piece of text in every step's query and string values (for a
-value the author wrote into the query), and `overrides` changes one step (other values, another
-read-only query, or a stored query swapped in). A changed step is not compared with the record.
+that has it, `replace` swaps a value the author wrote into the queries (a whole quoted string
+or number; never a label, property, alias, keyword, the number after LIMIT or SKIP, or part of a
+longer value) and the equal parameter values, and `overrides` changes one step (other values,
+another read-only query, or a stored query swapped in). All swaps are made in one pass, so they
+do not chain, and a new string is written back with its quotes escaped. A `params` name or a
+`replace` value that no step that runs has is an error, raised before anything runs; for a value
+inside a longer one, the error names the values that contain it. A step recorded as an error or
+a refusal is skipped unless `overrides` changes it. A changed step is not compared with the
+record. A finding or flow of another graph than the one queried is refused.
 Unless it is a dry run, the run is recorded as a new flow with `DERIVED_FROM` to the original,
 attributed to the caller. A dry run runs the steps read-only and records nothing.
 
+On the demo memory (`SHUTTLE_LEDGER=data/memory-findings.rl`, `--store data/company.rl`), the
+October ticket spike finding, moved six months back. The queries compare `t.opened_at` with
+`localdatetime('2026-10-01T00:00:00')`, so the whole value is given; `--replace
+2026-10-01=2026-04-01` is refused with "values that contain it: '2026-10-01T00:00:00'":
+
 ```text
-$ uv run shuttle rerun 84f57845 --replace 2026-10-01=2026-04-01 --replace 2026-11-01=2026-05-01 \
-      --replace 2026-09-01=2026-03-01 --dry-run
-would run flow 53ae141c; changed: step 1: text 2026-11-01 -> 2026-05-01, 2026-09-01 -> 2026-03-01; ...
-  1. Ticket counts per month Sep and Oct 2026: 2 rows, not compared
-  2. Incidents linked to October tickets and counts: 2 rows, not compared
+$ uv run shuttle rerun 8267c6f2 --replace 2026-10-01T00:00:00=2026-04-01T00:00:00 \
+      --replace 2026-11-01T00:00:00=2026-05-01T00:00:00 \
+      --replace 2026-09-01T00:00:00=2026-03-01T00:00:00 --dry-run
+would run flow 7fbafc9d; changed: step 1: text 2026-09-01T00:00:00 -> 2026-03-01T00:00:00, ...
+  1. Monthly ticket counts Sep vs Oct 2026: 2 rows, not compared
+  2. Incidents linked to October tickets: 2 rows, not compared
   3. October tickets by product: 5 rows, not compared
-  4. Cause deployment and affected service for INC-0054 and INC-0055: 2 rows, same rows as recorded
-  5. Tickets of INC-0054 in October with products: 0 rows, not compared
-  6. Postmortem for INC-0054: 1 rows, same rows as recorded
+  4. Cause of INC-0054 (deployment, service, affected): 1 rows, same rows as recorded
+  5. September tickets linked to incidents for context: 1 rows, not compared
+1 of 1 compared steps match the record
 ```
 
-The example shows the limit as well: steps 4 to 6 name an incident found in step 2, and a text
-swap of the month does not know that. The agent has to read step 2's new rows and override the
+The example shows the limit as well: step 4 names an incident found in step 2, and a swap of
+the month does not know that. The agent has to read step 2's new rows and override the
 later steps. `rerun` does not carry a value from one step's rows into the next.
 
 ## Dead ends
@@ -463,6 +494,13 @@ here is from the corrected judge, and a reply without a verdict is now asked aga
 - After the measurements, a cold review led to changes the runs did not have: three lines added
   to the tool descriptions, `rerun` refusing a value name that matches no step, and a rerun's
   steps no longer read as part of its caller's next flow.
+- A second review led to more changes the runs did not have, and the benchmark was not run
+  again with them: `find` applies its filters inside each arm, drops a finding reached by the
+  hashed vector arm alone that shares no word with the question, and reads vectors per model;
+  `replace` swaps whole values only and refuses one that matches nothing; freshness reads at
+  least the rows recorded then; `rerun` and the freshness check refuse a finding of another
+  graph. The ranking change could move the "right finding on top" counts above in either
+  direction; it was not measured.
 
 ## Where it falls short
 
@@ -477,16 +515,18 @@ here is from the corrected judge, and a reply without a verdict is now asked aga
   (which findings read the same fields, what was ruled out) work and are in
   [`memory-queries.md`](memory-queries.md), but the measurement does not show them improving `find`.
 - Freshness is coarse. It compares rows of the supporting queries. It flags a finding whose rows
-  changed in a way that does not touch its conclusion, cannot check a result cut at the row cap,
-  and says nothing about whether the conclusion was right when written.
+  changed in a way that does not touch its conclusion, cannot check a result that was cut at the
+  row cap when it was recorded, and says nothing about whether the conclusion was right when
+  written.
 - A finding is as good as the agent that wrote it. Nothing checks that the text follows from
   the rows. In the pilot one agent attached its `purposes` lines to the wrong answers; the flow
   showed the mismatch and nothing stopped it.
 - A non-dry `rerun` records its steps as answers under the flow's original question, including a
   step whose query was changed. The recorded flow says what was changed; the answer on its own
   does not.
-- `replace` is a plain substring swap. It also renames an alias that contains the text, and it
-  cannot swap text that contains `=` from the command line.
+- `replace` swaps whole values only. A month inside a timestamp needs the whole timestamp, a
+  value the query builds (`'2026-' + m`) cannot be swapped, and from the command line it cannot
+  swap text that contains `=`.
 - The flow is attributed by the `caller` id an agent passes. Two agents passing the same id
   would have their steps mixed; over MCP a flow is traced only when `caller` is given.
 - One synthetic graph, two models, one or two runs per condition, a model judge. No person has

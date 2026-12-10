@@ -167,7 +167,7 @@ How to work:
 SYSTEM_FINDINGS_REUSE = (
     _FINDINGS_HEAD
     + """- find: looks up findings that earlier investigators noted. Each has a conclusion, the runs it rests on, the ordered flow of steps, and a freshness check of those runs against the data as it is now.
-- rerun: re-runs the recorded flow of a finding step by step with no model call. To change one component (another month, segment, product or service): replace swaps a piece of text in every step's query and values, params replaces a named value in every step, overrides changes the params, query or template of one step.
+- rerun: re-runs the recorded flow of a finding step by step with no model call. To change one component (another month, segment, product or service): replace swaps a value written into the queries (a whole quoted string or number, such as a full timestamp) in every step, params replaces a named value in every step, overrides changes the params, query or template of one step.
 - run: runs one read-only Cypher query you wrote and returns its rows.
 - schema: what the graph holds (labels, relationship types, properties).
 """
