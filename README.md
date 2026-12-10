@@ -8,14 +8,29 @@ Hackathon.
 
 ![The first screen: three agents, a memory of 66 stored queries, and the company data it reads](docs/landing.png)
 
+## For judges
+
+shuttle keeps the queries agents work out in one Relate graph, each answer linked to the query
+and fields behind it. Agents reuse each other's queries, and a wrong stored query is corrected
+once, with every answer that used it listed and recomputed. Three commands, no key, only `uv`:
+
 ```sh
 git clone https://github.com/wrosko/shuttle && cd shuttle
-uv sync && uv run shuttle demo setup     # needs only uv (it installs Relate too); no key
-uv run shuttle ui --demo                 # opens http://127.0.0.1:8765/
+uv sync && uv run shuttle demo setup     # installs Relate; builds the data and the recorded memory
+uv run shuttle demo run                  # the story in the terminal
+uv run shuttle ui --demo                 # the same as pages: http://127.0.0.1:8765/
 ```
 
 You will see what three agents left behind after 225 asks (66 stored queries, recorded, not
 edited), one real mistake found and corrected across 5 answers, and a field rename caught.
+
+| Criterion | Where it is answered |
+| --- | --- |
+| Use of Relate, connected context | [Why a graph](#why-a-graph); [How shuttle uses Relate](#how-shuttle-uses-relate) (feature, use, file); 14 statements to paste: [docs/memory-queries.md](docs/memory-queries.md) |
+| Functionality | The commands above; [the six steps](#the-story-on-the-page-in-six-steps); [agents over MCP](#how-an-agent-uses-it-mcp-teach-mode); [findings](#findings-a-conclusion-and-the-steps-that-led-to-it) |
+| Usefulness | [Results](#results), including where it does not win; multi-step tasks: [docs/findings.md](docs/findings.md#what-was-measured) |
+| Documentation, reproducibility | [Reproduce](#results) (673 tests, no key); [bench/](bench/README.md); [docs/measurements.md](docs/measurements.md); [AI tools used](#ai-tools-used) |
+| Creativity | A correction is one relationship, a second reading is two hops away, a finding keeps its dead ends |
 
 ## Why a graph
 
@@ -29,8 +44,8 @@ RETURN q.text, a.at, COLLECT { MATCH (a)-[:ASKED_BY]->(g:Agent) RETURN g.name } 
 ```
 
 On the recorded memory this returns the 4 answers served from that query; the full statement
-adds the answer it was first kept from, 5 in all. The same graph holds the data's own schema as nodes, so a stored query links to the fields it
-reads. "Why this answer?" is a path of no fixed length from an answer to those fields, and a
+adds the answer it was first kept from, 5 in all. The same graph holds the data's own schema
+as nodes, so a stored query links to the fields it reads. "Why this answer?" is a path of no fixed length from an answer to those fields, and a
 join route is a `SHORTEST` path over the schema. In tables these are recursive queries over a
 model that has to be designed up front; here they are the relationships already written.
 
@@ -45,10 +60,9 @@ The page opens on one sentence and a five-box sketch (three agents, the memory, 
 5. **The whole memory.** Drawn as three columns: questions by agent, the stored queries that answered them, the fields those read, with the story's stored query lit. Hover anything.
 6. **A field is renamed.** 20 stored queries read `Customer.name`. All 20 are stopped before they serve a stale answer.
 
-The story's addresses are `#/step/1` to `#/step/6`; the older `#/tour/N` links still open the step they named.
-
-`uv run shuttle demo run` prints the same story in the terminal. How the memory was recorded,
-and what the correction fixed and did not: [docs/demo-memory.md](docs/demo-memory.md).
+`uv run shuttle demo run` prints the same story in the terminal; the steps are at `#/step/1` to
+`#/step/6`. How the memory was recorded, and what the correction fixed and did not:
+[docs/demo-memory.md](docs/demo-memory.md).
 
 ## Live mode, with your keys
 
@@ -173,7 +187,8 @@ is in [bench/](bench/README.md); every command takes `--dry-run`, which prints t
 | Tool | Role |
 | --- | --- |
 | `google/gemini-decision-1` (OpenRouter Decisions API) | Every runtime judgment; its options and probabilities are stored. |
-| `claude-opus-5-5`, `claude-haiku-5-5` (Anthropic API) | The two query writers; Opus also drafts field meanings; Haiku is the benchmark agent. |
+| `claude-opus-5-5`, `claude-haiku-5-5` (Anthropic API) | The two query writers; Opus also drafts field meanings; Haiku is the benchmark agent and the findings benchmark's judge. |
+| `claude-sonnet-5-5` (Anthropic API) | A second benchmark agent (a 40-question subset, the findings benchmark); judge of drafted field meanings. |
 | `minishlab/potion-base-8M`, `google/embeddinggemma-2` (local, optional) | Embeddings for search over large memories. |
 | Claude Code | Wrote this repository's code, tests and documentation, and ran the measurements. |
 
