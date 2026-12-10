@@ -214,6 +214,10 @@ def _dry_run(args: argparse.Namespace, settings: Settings) -> str:
     return f"dry run: would serve {ledger or 'a temporary memory store'} {mode} on {where}"
 
 
+REPLAY_OFF = (
+    "This is the recorded replay: nothing here calls a model. To ask live, run "
+    "`shuttle try` in the terminal, or `shuttle ui --demo --live` for this page."
+)
 _NO_STORE = (
     "nothing to show: pass --store GRAPH.rl to ask questions, --ledger PATH.rl (or set "
     "SHUTTLE_LEDGER) to explore a memory store, or try `shuttle ui --demo`"
@@ -258,6 +262,11 @@ def _explorer(args: argparse.Namespace, settings: Settings, workdir: Path) -> Ex
             )
         explorer = Explorer((StoreRef("memory", "Memory store", ledger, store, args.graph or ""),))
     main = explorer.stores[0]
+    if args.demo and not args.live:
+        # The replay is a recording: it never turns live asks on by itself, whatever keys a
+        # .env file in this folder or a parent happens to hold. `--live` is the switch.
+        explorer.live = Live(None, off=REPLAY_OFF)
+        return explorer
     if main.data is None:
         explorer.live = Live(None)
         return explorer

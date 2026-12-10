@@ -1,0 +1,161 @@
+"""The suggested steps of the live session, for the data sets shipped with the repository.
+
+A tour is data: questions that were checked to work live on that data set (how, and how
+often, is in docs/live-demo.md), in an order that tells one thread. Nothing in the session
+depends on a tour; any Relate store works without one.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import date
+from typing import Any
+
+from shuttle.graph import demo_change
+from shuttle.session.model import Change, Tour, TourStep
+from shuttle.session.narrate import value
+
+COMPANY = Tour(
+    data="company",
+    about="a synthetic software company: customers, subscriptions, invoices, support tickets, "
+    "services, incidents, people (5,098 nodes)",
+    steps=(
+        TourStep(
+            "ask",
+            "Which customers have overdue invoices, and how much does each owe?",
+            "support-agent",
+            "The memory is empty, so the agent works the query out and teaches it to the memory.",
+        ),
+        TourStep(
+            "ask",
+            "Who owes us money on overdue invoices?",
+            "finance-agent",
+            "Another agent, other words. It should come from memory, without writing a query.",
+        ),
+        TourStep(
+            "why",
+            look_for="The path in the memory graph from that answer to the stored query, the "
+            "checks that let it be served and the fields it reads.",
+        ),
+        TourStep(
+            "ask",
+            "What is the overdue balance of the enterprise accounts?",
+            "finance-agent",
+            '"Enterprise" is a customer segment and also a plan tier in this data. The agent '
+            "picks one reading and teaches it.",
+        ),
+        TourStep(
+            "ask",
+            "How much overdue money do enterprise accounts owe us?",
+            "ops-agent",
+            "A third agent gets the stored reading from memory, right or wrong.",
+        ),
+        TourStep(
+            "correct",
+            who="you",
+            look_for="A person says the other reading was meant (the session takes whichever "
+            "reading the agent did not store). One correction: the stored query is replaced, "
+            "and every answer that used it is listed and run again. No answer is deleted.",
+            when=(
+                (
+                    "plan_tier",
+                    "enterprise means the customer segment (Customer.segment = 'Enterprise'), "
+                    "not the plan tier",
+                ),
+                (
+                    "segment",
+                    "enterprise means the plan tier (Customer.plan_tier = 'enterprise'), not "
+                    "the customer segment",
+                ),
+            ),
+        ),
+        TourStep(
+            "ask",
+            "What do the overdue invoices have in common? Split the overdue amount by customer "
+            "segment and by billing cycle, and name the customer with the largest overdue "
+            "balance.",
+            "finance-agent",
+            "This takes several queries. The conclusion is kept with the steps that led to it.",
+        ),
+        TourStep(
+            "ask",
+            "Where is the overdue money concentrated?",
+            "ops-agent",
+            "A later agent finds that conclusion, with its steps, checked against the data now.",
+        ),
+        TourStep(
+            "change",
+            look_for="The data changes under the memory: the largest debtor pays. The memory "
+            "is not told.",
+        ),
+        TourStep(
+            "ask",
+            "Where is the overdue money concentrated?",
+            "support-agent",
+            "The stored conclusion is flagged as changed instead of being repeated; the agent "
+            "runs its steps again and stores the new one.",
+        ),
+    ),
+    change=Change(
+        "pay_largest_overdue",
+        "the customer with the largest overdue balance pays all of its overdue invoices",
+    ),
+)
+
+NTSB = Tour(
+    data="ntsb",
+    about="one year (2022) of the US NTSB aviation accident database, as published: 1,687 "
+    "events, cryptic column names such as ev_highest_injury and far_part (18,579 nodes)",
+    steps=(
+        TourStep(
+            "ask",
+            "How many accidents in 2022 were fatal?",
+            "analyst-a",
+            "The memory is empty. The agent has to find which coded columns mean this "
+            "(ev_type, ev_highest_injury), then teaches the query to the memory.",
+        ),
+        TourStep(
+            "ask",
+            "How many fatal accidents were there in 2022?",
+            "analyst-b",
+            "Another agent, other words. It should come from memory, without reading the "
+            "schema again.",
+        ),
+        TourStep(
+            "why",
+            look_for="The path in the memory graph from that answer to the stored query, the "
+            "checks that let it be served and the columns it reads.",
+        ),
+        TourStep(
+            "ask",
+            "Which aircraft makes had the most fatal accidents, and in which phase of flight "
+            "did those happen? Look at the top three makes.",
+            "analyst-b",
+            "This takes several queries. The conclusion is kept with the steps that led to it.",
+        ),
+        TourStep(
+            "ask",
+            "Which makes are behind most fatal accidents?",
+            "analyst-c",
+            "A later agent finds that conclusion, with its steps, checked against the data now.",
+        ),
+    ),
+)
+
+TOURS = {tour.data: tour for tour in (COMPANY, NTSB)}
+
+
+def _pay_largest_overdue(conn: Any) -> str:
+    paid = demo_change.pay_largest_overdue(conn, date.today().isoformat())
+    if paid is None:
+        return "nothing changed: no invoice is overdue"
+    return (
+        f"{paid['customer']} paid its {paid['invoices']} overdue invoice"
+        f"{'' if paid['invoices'] == 1 else 's'} ({value(float(paid['owed']))}); they are now "
+        "marked paid in the data"
+    )
+
+
+# name -> a function of an open, writable data connection that applies the change and says
+# what it did
+CHANGES: dict[str, Callable[[Any], str]] = {"pay_largest_overdue": _pay_largest_overdue}

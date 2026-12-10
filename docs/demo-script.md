@@ -1,87 +1,96 @@
 # Two-minute video: beat by beat
 
-One thread: an agent works out a query, another agent reuses it, an answer is traced to why, a
-wrong stored query is corrected and the answers that used it are listed and recomputed. Then
-one beat on findings. Everything is the recorded memory, offline, no key. Ten beats, 1:54 in
-all. No live ask: it needs keys and several seconds of waiting.
+The video shows the live session, `uv run shuttle try`, from start to end: a real agent, real
+model calls, one subject (overdue invoices) followed through ten steps. Nothing on screen is
+recorded output. The recorded replay (`shuttle demo run`, `shuttle ui --demo`) is not in the
+video.
+
+The ten steps take about 60 seconds of model time (59 to 64 s in three runs) and print about
+400 lines. Two minutes is enough if the waits are cut in the edit and the long step (7) is
+scrolled past. Cut waits only: do not edit, reorder or retype output.
 
 ## Before recording
 
 ```sh
-uv sync && uv run shuttle demo setup
-uv run shuttle ui --demo --port 8765 --no-open
-cp data/memory.rl /tmp/memory-copy.rl    # for beat 8; copy again before each take
+uv sync
+cp .env.example .env                 # the two keys; keep this file off screen
+uv run shuttle doctor                # both keys set
+uv run shuttle try --tour --fresh    # one full practice run; about $0.014
 ```
 
-Browser: one window, 1440 by 900, zoom 100%. Terminal: a second window in the repository,
-wide enough for long lines, with this command typed and not yet run:
+Terminal: one window, at least 110 columns and 40 rows, a large font, good contrast. Clear the
+screen. Type, and do not yet run:
 
 ```sh
-uv run shuttle recall 5187b393 --ledger /tmp/memory-copy.rl --store data/company.rl \
-  --correct-with 42b42626 --by data-lead --recompute
+uv run shuttle try --fresh
 ```
 
-Start at `http://127.0.0.1:8765/#/?theme=light`. The button at the bottom of each step, or the
-right arrow key, goes to the next one. The explorer and the command can run at the same time:
-the explorer works on its own copy of the memory.
+`--fresh` starts from an empty memory and a fresh working copy of the data, so every take
+begins the same way. The wording of the agent's answers, the query text and the timings differ
+from take to take. In step 4 the agent chooses one of two readings by itself; the script below
+works for either.
 
 ## Beats
 
-| # | Time | Screen | Do | Say |
-| --- | --- | --- | --- | --- |
-| 1 | 0:00 | `#/?theme=light` | Nothing | "shuttle is a shared memory of the queries agents write over company data, kept in one Relate graph." |
-| 2 | 0:10 | `#/step/1?theme=light` | Nothing | "finance-bot worked out this query. support-bot asked something similar in other words and got the answer from memory." |
-| 3 | 0:22 | same page | Open "Show more", scroll to "Show the Cypher query behind this picture", open it | "Each answer links to its stored query and the fields it reads. This picture is one Cypher path query." |
-| 4 | 0:36 | `#/step/2?theme=light` | Nothing | "This stored query read Enterprise as a plan tier. Five answers used it. shuttle noted that Enterprise is also a customer segment." |
-| 5 | 0:50 | `#/step/3?theme=light` | Nothing | "Another agent's query reads it as the segment. It is two hops away in the graph." |
-| 6 | 1:00 | `#/step/4?theme=light` | Nothing | "One correction puts that reading in place. The five answers are found by one path query and recomputed, with no model call." |
-| 7 | 1:14 | same page | Point at the note under the number | "It is a second reading, not ground truth. A person or agent still decides." |
-| 8 | 1:20 | terminal | Run the `recall` command | "The same from the command line, on a copy: five answers listed, each recomputed." |
-| 9 | 1:30 | `#/findings?theme=light` | Click "Active customers at churn risk", scroll to "How it was reached" | "An agent can also keep a finding: the conclusion, the answers it rests on, and its steps, dead end included. If those rows change, it is flagged." |
-| 10 | 1:44 | README on github.com, "Results" | Scroll to the table | "On single questions it is level with an agent writing its own queries. The repository runs offline." |
+Each "Enter" runs the next suggested step. Wait for the cost line (`... s · ...`) before
+speaking over the result.
+
+| # | Time | Do | Say |
+| --- | --- | --- | --- |
+| 1 | 0:00 | Run the command. The header prints: agent, memory, the two keys accepted, "it is empty". | "shuttle is a memory for agents that query company data. It is one Relate graph in one file. This is a live session: a real agent, and a memory that starts empty." |
+| 2 | 0:12 | Enter (step 1) | "A support agent asks who has overdue invoices. The memory has nothing, so it hands back the part of the schema and the join route. The agent writes the query, runs it, and teaches it to the memory. A separate check of the rows decides whether it will be served." |
+| 3 | 0:30 | Enter (step 2) | "A second agent, a new conversation, other words. This time the answer comes from memory: no query written. The line at the bottom has both times." |
+| 4 | 0:42 | Enter (step 3, `/why`) | "Why this answer is a path in the graph: the question, the stored query, who wrote it, what checked it, the fields it reads. No model call." |
+| 5 | 0:54 | Enter, wait, Enter (steps 4 and 5) | "Enterprise is a customer segment and also a plan tier in this data. One agent picks a reading and teaches it. Another agent is served that reading." |
+| 6 | 1:10 | Enter (step 6, `/correct`) | "A person says the other reading was meant. One correction replaces the stored query, and the two answers that used it are listed, with who got them, and run again. Nothing is deleted." |
+| 7 | 1:26 | Enter (step 7); cut the wait, scroll to the "stored its conclusion" line | "A question that takes several queries. The agent keeps its conclusion with the steps behind it." |
+| 8 | 1:36 | Enter (step 8) | "A later agent asks something close. It gets the conclusion and its steps, after shuttle has run them again: still the same rows." |
+| 9 | 1:44 | Enter, Enter (steps 9 and 10); stop on the line that starts `CHANGED:` | "Now the largest debtor pays. The memory is not told. Asked again, the stored conclusion is flagged as changed, and the agent redoes the steps and replaces it." |
+| 10 | 1:56 | Type `/cost` | "Ten steps, about a cent and a half. The commands are in the README." |
 
 ## What is on screen at each beat
 
-1. The sentence "A shared memory of the queries agents write.", five boxes (finance-bot,
-   ops-bot, support-bot, 66 stored queries, company.rl), "3 agents, 225 questions, recorded and
-   not edited."
-2. "One agent's query answered another agent." Question, answer (9 rows), stored query by
-   finance-bot, 9 fields; "18 questions from 3 agents were answered by this stored query." The
-   question support-bot asked is recorded as it was ("What is ga in Larkspur Vault?").
-3. The full path (question, answer, stored query "Taught by finance-bot", the fields), then the
-   Cypher statement.
-4. "One stored query read “enterprise” as Subscription.plan_tier." "Enterprise" and the two fields
-   it is a value of; "5 answers used this query: finance-bot 3, support-bot 2."
-5. Two stored queries joined through `Subscription.billing_cycle`; "2 hops between the two stored
-   queries".
-6. Old and new stored query, "5 marked, all kept", "5 recomputed", "0 model calls", and the two
-   row totals (ARR 209,706 against 187,404).
-7. The same page; the note "It is a second reading, not ground truth".
-8. "5 answers recomputed with stored query 42b42626, no model call", then one line per answer:
-   old id, new id, 2 rows. The new ids differ on every take.
-9. The finding, "Still supported: all 2 queries it rests on return the rows they returned
-   then.", and three steps; step 2 reads "Count tickets with an escalated tag by status · empty
-   · dead end".
-10. The results table.
+1. Seven header lines. `keys OpenRouter: accepted`, `keys Anthropic: accepted`, `it is empty`.
+2. `[support-agent] Which customers have overdue invoices, and how much does each owe?` Four
+   numbered lines: asked the memory (not in memory; one join route, "shortest paths over the
+   schema"), asked for a stored conclusion (none), wrote a query and ran it (26 rows, a table),
+   taught the query (kept; "an independent check put p=0.9 on these rows"). `worked out now`.
+3. `[finance-agent] Who owes us money on overdue invoices?` `asked the memory for a stored
+   query: found; run on the data now: 26 rows`. Last line: `answered from memory (working it
+   out took 6.8 s)`.
+4. `why this answer: a path in the memory graph (no model call)`, then one arrow per hop:
+   answer, stored query, judged, value, evidence, reads.
+5. Step 4 ends `worked out now` with one row; the answer names the reading the agent chose.
+   Step 5: `answered from memory`, the same single row.
+6. `the stored query for "..." is said to be wrong: enterprise means ...`. Line 3:
+   `corrected the stored query once, for every agent: 2 answers marked, 2 recomputed, none
+   deleted`, then the two agents and their questions.
+7. Three `wrote a query and ran it` blocks, then `stored its conclusion with the steps behind
+   it: kept: "..."` and `it rests on 3 answers; 3 steps kept`.
+8. `asked the memory for a stored conclusion: found 1`, the conclusion,
+   `checked now: its queries still return the rows they returned then`, the three steps.
+   `answered from a stored conclusion`.
+9. `Lantern Freight Ridge paid its 2 overdue invoices (10,698.80)`. Then, in step 10,
+   `CHANGED: the data is not what it was when this was written (3 of 3 queries it rests on
+   return other rows now)`, three queries again, and `it replaces the earlier conclusion`.
+10. `8 questions: $0.01.. (agent ... on claude-haiku-5-5, memory judgments ...)`.
 
 ## Notes for the take
 
-- Say "note" and "the other reading", not "error detection". In this memory 3 of the 7 notes
-  are false alarms and 3 wrong answers carry no note ([demo-memory.md](demo-memory.md)).
-- Beats 6 and 7: the correction puts another agent's reading in place. Do not say it is now
-  correct. The two totals show that the readings differ, not which is right.
-- Beat 9: the demo's findings all read "Still supported"; the flag is said, not shown. What was
-  measured: every stored finding whose underlying answers changed was flagged
-  ([findings.md](findings.md#a-stale-finding)). Do not present `rerun`; agents rarely used it.
-  If a number is spoken, use "more facts right on follow-on tasks, at about twice the cost".
-- Beat 10: say "level". Do not say "more accurate" or "cheaper"; on clean data it was neither.
-  If one more number is spoken, use one with its n and no comparison adjective, for example
-  "with stored field meanings on a badly named schema, 77 of 100 right against 60 without".
-- Every number on screen in beats 1 to 7 is read from the memory file;
-  `uv run shuttle demo run` prints the same ones.
-- `?theme=light`, `?names=1` (Relate labels on the boxes) and `?query=1` ("Show more" and the
-  Cypher panel open) go after the hash route, for example `#/step/1?theme=light&query=1`.
-- Left out to keep one thread: step 5 (the whole memory as a graph) and step 6 (a field rename
-  stops the 20 stored queries that read it). Either can replace beat 10 if the take runs short.
-- Leave out of the video: the legend, the replay slider, "More controls", trust levels, the
-  list of MCP tools, costs, the theme and label switches.
+- Say "from memory", "faster", "checked". Do not say "cheaper" or "more accurate": on single
+  questions shuttle measured level with a plain agent and not cheaper (README, Results).
+- Beat 3: read the two times off the screen. Do not round the difference up; in the checked
+  runs it was between one and four seconds.
+- Beat 6: the correction puts another reading in place. Do not say it is now correct. The
+  session takes "the other reading" from whichever one the agent stored; say "a person says",
+  which is what the screen says.
+- Beat 9: `/change` writes to the session's working copy of synthetic data.
+- If a take goes wrong (a reworded question is not matched, or the agent stores nothing in
+  step 7), start again with `--fresh`. How often that happened in the checked runs:
+  [live-demo.md](live-demo.md#how-it-was-checked).
+- If the video runs long, shorten inside beats 5 to 7 in the edit; keep beats 2, 3, 8 and 9
+  whole (reuse, and a conclusion checked against changed data).
+- One optional insert after beat 4 if there is time: type `/relate`. It prints the Relate
+  statement behind `/why`, a variable-length path with `COLLECT` subqueries.
+- Leave out of the video: `--data ntsb`, the MCP configuration, the replay and the explorer
+  page.

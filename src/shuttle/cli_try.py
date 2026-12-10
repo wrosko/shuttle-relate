@@ -1,0 +1,284 @@
+"""`shuttle try`: use shuttle live, in the terminal, with your own keys.
+
+A real agent (Anthropic's `claude-haiku-5-5` unless `--model` says otherwise) answers the
+questions you type, through the same tools `shuttle mcp` serves and into one memory file. Each
+step is printed as it happens. Thin: resolve the data and the memory, check the keys, hand over
+to `shuttle.session.shell.Shell`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import logging
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from shuttle.config import Settings, load_settings
+from shuttle.errors import ConfigError, ShuttleError
+from shuttle.providers.agent import AGENT_MODELS, DEFAULT_AGENT_MODEL, AgentClient
+
+LIVE_FOLDER = "live"
+DUMPS = {"company": "company-small.jsonl.gz", "ntsb": "ntsb/ntsb-2022.jsonl.gz"}
+# Measured on the suggested steps of the company data, claude-haiku-5-5 (docs/live-demo.md).
+TOUR_COST = "under $0.05"
+NO_KEY = (
+    "{var} is not set. Copy .env.example to .env in the repository root and put your key in "
+    "it ({why}). Without keys, `uv run shuttle demo run` replays a recorded session."
+)
+
+
+def register(commands: Any) -> None:
+    command = commands.add_parser(
+        "try",
+        help="use shuttle live in the terminal: a real agent answers your questions through "
+        "shuttle's tools, step by step (needs ANTHROPIC_API_KEY and OPENROUTER_API_KEY)",
+        description="A live session. Type a question, or press Enter for the next suggested "
+        "step. A real agent answers through shuttle's tools; every step is shown: what it "
+        "asked the memory, the query it wrote, the rows, what the memory kept. /help lists "
+        "the commands (/why, /relate, /memory, /correct, /change, /as).",
+    )
+    command.set_defaults(run=_try)
+    command.add_argument(
+        "--data",
+        choices=sorted(DUMPS),
+        default="company",
+        help="a data set shipped with the repository: company (synthetic, the default) or "
+        "ntsb (one year of the real NTSB aviation accident database)",
+    )
+    command.add_argument(
+        "--store", help="your own Relate store (.rl) instead of --data; opened read-only"
+    )
+    command.add_argument(
+        "--memory", help="the memory file (.rl; default: data/live/<name>-memory.rl)"
+    )
+    command.add_argument(
+        "--model",
+        default=DEFAULT_AGENT_MODEL,
+        choices=AGENT_MODELS,
+        help=f"the agent's model (default: {DEFAULT_AGENT_MODEL})",
+    )
+    command.add_argument(
+        "--fresh",
+        action="store_true",
+        help="start from an empty memory and, for --data, a fresh copy of the data",
+    )
+    command.add_argument(
+        "--budget", type=float, default=1.0, help="stop once the session has spent this (USD)"
+    )
+    command.add_argument("--as", dest="who", default="", help="the first agent's name")
+    command.add_argument("--tour", action="store_true", help="run every suggested step, then exit")
+    command.add_argument(
+        "--no-check", action="store_true", help="skip the two free key checks at the start"
+    )
+    command.add_argument("--data-dir", help="folder with the shipped data (default: ./data)")
+    command.add_argument(
+        "--dry-run", action="store_true", help="say what would be used; no model call, no write"
+    )
+
+
+def _paths(args: argparse.Namespace) -> tuple[Path, Path, Path | None, str]:
+    """(data store, memory file, the dump to build the store from or None, data name)."""
+    from shuttle.demo.setup import data_dir
+
+    if args.store:
+        store = Path(args.store)
+        if not store.exists():
+            raise ConfigError(f"Relate store not found: {store}")
+        name = store.stem
+        memory = Path(args.memory) if args.memory else Path("data") / LIVE_FOLDER / (
+            f"{name}-memory.rl"
+        )  # fmt: skip
+        return store, memory, None, name
+    data = data_dir(args.data_dir)
+    dump = data / DUMPS[args.data]
+    if not dump.is_file():
+        raise ConfigError(f"{dump} not found; run from the repository root or pass --data-dir")
+    folder = data / LIVE_FOLDER
+    memory = Path(args.memory) if args.memory else folder / f"{args.data}-memory.rl"
+    return folder / f"{args.data}.rl", memory, dump, args.data
+
+
+def _need_keys(settings: Settings) -> None:
+    if not settings.has_key("ANTHROPIC_API_KEY"):
+        raise ConfigError(
+            NO_KEY.format(var="ANTHROPIC_API_KEY", why="the agent runs on the Anthropic API")
+        )
+    if settings.decide_backend == "openrouter" and not settings.has_key("OPENROUTER_API_KEY"):
+        raise ConfigError(
+            NO_KEY.format(
+                var="OPENROUTER_API_KEY",
+                why="shuttle's own judgments run on OpenRouter's Decisions API",
+            )
+        )
+
+
+def _check_keys(settings: Settings, client: Any, out: Callable[[str], None]) -> None:
+    """Two free requests: does each provider accept its key. Raises one line when not."""
+    from shuttle.errors import ProviderError
+
+    if settings.decide_backend == "openrouter":
+        from shuttle.providers.openrouter import key_status
+
+        status = key_status(settings.key("openrouter"))
+        if not status["ok"]:
+            raise ProviderError(
+                f"OPENROUTER_API_KEY: {status['detail']}. Check the key in .env, or its limit "
+                "at openrouter.ai/settings/keys."
+            )
+        out(f"keys     OpenRouter: {status['detail']}")
+    client.check()
+    out("keys     Anthropic: accepted (a key with no credit shows on the first question)")
+
+
+def _prepare(store: Path, memory: Path, dump: Path | None, fresh: bool) -> None:
+    from shuttle.graph.dumpio import load_dump
+
+    memory.parent.mkdir(parents=True, exist_ok=True)
+    if fresh and memory.exists():
+        memory.unlink()
+    if dump is not None and (fresh or not store.exists()):
+        store.parent.mkdir(parents=True, exist_ok=True)
+        result = load_dump(dump, store, force=True)
+        if not result["ok"]:
+            raise ShuttleError(f"the data loaded from {dump} does not match its header")
+
+
+def _try(
+    args: argparse.Namespace,
+    *,
+    client: AgentClient | None = None,
+    provider_for: Callable[[Any], Any] | None = None,
+    read: Callable[[str], str] | None = None,
+    out: Callable[[str], None] = print,
+) -> None:
+    """`client`, `provider_for` and `read` are for tests: a scripted agent, a scripted decision
+    provider and scripted input. With none given, the real ones are used."""
+    from shuttle import cli
+    from shuttle.graph import live
+    from shuttle.providers import build_provider
+    from shuttle.session.shell import Shell
+    from shuttle.session.toolbox import Toolbox
+    from shuttle.session.tours import TOURS
+
+    settings = load_settings()
+    store, memory, dump, name = _paths(args)
+    store, memory = cli._relative(store), cli._relative(memory)
+    tour = TOURS.get(name) if dump is not None else None
+    live_run = client is None
+    if live_run and not args.dry_run:
+        _need_keys(settings)  # before anything is printed or built
+    out(f"shuttle try: a live session on {tour.about if tour else store}")
+    out(f"agent    {args.model} (Anthropic API): writes the queries, calls shuttle's tools")
+    out(
+        f"shuttle  {settings.decide_model} ({settings.decide_backend}): judges whether a stored "
+        "query fits a question and whether rows answer it"
+    )
+    out(
+        f"data     {store}"
+        + (" (a working copy; /change writes to it)" if dump else " (read-only)")
+    )
+    out(f"memory   {memory} (one Relate file; everything the agents learn goes here)")
+    if args.dry_run:
+        build = (
+            f"build {store} from {dump}; " if dump and (args.fresh or not store.exists()) else ""
+        )
+        out(
+            f"dry run: would {build}open the memory for writing and start the session. The "
+            f"suggested steps cost {TOUR_COST} in all; the session stops at ${args.budget:.2f}. "
+            "Nothing was written and no model was called."
+        )
+        return
+    if live_run:
+        from shuttle.providers.agent import AnthropicAgent
+
+        client = AnthropicAgent(settings.key("anthropic"), args.model)
+        if not args.no_check:
+            _check_keys(settings, client, out)
+    _prepare(store, memory, dump, args.fresh)
+    provider_for = provider_for or (
+        lambda ledger: build_provider(settings, ledger.iter_decisions(), lazy_generate=True)
+    )
+    toolbox = Toolbox(
+        store,
+        memory,
+        provider_for,
+        cli._ask_settings(argparse.Namespace(order=None), settings),
+    )
+    # The MCP library turns INFO logging on when a server is built, and the HTTP client then
+    # logs every request to the terminal. shuttle logs nothing itself: keep the screen for
+    # the session.
+    logging.disable(logging.INFO)
+    try:
+        shell = Shell(
+            toolbox,
+            client,
+            tour=tour,
+            out=out,
+            budget_usd=args.budget,
+            working_copy=dump is not None,
+            **({"who": args.who} if args.who else {}),
+        )
+        held = live.summary(toolbox.ledger.conn)
+        stored = len(held["queries"]) + len(held["findings"])
+        if stored:
+            out(
+                f"         it already holds {len(held['queries'])} stored queries and "
+                f"{len(held['findings'])} conclusions from an earlier session (/memory lists "
+                "them); --fresh starts empty"
+            )
+        else:
+            out("         it is empty")
+        out("")
+        if tour and tour.steps:
+            out("Type a question about the data, or press Enter to run the next of")
+            out(
+                f"{len(tour.steps)} suggested steps (all of them: {TOUR_COST}). /tour lists "
+                "them, /help the commands, /quit ends."
+            )
+        else:
+            out("Type a question about the data. /help lists the commands, /quit ends.")
+        if args.tour:
+            for _ in tour.steps if tour else ():
+                shell.advance()
+        else:
+            _loop(shell, read or _reader(), out)
+        out("")
+        shell.do_cost()
+        out(f"The memory is in {memory}. /mcp in a session prints how to use it from Claude Code.")
+    finally:
+        toolbox.close()
+        logging.disable(logging.NOTSET)
+
+
+def _reader() -> Callable[[str], str]:
+    if sys.stdin.isatty():
+        with contextlib.suppress(ImportError):
+            import readline  # noqa: F401  (line editing and history for input())
+        return input
+
+    def piped(prompt: str) -> str:
+        line = sys.stdin.readline()
+        if not line:
+            raise EOFError
+        print(f"{prompt}{line.rstrip()}")
+        return line
+
+    return piped
+
+
+def _loop(shell: Any, read: Callable[[str], str], out: Callable[[str], None]) -> None:
+    while True:
+        try:
+            line = read(f"\n{shell.who}> ")
+        except (EOFError, KeyboardInterrupt):
+            return
+        try:
+            if not shell.handle(line):
+                return
+        except KeyboardInterrupt:
+            out("interrupted; the memory keeps what was stored so far")
+        except ShuttleError as error:
+            out(f"shuttle: {error}")

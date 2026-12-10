@@ -150,8 +150,10 @@ class Live:
         cap_usd: float = DEFAULT_CAP_USD,
         suggested: Sequence[Mapping[str, str]] = (),
         agents: Sequence[str] = AGENTS,
+        off: str = "",
     ):
         self.agents = tuple(agents)
+        self.off = off  # why live asks are off when it is neither a missing key nor no data
         self.missing = tuple(missing)
         self.cap_usd = cap_usd
         self.spent_usd = 0.0
@@ -193,6 +195,8 @@ class Live:
                 f"{'is' if len(self.missing) == 1 else 'are'} not set. Put "
                 f"{'it' if len(self.missing) == 1 else 'them'} in .env and start again."
             )
+        if self.off:
+            return self.off
         return "Live asks are off: start with --store GRAPH.rl (or --demo) to ask questions."
 
     def call(self, job: Callable[[], Any]) -> Any:

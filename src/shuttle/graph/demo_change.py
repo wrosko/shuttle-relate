@@ -34,3 +34,23 @@ def label_counts(conn: Connection) -> list[tuple[str, int]]:
         return [(row["label"], row["nodes"]) for row in conn.execute(statement, {}).data()]
     except relate.Error as exc:
         raise StoreError(f"could not count nodes: {exc}") from None
+
+
+_PAY_LARGEST = """
+MATCH (c:Customer)-[:HAS_SUBSCRIPTION]->(:Subscription)-[:HAS_INVOICE]->(i:Invoice {status: $from})
+WITH c, sum(i.amount) AS owed ORDER BY owed DESC, c.name LIMIT 1
+MATCH (c)-[:HAS_SUBSCRIPTION]->(:Subscription)-[:HAS_INVOICE]->(i:Invoice {status: $from})
+SET i.status = $to, i.paid_on = date($on)
+RETURN c.name AS customer, count(i) AS invoices, owed
+"""
+
+
+def pay_largest_overdue(conn: Connection, on: str) -> dict | None:
+    """A data change for the live session: the customer with the largest overdue balance pays
+    every overdue invoice (`on` is the payment date, ISO). Returns who paid, how many invoices
+    and how much, or None when nothing is overdue. Run on a working copy only."""
+    try:
+        rows = conn.execute(_PAY_LARGEST, {"from": "overdue", "to": "paid", "on": on}).data()
+    except relate.Error as exc:
+        raise StoreError(f"could not apply the payment: {exc}") from None
+    return rows[0] if rows else None

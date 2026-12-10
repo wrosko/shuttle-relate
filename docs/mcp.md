@@ -235,16 +235,31 @@ Findings in the existing tools:
 
 ## Claude Code
 
-From the repository root (`uv run shuttle demo setup` builds `data/company.rl`):
+The shortest way to a memory worth connecting to is one live session: `uv run shuttle try`
+builds `data/live/company.rl` (the data) and `data/live/company-memory.rl` (what its agents
+learned). Quit the session, then, from the repository root:
 
-```
-claude mcp add shuttle -- uv run shuttle mcp --store data/company.rl --ledger data/ledger.rl
+```sh
+claude mcp add shuttle -- uv run --directory "$PWD" shuttle mcp \
+  --store "$PWD/data/live/company.rl" --ledger "$PWD/data/live/company-memory.rl"
 ```
 
-Without keys, start from the demo's memory store instead, which already holds templates,
-plans and evidence: run `uv run shuttle demo run --workdir data/demo-run` once and pass
-`--ledger data/demo-run/memory.rl`. Questions the demo asked are then answered with no model
-call.
+`/mcp` inside a session prints this line with the paths filled in. The server needs
+`OPENROUTER_API_KEY` in `.env`; the agent writes the queries, so no Anthropic key is used by
+shuttle here. Prompts to try, after the ten suggested steps of `shuttle try`:
+
+- `Use shuttle to answer: who owes us money on overdue invoices?` The answer comes from the
+  stored query (`ask` returns `answered`, `reused: true`).
+- `Ask shuttle why it gave that answer.` The agent calls `why` with the answer id.
+- `Use shuttle: where is the overdue money concentrated?` `find` returns the stored
+  conclusion with its steps and whether its rows still hold.
+- `Use shuttle: which services had the most incidents?` Not in memory: `ask` returns a brief,
+  the agent writes the query, calls `run`, then `remember`. Ask it again in other words in a
+  new conversation.
+
+This exact command was checked with an MCP client over stdio against the memory a session
+built: it lists the tools, `ask` returned the stored answer and `find` the stored conclusion
+([live-demo.md](live-demo.md#how-it-was-checked)).
 
 Or in `.mcp.json` at the project root, with relative paths:
 
@@ -253,13 +268,22 @@ Or in `.mcp.json` at the project root, with relative paths:
   "mcpServers": {
     "shuttle": {
       "command": "uv",
-      "args": ["run", "shuttle", "mcp", "--store", "data/company.rl", "--ledger", "data/ledger.rl"]
+      "args": ["run", "shuttle", "mcp", "--store", "data/live/company.rl",
+               "--ledger", "data/live/company-memory.rl"]
     }
   }
 }
 ```
 
-`data/ledger.rl` is created on first use and is git-ignored.
+One Relate file admits one open connection: stop `shuttle try` and `shuttle ui` before an MCP
+client uses the same files, and the other way round. Any other pair works the same way:
+`--store data/company.rl --ledger data/ledger.rl` after `uv run shuttle demo setup` starts
+from an empty memory (`data/ledger.rl` is created on first use and is git-ignored).
+
+Without keys, start from the recorded demo's memory instead: run
+`uv run shuttle demo run --workdir data/demo-run` once and pass
+`--ledger data/demo-run/memory.rl`. Questions the recording asked are then answered with no
+model call.
 
 ## Other MCP clients
 

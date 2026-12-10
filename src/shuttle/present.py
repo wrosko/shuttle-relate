@@ -52,6 +52,7 @@ def outcome_dict(outcome: Answer | Refusal | Ambiguous) -> dict[str, Any]:
         "params": dict(outcome.query.params),
         "columns": list(outcome.rows.columns),
         "rows": [list(row) for row in outcome.rows.rows],
+        "row_count": len(outcome.rows.rows),
         "truncated": outcome.rows.truncated,
         "cost_usd": outcome.cost_usd,
     }

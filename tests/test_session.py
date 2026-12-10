@@ -1,0 +1,923 @@
+"""The live session (`shuttle try`): the agent loop, the traced toolbox, the narration and the
+commands. A scripted agent and FakeProvider stand in for the models; stores are in tmp_path."""
+
+import json
+
+import httpx
+import pytest
+import relate
+
+from shuttle import cli_try
+from shuttle.cli import main
+from shuttle.errors import ProviderError, QuotaError, StoreError
+from shuttle.graph import connect, live
+from shuttle.graph.trace import Statement, Traced, features, headline
+from shuttle.providers import FakeProvider
+from shuttle.providers.agent import AgentReply, AnthropicAgent
+from shuttle.session import narrate
+from shuttle.session.loop import needs_reminder, run_exchange
+from shuttle.session.model import (
+    FROM_FINDING,
+    FROM_MEMORY,
+    WORKED_OUT,
+    Change,
+    Step,
+    Tour,
+    TourStep,
+)
+from shuttle.session.prompts import NOTE_REMINDER, REMINDER
+from shuttle.session.shell import Shell
+from shuttle.session.toolbox import Toolbox, account_problem
+from shuttle.session.tours import CHANGES, COMPANY, TOURS
+
+FILES = "Which files did ada touch?"
+FILES_QUERY = (
+    "MATCH (a:Author {handle: 'ada'})-[:AUTHORED]->(:Commit)-[:TOUCHED]->(f:File) "
+    "RETURN DISTINCT f.path AS path ORDER BY path"
+)
+PARAPHRASE = "What did ada change?"
+BILLING = [
+    """CREATE (a:Customer {name: 'Acme', segment: 'SMB'}),
+              (b:Customer {name: 'Birch', segment: 'Enterprise'}),
+              (a)-[:HAS_SUBSCRIPTION]->(s1:Subscription {billing_cycle: 'monthly'}),
+              (b)-[:HAS_SUBSCRIPTION]->(s2:Subscription {billing_cycle: 'annual'}),
+              (s1)-[:HAS_INVOICE]->(:Invoice {status: 'overdue', amount: 300.0}),
+              (s1)-[:HAS_INVOICE]->(:Invoice {status: 'overdue', amount: 200.0}),
+              (s2)-[:HAS_INVOICE]->(:Invoice {status: 'overdue', amount: 100.0}),
+              (s2)-[:HAS_INVOICE]->(:Invoice {status: 'paid', amount: 900.0})""",
+]
+OVERDUE = (
+    "MATCH (c:Customer)-[:HAS_SUBSCRIPTION]->(:Subscription)-[:HAS_INVOICE]->"
+    "(i:Invoice {status: 'overdue'}) RETURN c.name AS customer, sum(i.amount) AS owed "
+    "ORDER BY owed DESC"
+)
+
+
+def decide(state, question):
+    """The decision model of these tests: the first stored query fits, the first value is
+    chosen, the data can answer, and a result check passes."""
+    if question.id == "template":
+        return (question.options[0].id, 0.95)
+    if question.options:
+        return question.options[0].id
+    return 0.9
+
+
+def use(name, **args):
+    return {"type": "tool_use", "id": f"tu_{name}_{len(args)}", "name": name, "input": args}
+
+
+def say(text):
+    return {"type": "text", "text": text}
+
+
+def result_of(messages, tool=""):
+    """The JSON of the last tool result in the conversation (of `tool` when several)."""
+    for message in reversed(messages):
+        if message["role"] != "user" or isinstance(message["content"], str):
+            continue
+        for block in reversed(message["content"]):
+            if block.get("type") == "tool_result" and (not tool or tool in block["tool_use_id"]):
+                return json.loads(block["content"])
+    raise AssertionError("no tool result yet")
+
+
+class Agent:
+    """A scripted agent: each turn is a list of content blocks, or a function of the
+    conversation so far that returns one."""
+
+    model = "scripted"
+
+    def __init__(self, *turns, cost=0.001):
+        self.turns, self.cost, self.seen = list(turns), cost, []
+
+    def reply(self, system, tools, messages):
+        self.seen.append([dict(m) for m in messages])
+        turn = self.turns.pop(0)
+        content = turn(messages) if callable(turn) else turn
+        stop = "tool_use" if any(b["type"] == "tool_use" for b in content) else "end_turn"
+        if content and content[0].get("type") == "stop":
+            return AgentReply((), content[0]["reason"], cost_usd=self.cost)
+        return AgentReply(tuple(content), stop, cost_usd=self.cost)
+
+
+def teach_files(question=FILES):
+    """The turns of an agent that works a question out and teaches it."""
+    return [
+        [use("ask", question=question), use("find", question=question)],
+        [use("run", query=FILES_QUERY, question=question)],
+        lambda m: [use("remember", answer_id=result_of(m)["answer_id"])],
+        [say("ada touched two files.\nSource: a query I wrote now.")],
+    ]
+
+
+@pytest.fixture
+def toolbox(tmp_path, commits_path):
+    box = Toolbox(commits_path, tmp_path / "memory.rl", lambda ledger: FakeProvider(decide))
+    yield box
+    box.close()
+
+
+@pytest.fixture
+def billing(tmp_path):
+    path = tmp_path / "billing.rl"
+    conn = relate.connect(database=str(path))
+    for statement in BILLING:
+        conn.execute(statement)
+    conn.close()
+    box = Toolbox(path, tmp_path / "memory.rl", lambda ledger: FakeProvider(decide))
+    yield box
+    box.close()
+
+
+# ------------------------------------------------------------------------------- trace
+
+
+def test_features_are_read_from_the_statement_text():
+    fused = (
+        "CALL { MATCH (t:Template) SEARCH t IN (FULLTEXT INDEX tpl_text FOR $q LIMIT $k) SCORE "
+        "AS s RETURN t UNION ALL MATCH (t:Template) SEARCH t IN (VECTOR INDEX tpl_vec FOR $v "
+        "LIMIT $k) SCORE AS s RETURN t } RETURN t"
+    )
+    assert features(fused) == (
+        "full-text search",
+        "vector search",
+        "2 searches fused by rank in one statement",
+    )
+    route = "MATCH p = SHORTEST 1 (a)-[:JOINS]-{1,4}(b) RETURN p"
+    assert features(route) == ("shortest path", "variable-length path")
+    assert features("MATCH (a)-[:RECOMPILED_FROM]->+(b) RETURN b") == ("variable-length path",)
+    assert features("MATCH (n:Template {id: $id}) RETURN n") == ()
+    # creating an index is not a search
+    assert features("CREATE FULLTEXT INDEX x IF NOT EXISTS FOR (n:T) ON EACH [n.t]") == ()
+
+
+def test_headline_keeps_feature_reads_once_richest_first():
+    plain = Statement("MATCH (n) RETURN n", 1.0)
+    write = Statement("MATCH (f:Finding) SET f.e = vector($e, 256, FLOAT32)", 1.0)
+    path = Statement("MATCH (a)-[:X]->+(b) RETURN b", 1.0)
+    route = Statement("MATCH p = SHORTEST 1 (a)-[:JOINS]-{1,4}(b) RETURN p", 1.0)
+    assert headline([plain, write, path, route, path]) == [route, path]
+    assert write.writes and not path.writes
+
+
+def test_traced_connection_logs_what_runs_and_behaves_like_the_connection(tmp_path):
+    traced = Traced(connect(tmp_path / "t.rl", read_only=False, create=True))
+    traced.execute("CREATE (:Thing {name: $name})", {"name": "a"})
+    assert traced.execute("MATCH (t:Thing) RETURN t.name AS name").data() == [{"name": "a"}]
+    taken = traced.take()
+    assert [s.writes for s in taken] == [True, False]
+    assert taken[0].params == ("name",) and all(s.ms >= 0 for s in taken)
+    assert traced.take() == []
+    with pytest.raises(relate.Error):
+        traced.execute("MATCH (t RETURN t")
+    assert len(traced.take()) == 1  # a failed statement is logged too
+    traced.close()
+
+
+# ------------------------------------------------------------------------------- the loop
+
+
+def test_a_question_is_worked_out_taught_and_then_served_to_another_agent(toolbox):
+    events = []
+    first = run_exchange(Agent(*teach_files()), toolbox, "agent-a", FILES, on_event=events.append)
+    assert [s.tool for s in first.steps] == ["ask", "find", "run", "remember"]
+    assert [s.status for s in first.steps] == ["not_in_memory", "none", "ran", "remembered"]
+    assert first.source == WORKED_OUT and first.answer.startswith("ada touched two files")
+    assert first.template_id and not first.reminded and first.turns == 4
+    assert first.agent_usd == pytest.approx(0.004)
+    assert [kind for kind, _ in events].count("step") == 4 and events[-1][0] == "answer"
+    # every tool call was made in the agent's name, whatever the model passed
+    assert all(s.args.get("caller") == "agent-a" for s in first.steps)
+    # the memory step carries the statements Relate ran for it; the miss asked for join routes
+    assert first.steps[0].statements and any(
+        "shortest path" in s.features for s in first.steps[0].statements
+    )
+
+    second = run_exchange(
+        Agent(
+            [use("ask", question=PARAPHRASE), use("find", question=PARAPHRASE)],
+            [say("Two files.\nSource: a stored query.")],
+        ),
+        toolbox,
+        "agent-b",
+        PARAPHRASE,
+    )
+    served = second.steps[0]
+    assert served.status == "answered" and served.data["reused"] is True
+    assert served.data["row_count"] == 2 and served.data["rows"] == [["src/app.py"], ["src/db.py"]]
+    assert second.source == FROM_MEMORY and second.template_id == first.template_id
+    assert second.answer_id == served.data["answer_id"]
+
+
+def test_an_agent_that_does_not_teach_is_reminded_once(toolbox):
+    agent = Agent(
+        [use("ask", question=FILES)],
+        [use("run", query=FILES_QUERY, question=FILES)],
+        [say("Two files.")],  # about to finish without teaching the memory
+        lambda m: [use("remember", answer_id=result_of(m, "run")["answer_id"])],
+        [say("Two files.\nSource: a query I wrote now.")],
+    )
+    events = []
+    exchange = run_exchange(agent, toolbox, "agent-a", FILES, on_event=events.append)
+    assert exchange.reminded and exchange.last("remember", "remembered")
+    assert ("reminded", "teach") in events
+    assert agent.seen[3][-1] == {"role": "user", "content": REMINDER}
+    assert exchange.answer.endswith("Source: a query I wrote now.")
+
+    # reminded once only: an agent that still does not teach is taken at its word
+    stubborn = Agent(
+        [use("run", query=FILES_QUERY, question="Which files?")], [say("Two.")], [say("Two.")]
+    )
+    again = run_exchange(stubborn, toolbox, "agent-c", "Which files?")
+    assert again.reminded and again.answer == "Two." and not stubborn.turns
+
+
+def test_an_answer_over_several_runs_without_a_conclusion_is_reminded_to_note(toolbox):
+    commits = "MATCH (c:Commit) RETURN count(c) AS commits"
+    q = "What did ada touch, and how many commits are there?"
+    agent = Agent(
+        [use("run", query=FILES_QUERY, question=q), use("run", query=commits, question=q)],
+        lambda m: [use("remember", answer_id=result_of(m)["answer_id"])],  # one step only
+        [say("Two files; some commits.")],
+        lambda m: [
+            use(
+                "note",
+                text="ada touched two files.",
+                title="ada",
+                question=q,
+                answer_ids=[s.data["answer_id"] for s in ran],
+            )
+        ],
+        [say("Two files; some commits.\nSource: queries I wrote now.")],
+    )
+    events, ran = [], []
+    on = lambda e: (events.append(e), e[0] == "step" and e[1].tool == "run" and ran.append(e[1]))  # noqa: E731
+    exchange = run_exchange(agent, toolbox, "agent-a", q, on_event=on)
+    assert ("reminded", "note") in events
+    assert exchange.last("note") and agent.seen[3][-1]["content"] == NOTE_REMINDER
+    # one run with rows after a run with none is a retry, not an investigation
+    retry = Agent(
+        [
+            use(
+                "run",
+                query="MATCH (a:Author {handle: 'nobody'}) RETURN a.handle AS h",
+                question=FILES,
+            )
+        ],
+        [use("run", query=FILES_QUERY, question=FILES)],
+        lambda m: [use("remember", answer_id=result_of(m)["answer_id"])],
+        [say("Two files.")],
+    )
+    assert not run_exchange(retry, toolbox, "agent-b", FILES).reminded
+
+
+def test_no_reminder_without_a_recorded_run_or_when_switched_off(toolbox):
+    quiet = Agent([use("ask", question=FILES)], [say("I cannot tell.")])
+    exchange = run_exchange(quiet, toolbox, "agent-a", FILES)
+    assert not exchange.reminded and not needs_reminder(exchange)
+    off = Agent([use("run", query=FILES_QUERY, question=FILES)], [say("Two.")])
+    assert not run_exchange(off, toolbox, "agent-a", FILES, remind=False).reminded
+
+
+def test_the_loop_stops_on_budget_turn_cap_and_a_stop_reason(toolbox):
+    spent = run_exchange(
+        Agent(*teach_files()), toolbox, "a", FILES, budget_left=lambda e: 0.0015 - e.cost_usd
+    )
+    assert spent.failure == "the session's spending limit is reached" and spent.turns == 2
+    assert not spent.answer and spent.source == "not answered"
+
+    capped = run_exchange(Agent(*teach_files()), toolbox, "a", "Which?", max_turns=1)
+    assert capped.failure == "no answer after 1 model turns"
+
+    refused = run_exchange(Agent([{"type": "stop", "reason": "refusal"}]), toolbox, "a", FILES)
+    assert refused.failure == "the model declined to answer" and not refused.steps
+
+
+def test_an_unknown_tool_and_a_failing_query_go_back_to_the_agent(toolbox):
+    agent = Agent(
+        [use("drop_everything")],
+        [use("run", query="MATCH (a:Author RETURN a", question=FILES)],
+        [say("I could not run it.")],
+    )
+    exchange = run_exchange(agent, toolbox, "a", FILES)
+    unknown, broken = exchange.steps
+    assert unknown.error and "unknown tool" in unknown.text
+    assert broken.status == "error" and not broken.error
+    sent = agent.seen[1][-1]["content"][0]
+    assert sent["is_error"] is True and sent["type"] == "tool_result"
+    assert narrate.step_lines(broken)[1] == "the query failed"
+
+
+def test_an_account_problem_in_a_tool_stops_the_session_with_one_line(toolbox, monkeypatch):
+    def refused(state, questions):
+        raise ProviderError("OpenRouter rejected the key in OPENROUTER_API_KEY (HTTP 401)")
+
+    run_exchange(
+        Agent(*teach_files()), toolbox, "a", FILES
+    )  # one stored query, so a match is asked
+    monkeypatch.setattr(toolbox.provider, "decide", refused)
+    with pytest.raises(ProviderError, match="OpenRouter rejected the key") as raised:
+        run_exchange(Agent([use("ask", question=PARAPHRASE)]), toolbox, "b", PARAPHRASE)
+    assert "\n" not in str(raised.value)
+    assert account_problem("HTTP 402: the account has no credit left")
+    assert account_problem("the key has reached its own spending limit")
+    assert not account_problem("invalid_query: unexpected token")
+
+
+# ------------------------------------------------------------------------------- narration
+
+
+def test_a_long_query_breaks_between_the_parts_of_a_path():
+    query = (
+        "MATCH (c:Customer {plan_tier: $tier})-[:HAS_SUBSCRIPTION]->(:Subscription)"
+        "-[:HAS_INVOICE]->(i:Invoice {status: $status}) RETURN count(i) AS overdue_invoices"
+    )
+    lines = narrate.wrap_query(query, 80)
+    assert lines[0] == "MATCH (c:Customer {plan_tier: $tier})-[:HAS_SUBSCRIPTION]->(:Subscription)"
+    assert lines[1].startswith("-[:HAS_INVOICE]->(i:Invoice {status: $status})")
+    assert "".join(lines).replace(" ", "") == query.replace(" ", "")
+    assert narrate.query_lines("RETURN $a", {"a": 1})[-1] == "with $a = 1"
+
+
+def test_table_aligns_cuts_and_counts():
+    lines = narrate.table(["customer", "owed"], [["Acme", 500.0], ["Birch", 100.0]], limit=1)
+    assert lines == ["customer  owed", "Acme      500.00", "... 2 rows in all"]
+    assert narrate.table([], [[1]]) == []
+    assert narrate.value(True) == "true" and narrate.value(1234567.5) == "1,234,567.50"
+    assert narrate.value(2022) == "2022" and narrate.value(None) == ""
+
+
+def test_steps_read_as_what_the_agent_did(toolbox):
+    exchange = run_exchange(Agent(*teach_files()), toolbox, "agent-a", FILES)
+    miss, none, ran, kept = (narrate.step_lines(s) for s in exchange.steps)
+    assert miss[:2] == ("asked the memory for a stored query", "not in memory")
+    assert any("shortest paths over the schema" in line for line in miss[2])
+    assert none[:2] == ("asked the memory for a stored conclusion", "none stored on this")
+    assert ran[:2] == ("wrote a query and ran it on the data", "2 rows")
+    assert "src/app.py" in ran[2] and any(line.startswith("MATCH (a:Author") for line in ran[2])
+    assert kept[1] == "kept: the next agent that asks this gets it from memory"
+    assert kept[2] == ["an independent check put p=0.90 on these rows answering the question"]
+    assert "shortest path" in narrate.relate_note(exchange.steps[0].statements)
+    assert narrate.relate_note(()) == ""
+    assert "worked out now" in narrate.closing(exchange)
+
+    served = run_exchange(
+        Agent([use("ask", question=PARAPHRASE)], [say("Two.")]), toolbox, "agent-b", PARAPHRASE
+    )
+    did, outcome, detail = narrate.step_lines(served.steps[0])
+    assert outcome == "found; run on the data now: 2 rows"
+    assert detail[0] == f'The stored query for "{FILES}"'
+    assert any(line.startswith("trust medium:") for line in detail)
+    closing = narrate.closing(served, worked_out_s=6.54)
+    assert "answered from memory (working it out took 6.5 s)" in closing
+    # no id of a node appears in what a person reads
+    printed = "\n".join(line for step in exchange.steps for line in narrate.step_lines(step)[2])
+    assert (
+        exchange.template_id not in printed and exchange.steps[2].data["answer_id"] not in printed
+    )
+
+
+def test_a_refusal_and_an_unverified_query_are_said_plainly():
+    refused = Step("ask", {}, {"status": "refused", "detail": "the schema holds no salaries"})
+    assert narrate.step_lines(refused)[1].startswith("refused")
+    weak = Step("remember", {}, {"status": "remembered", "served": False, "verified": 0.09})
+    assert narrate.step_lines(weak)[1] == "kept as an unverified example; it will not be served"
+    failed = Step("find", {}, None, "Error: boom", True)
+    assert narrate.step_lines(failed)[1:] == ("failed", ["Error: boom"])
+
+
+def test_a_finding_is_shown_with_its_steps_and_whether_it_still_holds():
+    finding = {
+        "title": "Overdue by segment",
+        "by": "finance-agent",
+        "text": "SMB owes most.",
+        "freshness": {"status": "rows_changed", "detail": "1 of 2 queries return other rows now"},
+        "flow": {
+            "steps": [
+                {"step": 1, "role": "support", "purpose": "split by segment", "row_count": 4},
+                {"step": 2, "role": "dead_end", "purpose": "by region", "detail": "no rows"},
+            ]
+        },
+    }
+    lines = narrate.finding_lines(finding)
+    assert lines[0] == '"Overdue by segment", written by finance-agent'
+    assert any(line.startswith("CHANGED: the data is not what it was") for line in lines)
+    assert "  1. split by segment (4 rows)" in lines
+    assert "  2. by region (led nowhere: no rows)" in lines
+    fresh = dict(finding, freshness={"status": "supported"})
+    assert any(line.startswith("checked now:") for line in narrate.finding_lines(fresh))
+    # matched on the question itself: shown whole
+    step = Step("find", {}, {"status": "found", "findings": [dict(finding, word_overlap=0.8)]})
+    assert narrate.step_lines(step)[1] == "found 1" and len(narrate.step_lines(step)[2]) == 7
+    assert narrate.close_finding({"matched": ["fields", "questions"], "word_overlap": 0.1})
+    # matched through a field or loose text only: one line and whether it still holds
+    loose = Step("find", {}, {"status": "found", "findings": [dict(finding, word_overlap=0.2)]})
+    did, outcome, detail = narrate.step_lines(loose)
+    assert outcome == "nothing on this question; 1 on a nearby subject"
+    assert detail[0] == '"Overdue by segment", written by finance-agent' and len(detail) == 3
+
+
+def test_a_correction_lists_who_got_which_answer():
+    data = {
+        "served": [{}, {}],
+        "corrected": {"answers": 2},
+        "recompute": {
+            "recomputed": [
+                {
+                    "question": "What do enterprise accounts owe?",
+                    "agents": ["ops-agent"],
+                    "filled": [{"field": "Customer.segment", "value": "Enterprise"}],
+                    "old_rows": 1,
+                    "new_rows": 1,
+                }
+            ],
+            "skipped": [{"answer": "x", "question": "And SMB?", "why": "no stored value for $p1"}],
+        },
+        "findings": [{"title": "Overdue by segment", "freshness": {"status": "supported"}}],
+    }
+    did, outcome, detail = narrate.step_lines(Step("recall", {"correct_with": "t2"}, data))
+    assert did == "corrected the stored query once, for every agent"
+    assert outcome == "2 answers marked, 1 recomputed, none deleted"
+    assert detail[0] == 'ops-agent asked "What do enterprise accounts owe?"'
+    assert " ".join(" ".join(detail[1:3]).split()) == (
+        "run again on the corrected query with Customer.segment = Enterprise: 1 row then, 1 row now"
+    )
+    assert 'not recomputed: "And SMB?" (no stored value for $p1)' in detail
+    assert any("a stored conclusion rests on it" in line for line in detail)
+    looked = narrate.step_lines(
+        Step("recall", {}, {"served": [{"agents": ["a"], "question": "q"}]})
+    )
+    assert looked[1] == "1 answer" and looked[2] == ['a: "q"']
+
+
+# ------------------------------------------------------------------------------- the session
+
+
+def shell_for(toolbox, agent, **kwargs):
+    printed = []
+    return Shell(toolbox, agent, out=printed.append, **kwargs), printed
+
+
+def test_why_relate_and_memory_show_the_graph_behind_an_answer(toolbox):
+    shell, printed = shell_for(
+        toolbox,
+        Agent(
+            *teach_files(),
+            [use("ask", question=PARAPHRASE), use("find", question=PARAPHRASE)],
+            [say("Two files.")],
+        ),
+    )
+    shell.handle("/why")
+    assert printed[-1] == "No answer yet to explain. Ask a question first."
+    shell.handle(FILES)
+    shell.handle("/as agent-b")
+    shell.handle(PARAPHRASE)
+    text = "\n".join(printed)
+    assert (
+        "[agent-a] Which files did ada touch?" in text and "[agent-b] What did ada change?" in text
+    )
+    assert "answered from memory (working it out took" in text
+    assert "  [1]" in text and "Relate statements for this" in text
+
+    del printed[:]
+    shell.handle("/why")
+    text = "\n".join(printed)
+    assert "why this answer: a path in the memory graph (no model call)" in text
+    assert f'question            "{PARAPHRASE}"' in text
+    assert f'first written for "{FILES}" by agent-a' in text
+    assert "judged" in text and "evidence" in text and "verified" in text
+    assert "File.path" in text and "TOUCHED" in text
+
+    del printed[:]
+    shell.handle("/relate")
+    text = "\n".join(printed)
+    assert "variable-length path" in text and "MATCH (a:Answer {id: $answer_id})" in text
+    assert "-- parameters: $answer_id" in text
+    # a step with no search or path in it still shows its largest read
+    plain = narrate.relate_lines([Statement("MATCH (n:Thing) RETURN n", 1.0, ("id",))])
+    assert plain[2].startswith("-- no index search or path in this step; its largest read")
+    assert plain[-1] == "MATCH (n:Thing) RETURN n"
+    shell.handle("/relate 9")
+    assert printed[-1] == "/relate takes a step number from 1 to 1"
+
+    del printed[:]
+    shell.handle("/memory")
+    text = "\n".join(printed)
+    assert "one Relate file" in text and "1 stored query:" in text
+    assert f'"{FILES}" by agent-a; served; answered 1 time from memory to' in text
+    assert "0 stored conclusions:" in text
+    shell.handle("/cost")
+    assert printed[-1].startswith("2 questions: $0.0060 (agent $0.0060 on scripted")
+    assert shell.handle("/nonsense") and printed[-1].startswith("unknown command /nonsense")
+    assert shell.handle("/quit") is False
+
+
+def test_a_follow_up_carries_the_last_exchange_and_another_agent_starts_clean(toolbox):
+    agent = Agent(*teach_files(), [say("Only two.")], [say("I know nothing of that.")])
+    shell, _ = shell_for(toolbox, agent)
+    shell.handle(FILES)
+    shell.handle("and how many is that?")
+    follow_up = agent.seen[-1][0]["content"]
+    assert "Earlier in this session" in follow_up and FILES in follow_up
+    assert follow_up.endswith("Now: and how many is that?")
+    shell.handle("/as agent-b")
+    shell.handle("and how many is that?")
+    assert agent.seen[-1][0]["content"] == "and how many is that?"
+
+
+def test_correct_replaces_a_stored_query_and_recomputes_what_used_it(billing):
+    # the corrected query takes the same values as the old one, so earlier answers can be redone
+    segment = OVERDUE.replace("RETURN", "WHERE c.segment IS NOT NULL RETURN")
+    q = "What do enterprise accounts owe?"
+    agent = Agent(
+        # one agent teaches a reading, another is served it
+        [use("ask", question=q)],
+        [use("run", query=OVERDUE, question=q)],
+        lambda m: [use("remember", answer_id=result_of(m)["answer_id"])],
+        [say("600 in all.")],
+        [use("ask", question="How much do enterprise accounts owe us?")],
+        [say("600.")],
+        # the correction: a new query, taught, then one recall that corrects and recomputes
+        [use("run", query=segment, question=q)],
+        lambda m: [use("remember", answer_id=result_of(m)["answer_id"])],
+        lambda m: [
+            use(
+                "recall",
+                template_id=shell.exchanges[1].template_id,
+                correct_with=result_of(m)["template_id"],
+                recompute=True,
+                note="enterprise is a segment",
+            )
+        ],
+        [say("The query now filters on the segment; two answers were recomputed.")],
+    )
+    shell, printed = shell_for(billing, agent)
+    shell.handle("/correct it is wrong")
+    assert printed[-1].startswith("/correct needs an answer that came from a stored query")
+    shell.handle(q)
+    shell.handle("/as ops-agent")
+    shell.handle("How much do enterprise accounts owe us?")
+    assert shell.exchanges[1].source == FROM_MEMORY
+    del printed[:]
+    shell.handle("/correct enterprise means the customer segment")
+    sent = agent.seen[6][0]["content"]
+    assert (
+        shell.exchanges[1].template_id in sent and "enterprise means the customer segment" in sent
+    )
+    # the query as the memory holds it, literals lifted into parameters
+    assert "(i:Invoice {status: $p1}) RETURN c.name AS customer" in sent
+    assert f"It was stored for the question: {q}" in sent
+    text = "\n".join(printed)
+    assert (
+        "corrected the stored query once, for every agent: 2 answers marked, 2 recomputed" in text
+    )
+    assert 'ops-agent asked "How much do enterprise accounts owe us?"' in text
+    assert shell.exchanges[-1].who == "you"
+    # the old query is no longer served; nothing was deleted
+    held = live.summary(billing.ledger.conn)
+    states = {bool(query["corrected_by"]) for query in held["queries"]}
+    assert len(held["queries"]) == 2 and states == {True, False}
+    del printed[:]
+    shell.handle("/memory")
+    assert any("corrected, no longer served" in line for line in printed)
+
+
+def test_change_writes_only_to_a_working_copy_and_a_stored_conclusion_is_flagged(billing):
+    q = "Who owes the most?"
+    agent = Agent(
+        [use("run", query=OVERDUE, question=q)],
+        lambda m: [
+            use(
+                "note",
+                text="Acme owes the most: 500.",
+                title="Largest overdue balance",
+                question=q,
+                answer_ids=[result_of(m)["answer_id"]],
+            )
+        ],
+        [say("Acme, 500.")],
+        [use("find", question=q)],
+        [say("Acme, by a stored finding.")],
+        [use("find", question=q)],
+        [say("It changed.")],
+    )
+    tour = Tour("billing", "a test", (), Change("pay_largest_overdue", "the largest debtor pays"))
+    shell, printed = shell_for(billing, agent, tour=tour)
+    shell.handle("/change")
+    assert printed[-1].startswith("/change writes to the data, so it only runs on the session's")
+
+    shell.working_copy = True
+    shell.handle(q)
+    assert shell.exchanges[0].last("note") and not shell.exchanges[0].reminded
+    shell.handle("/as agent-b")
+    shell.handle(q)
+    found = shell.exchanges[1].steps[0].data["findings"][0]
+    assert found["freshness"]["status"] == "supported" and shell.exchanges[1].source == FROM_FINDING
+    del printed[:]
+    shell.handle("/change")
+    assert any("Acme paid its 2 overdue invoices (500.00)" in line for line in printed)
+    assert any("The memory was not told." in line for line in printed)
+    shell.handle(q)
+    again = shell.exchanges[2].steps[0].data["findings"][0]
+    assert again["freshness"]["status"] == "rows_changed"
+    assert any(line.strip().startswith("CHANGED: the data is not what it was") for line in printed)
+    # a statement of the user's own, and a bad one as one line
+    shell.handle(
+        "/change MATCH (c:Customer {name: 'Birch'}) SET c.segment = 'SMB' RETURN c.name AS n"
+    )
+    assert any("applied to" in line and "Birch" in line for line in printed)
+    shell.handle("/change MATCH (c RETURN c")
+    assert printed[-1].startswith("shuttle: the change was not applied:")
+    shell.handle("/memory")
+    assert any(
+        '"Largest overdue balance" by agent-a; rests on 1 answer; current' in line
+        for line in printed
+    )
+
+
+def test_the_tour_runs_step_by_step_and_picks_the_correction_that_fits(toolbox):
+    tour = Tour(
+        "commits",
+        "a test",
+        (
+            TourStep("ask", FILES, "agent-a", "worked out and taught"),
+            TourStep("why", look_for="the path"),
+            TourStep(
+                "correct",
+                who="you",
+                look_for="one correction",
+                when=(("AUTHORED", "wrong author"),),
+            ),
+        ),
+    )
+    agent = Agent(*teach_files(), [say("Nothing to change.")])
+    shell, printed = shell_for(toolbox, agent, tour=tour)
+    assert shell.who == "agent-a"
+    shell.handle("/tour")
+    assert printed[0].startswith("> 1. agent-a asks: Which files did ada touch?")
+    assert shell.handle("") and "step 1 of 3: worked out and taught" in printed
+    shell.handle("")
+    assert "step 2 of 3: the path" in printed
+    shell.handle("")
+    assert "wrong author" in agent.seen[-1][0]["content"]
+    shell.handle("")
+    assert printed[-1] == "No suggested step left. Type a question of your own, or /quit."
+
+
+def test_the_session_stops_asking_at_its_budget(toolbox):
+    shell, printed = shell_for(toolbox, Agent(*teach_files(), cost=0.3), budget_usd=1.0)
+    shell.handle(FILES)
+    assert shell.spent_usd == pytest.approx(1.2)
+    shell.handle(PARAPHRASE)
+    assert printed[-1].startswith("This session has spent $1.20, its limit (--budget 1.00)")
+    assert len(shell.exchanges) == 1
+
+
+def test_shipped_tours_are_well_formed():
+    assert set(TOURS) == set(cli_try.DUMPS)
+    kinds = {step.kind for step in COMPANY.steps}
+    assert kinds == {"ask", "why", "correct", "change"}
+    assert all(step.who and step.text for step in COMPANY.steps if step.kind == "ask")
+    assert all(step.look_for for tour in TOURS.values() for step in tour.steps)
+    assert COMPANY.change.name in CHANGES
+    assert all(hasattr(Shell, f"do_{k}") for k in kinds - {"ask"})
+
+
+# ------------------------------------------------------------------------------- the command
+
+
+def args_for(tmp_path, *extra):
+    return [
+        "try",
+        "--store",
+        str(tmp_path / "commits.rl"),
+        "--memory",
+        str(tmp_path / "m.rl"),
+        *extra,
+    ]
+
+
+def test_try_dry_run_says_what_it_would_use_and_writes_nothing(commits_path, tmp_path, capsys):
+    assert main(args_for(tmp_path, "--dry-run")) == 0
+    out = capsys.readouterr().out
+    assert "claude-haiku-5-5 (Anthropic API)" in out and "Nothing was written" in out
+    assert not (tmp_path / "m.rl").exists()
+
+
+def test_try_without_keys_is_one_line_that_says_what_to_do(
+    commits_path, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("SHUTTLE_ENV_FILE", "/dev/null")
+    for name in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    assert main(args_for(tmp_path)) == 2
+    err = capsys.readouterr().err.strip()
+    assert err.startswith("shuttle: ANTHROPIC_API_KEY is not set. Copy .env.example to .env")
+    assert "\n" not in err and not (tmp_path / "m.rl").exists()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    assert main(args_for(tmp_path)) == 2
+    assert capsys.readouterr().err.startswith("shuttle: OPENROUTER_API_KEY is not set.")
+    assert main(["try", "--store", str(tmp_path / "absent.rl")]) == 2
+    assert "Relate store not found" in capsys.readouterr().err
+
+
+def test_a_store_open_elsewhere_is_one_line(tmp_path):
+    held = relate.connect(database=str(tmp_path / "busy.rl"))
+    try:
+        import subprocess
+        import sys
+
+        code = (
+            "from shuttle.graph import connect\nfrom shuttle.errors import StoreError\n"
+            f"try:\n    connect({str(tmp_path / 'busy.rl')!r}, read_only=False)\n"
+            "except StoreError as e:\n    print(e)\n"
+        )
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout
+    finally:
+        held.close()
+    assert "is open in another process" in out and "Stop the other shuttle process" in out
+    assert len(out.strip().splitlines()) == 1
+    with pytest.raises(StoreError, match="Relate store not found"):
+        connect(tmp_path / "absent.rl")
+
+
+def test_try_runs_a_session_from_typed_lines(commits_path, tmp_path, monkeypatch):
+    monkeypatch.setenv("SHUTTLE_ENV_FILE", "/dev/null")
+    lines = iter([FILES, "/memory", "/change", "/quit"])
+    printed = []
+    parsed = cli_try_args(args_for(tmp_path))
+    cli_try._try(
+        parsed,
+        client=Agent(*teach_files()),
+        provider_for=lambda ledger: FakeProvider(decide),
+        read=lambda prompt: next(lines),
+        out=printed.append,
+    )
+    text = "\n".join(printed)
+    assert "it is empty" in text and "taught the query to the memory" in text
+    assert "1 stored query:" in text
+    assert "Your store is opened read-only and is never written." in text
+    assert "1 question: $0.0040" in text and (tmp_path / "m.rl").exists()
+    # a second session finds what the first one left
+    printed.clear()
+    cli_try._try(
+        parsed,
+        client=Agent(),
+        provider_for=lambda ledger: FakeProvider(decide),
+        read=lambda prompt: "/quit",
+        out=printed.append,
+    )
+    assert any("it already holds 1 stored queries and 0 conclusions" in line for line in printed)
+
+
+def cli_try_args(argv):
+    from shuttle.cli import _parser
+
+    return _parser().parse_args(argv)
+
+
+def test_try_builds_a_working_copy_of_the_shipped_data_and_fresh_resets_it(tmp_path, monkeypatch):
+    from shuttle.demo.setup import data_dir
+
+    monkeypatch.setenv("SHUTTLE_ENV_FILE", "/dev/null")
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "company-small.jsonl.gz").write_bytes(
+        (data_dir() / "company-small.jsonl.gz").read_bytes()
+    )
+    run = lambda *extra: cli_try._try(  # noqa: E731
+        cli_try_args(["try", "--data-dir", str(data), "--tour", *extra]),
+        client=Agent(),
+        provider_for=lambda ledger: FakeProvider(decide),
+        out=lambda line: None,
+    )
+    with pytest.raises(IndexError):  # the scripted agent has no turns: the first step asks it
+        run()
+    store, memory = data / "live" / "company.rl", data / "live" / "company-memory.rl"
+    assert store.exists() and memory.exists()
+    conn = connect(store, read_only=False)
+    conn.execute("MATCH (i:Invoice) SET i.status = 'paid'")
+    conn.close()
+    with pytest.raises(IndexError):
+        run("--fresh")
+    conn = connect(store)
+    assert conn.execute("MATCH (i:Invoice {status: 'overdue'}) RETURN count(i) AS n").data()[0]["n"]
+    conn.close()
+
+
+def test_the_prepared_change_pays_the_largest_overdue_balance(billing):
+    said = billing.change_data(CHANGES["pay_largest_overdue"])
+    assert said.startswith("Acme paid its 2 overdue invoices (500.00)")
+    assert billing.change_data(CHANGES["pay_largest_overdue"]).startswith(
+        "Birch paid its 1 overdue"
+    )
+    assert billing.change_data(CHANGES["pay_largest_overdue"]) == (
+        "nothing changed: no invoice is overdue"
+    )
+    # the session still reads the data afterwards
+    step = billing.call("run", {"query": "MATCH (i:Invoice {status: 'paid'}) RETURN count(i) AS n"})
+    assert step.data["rows"] == [[4]]
+
+
+def test_the_recorded_replay_page_never_asks_live_because_keys_are_set(
+    tmp_path, monkeypatch, capsys
+):
+    from shuttle import cli_ui
+    from shuttle.explorer import server
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    stand_in = server.Explorer(
+        (server.StoreRef("memory", "m", tmp_path / "m.rl", tmp_path / "d.rl"),)
+    )
+    monkeypatch.setattr(cli_ui, "_demo_store", lambda args: (tmp_path, tmp_path / "d.rl"))
+    monkeypatch.setattr(cli_ui, "tour_explorer", lambda *a: stand_in)
+    monkeypatch.setattr(cli_ui, "_demo_questions", lambda path: [])
+    args = cli_try_args(["ui", "--demo"])
+    from shuttle.config import load_settings
+
+    explorer = cli_ui._explorer(args, load_settings(), tmp_path)
+    assert explorer.live is not None and not explorer.live.enabled
+    assert explorer.live.why_off().startswith("This is the recorded replay")
+
+
+# ------------------------------------------------------------------------------- the agent client
+
+
+class _Messages:
+    def __init__(self, outcome):
+        self.outcome, self.requests = outcome, []
+
+    def create(self, **request):
+        self.requests.append(request)
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome
+
+
+class _Sdk:
+    def __init__(self, outcome):
+        self.messages = _Messages(outcome)
+        self.models = type("M", (), {"retrieve": lambda _self, model: self.messages.create()})()
+
+
+class _Usage:
+    input_tokens, output_tokens = 10, 20
+    cache_read_input_tokens, cache_creation_input_tokens = 1000, 0
+
+
+class _Message:
+    stop_reason, model, usage = "tool_use", "claude-haiku-5-5", _Usage()
+
+    def to_dict(self, mode="json"):
+        return {"content": [{"type": "tool_use", "id": "t", "name": "ask", "input": {}}]}
+
+
+def test_the_agent_request_is_laid_out_for_prompt_caching():
+    sdk = _Sdk(_Message())
+    reply = AnthropicAgent("unused", client=sdk).reply(
+        "the system prompt", [{"name": "ask"}], [{"role": "user", "content": "q"}]
+    )
+    request = sdk.messages.requests[0]
+    assert request["system"] == [
+        {"type": "text", "text": "the system prompt", "cache_control": {"type": "ephemeral"}}
+    ]
+    assert request["model"] == "claude-haiku-5-5" and request["tools"] == [{"name": "ask"}]
+    assert request["output_config"] == {"effort": "low"}
+    assert "temperature" not in request and "tool_choice" not in request
+    assert reply.stop_reason == "tool_use" and reply.content[0]["name"] == "ask"
+    assert reply.usage.cache_read_input_tokens == 1000
+    assert reply.cost_usd == pytest.approx((10 * 0.10 + 1000 * 0.01 + 20 * 0.50) / 1e6)
+
+
+def test_agent_api_errors_become_one_line_that_says_what_to_do():
+    import anthropic
+
+    request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+
+    def status(cls, code, message):
+        return cls(message, response=httpx.Response(code, request=request), body=None)
+
+    def raised(error):
+        with pytest.raises(ProviderError) as caught:
+            AnthropicAgent("unused", client=_Sdk(error)).reply("s", [], [])
+        assert "\n" not in str(caught.value)
+        return caught.value
+
+    rejected = raised(status(anthropic.AuthenticationError, 401, "invalid x-api-key"))
+    assert (
+        str(rejected) == "Anthropic rejected the key in ANTHROPIC_API_KEY: check the value in .env"
+    )
+    broke = raised(
+        status(anthropic.BadRequestError, 400, "Your credit balance is too low to access the API")
+    )
+    assert isinstance(broke, QuotaError) and "credit balance is too low" in str(broke)
+    denied = raised(status(anthropic.PermissionDeniedError, 403, "model not allowed"))
+    assert "may not use claude-haiku-5-5 (HTTP 403)" in str(denied)
+    limited = raised(status(anthropic.PermissionDeniedError, 403, "workspace usage limit reached"))
+    assert isinstance(limited, QuotaError)
+    assert "rate limit" in str(raised(status(anthropic.RateLimitError, 429, "slow down")))
+    assert "could not reach" in str(raised(anthropic.APIConnectionError(request=request)))
+    with pytest.raises(ProviderError, match="rejected the key"):
+        AnthropicAgent("u", client=_Sdk(status(anthropic.AuthenticationError, 401, "no"))).check()

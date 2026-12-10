@@ -50,6 +50,8 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 "src/shuttle/graph/dumpio.py" = ["E501"]
 # Benchmark prompts are kept verbatim as measured: long prose lines are data.
 "bench/agent_bench/prompts.py" = ["E501"]
+# The live session's agent prompts: long prose lines are data.
+"src/shuttle/session/prompts.py" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

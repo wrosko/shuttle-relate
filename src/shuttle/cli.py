@@ -20,6 +20,7 @@ from shuttle import (
     cli_targets,
     cli_teach,
     cli_templates,
+    cli_try,
     cli_ui,
     recall,
 )
@@ -74,7 +75,8 @@ def _parser() -> argparse.ArgumentParser:
         description="Plain-language questions over a Relate graph, for AI agents: answered from "
         "stored query templates or freshly written queries, or refused. Every judgment is kept "
         "in one Relate memory store and reused.",
-        epilog="Start here (offline, no key):  shuttle demo setup  &&  shuttle demo run\n"
+        epilog="Start here (two keys in .env):  shuttle try\n"
+        "Without keys, a recording:      shuttle demo setup  &&  shuttle demo run\n"
         "Check your setup:               shuttle doctor\n"
         "Serve the tools to an agent:    shuttle mcp --store data/company.rl --ledger LEDGER.rl\n"
         "Every command that writes takes --dry-run. Errors are one line.",
@@ -242,6 +244,7 @@ def _parser() -> argparse.ArgumentParser:
     cli_recall.register(commands, add)
     cli_findings.register(commands, add)
     cli_ui.register(commands)
+    cli_try.register(commands)
     return parser
 
 
@@ -552,7 +555,8 @@ def _demo_setup(args: argparse.Namespace) -> None:
             f"relationships, {state} -> {loaded['store']}"
         )
         _demo_findings(data, Path(loaded["store"]), result.store)
-    print("\nNext (offline, no key):  uv run shuttle demo run   or   uv run shuttle ui --demo")
+    print("\nNext, live (two keys in .env):  uv run shuttle try")
+    print("Next, a recording (no key):    uv run shuttle demo run   or   uv run shuttle ui --demo")
     question = result.question or "How many customers are active?"
     store = _relative(result.store)
     print("With your keys in .env (see README):")

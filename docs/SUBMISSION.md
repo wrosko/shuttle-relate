@@ -7,32 +7,48 @@ where it has its n and caveats.
 
 ## Tagline
 
-A shared memory of the queries agents write over company data.
+A memory, in one Relate graph, of the queries agents write over company data.
 
 ## Description (about 200 words)
 
-shuttle is the shared memory of how a company's agents query its data: what one agent works
-out, every agent can reuse, every answer comes with the path to why, and when a stored query
-turns out to be wrong, the answers that used it can be listed and recomputed.
+shuttle is a memory for AI agents that query a company's data. When one agent works out the
+query that answers a question, shuttle keeps it; the next agent that asks the same thing in
+other words gets the answer from memory. Every answer has a path to why. A wrong stored query
+is corrected once, and the answers that used it are listed and recomputed.
 
-The memory is one Relate graph in a single file, served to agents over MCP. An agent asks in
-plain words. If the memory holds a query for that kind of question, the answer comes back with
-the reading used. If not, the agent writes the query, shuttle checks the result once and keeps
-it, and the next agent reuses it. Questions, answers, stored queries, the data's fields and
-corrections are all nodes, so "why this answer?", "which answers used this query?" and "what
-reads this field?" are path queries.
-
-The demo opens on a recorded memory: three agents, 225 asks, 66 stored queries. One agent read
-"Enterprise" as a plan tier, and the memory served that query for 5 answers. shuttle notes it,
-finds another agent's reading two hops away, and one correction recomputes all 5 answers with no
-model call.
+The memory is one Relate graph in a single file, served to agents over MCP. Questions, answers,
+stored queries, the data's fields and corrections are all nodes, so "why this answer?", "which
+answers used this query?" and "what reads this field?" are path queries.
 
 Agents can also keep a finding: a conclusion, the answers it rests on and the steps that led to
-it, dead ends included. A finding whose underlying rows change is flagged.
+it. Before a finding is repeated, its queries are run again; if the rows changed, it is flagged.
+
+The demo is live. `uv run shuttle try` opens a session in the terminal where a real agent
+(`claude-haiku-5-5`) answers your questions through shuttle's tools, and every step is printed:
+what it asked the memory, the query it wrote, the rows, what the memory kept. Ten suggested
+steps follow overdue invoices through reuse by a second agent, the path to why, one correction
+of an ambiguous word, a multi-step conclusion found by a later agent, and a change in the data
+that the memory catches. All ten cost about $0.014. A recorded replay remains for use without
+keys.
+
+## Demo
+
+Working demo, run by the judge with their own keys (Anthropic and OpenRouter):
+
+```sh
+git clone https://github.com/wrosko/shuttle && cd shuttle
+uv sync && cp .env.example .env          # put the two keys in .env
+uv run shuttle try                       # Enter runs the next suggested step
+```
+
+The video, if one is submitted, follows [demo-script.md](demo-script.md) and shows the same
+session. What is prepared in it and what is not, and how it was checked:
+[live-demo.md](live-demo.md).
 
 ## How it uses Relate
 
-All Cypher is in `src/shuttle/graph/`, every value a parameter.
+All Cypher is in `src/shuttle/graph/`, every value a parameter. In the live session, a step that
+searches an index or follows a path says so, and `/relate` prints the statement.
 
 | Feature | What it does | Where |
 | --- | --- | --- |
@@ -53,9 +69,10 @@ recorded memory: [memory-queries.md](memory-queries.md).
 
 - `google/gemini-decision-1` (OpenRouter Decisions API): every runtime judgment (does a stored
   query fit, which value, does the result answer the question), stored with its probabilities.
+- `claude-haiku-5-5` (Anthropic API): the agent in the live session (`shuttle try`), the
+  benchmark agent, the three recorded agents, and the judge of the findings benchmark.
 - `claude-opus-5-5` and `claude-haiku-5-5` (Anthropic API): the two query writers used when no
-  agent writes the query. Opus drafts field meanings. Haiku is the benchmark agent, the three
-  recorded agents, and the judge of the findings benchmark.
+  agent writes the query. Opus drafts field meanings.
 - `claude-sonnet-5-5` (Anthropic API): a second benchmark agent (a 40-question subset and the
   findings benchmark), and the judge of drafted field meanings.
 - `minishlab/potion-base-8M` and `google/embeddinggemma-2` (local, optional): embeddings for
@@ -106,15 +123,15 @@ real users' questions.
 
 ```sh
 git clone https://github.com/wrosko/shuttle && cd shuttle
-uv sync && uv run shuttle demo setup     # no key
-uv run shuttle demo run                  # the story in the terminal
-uv run shuttle ui --demo                 # the explorer; findings under More
-uv run pytest                            # 673 tests, no key, no network
+uv sync && cp .env.example .env          # the two keys
+uv run shuttle try                       # the live session; all ten steps cost about $0.014
+uv run shuttle try --data ntsb           # the same on real public data (NTSB, 2022)
+uv run pytest                            # 719 tests, no key, no network
 ```
 
-The agent benchmark is in [bench/](../bench/README.md); every command takes `--dry-run`, which
-prints the expected cost. Live mode needs `OPENROUTER_API_KEY` and `ANTHROPIC_API_KEY` in
-`.env` (see the README).
+Without keys, a recording: `uv run shuttle demo setup && uv run shuttle demo run`, or
+`uv run shuttle ui --demo` for the same as pages. The agent benchmark is in
+[bench/](../bench/README.md); every command takes `--dry-run`, which prints the expected cost.
 
 ## What is next
 
@@ -138,7 +155,8 @@ Only the owner can do these:
    names carry ticket ids from a private tracker. Merged pull requests keep showing their
    branch names after the branches are gone.
 3. Check the OpenRouter and Anthropic credit before judging starts.
-4. Record the two-minute video by following [demo-script.md](demo-script.md).
+4. Record the two-minute video by following [demo-script.md](demo-script.md): the live session
+   in a terminal, with your own keys in `.env` (keep that file off screen).
 5. Make the repository public and add the GitHub topic `relate`. Keep it public through
    2026-12-17.
 6. Open the README on github.com once it is public and check that the screenshot shows.

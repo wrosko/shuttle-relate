@@ -1,0 +1,424 @@
+"""A step of the agent in plain words. Pure: data in, lines out.
+
+Each tool call becomes a headline (what the agent did), an outcome (what came back) and a few
+detail lines: the query, the rows, why the memory kept or served something. Ids are left out
+unless a command needs them. Text taken from a store or a model is printed as data.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import textwrap
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from shuttle.graph.trace import Statement, headline
+from shuttle.session.model import FROM_FINDING, FROM_MEMORY, WORKED_OUT, Exchange, Step
+
+WIDTH = 96
+INDENT = " " * 9
+ROWS_SHOWN = 5
+
+FRESHNESS = {
+    "supported": "checked now: its queries still return the rows they returned then",
+    "rows_changed": "CHANGED: the data is not what it was when this was written",
+    "cannot_check": "could not be checked against the data",
+    "not_checked": "not checked",
+}
+
+
+def value(v: Any) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, float):
+        return f"{v:,.2f}"
+    if v is None:
+        return ""
+    if isinstance(v, (list, dict)):
+        return json.dumps(v, ensure_ascii=False, default=str)
+    return str(v)
+
+
+def table(columns: Sequence[str], rows: Sequence[Sequence[Any]], limit: int = ROWS_SHOWN) -> list:
+    """Rows as an aligned text table, the first `limit` of them, cells cut at 40 characters."""
+    if not columns:
+        return []
+    shown = [[value(v)[:40] for v in row] for row in rows[:limit]]
+    widths = [
+        max(len(str(c)), *(len(r[i]) for r in shown if i < len(r)), 1)
+        for i, c in enumerate(columns)
+    ]
+    out = ["  ".join(str(c).ljust(w) for c, w in zip(columns, widths, strict=False)).rstrip()]
+    out += ["  ".join(c.ljust(w) for c, w in zip(r, widths, strict=False)).rstrip() for r in shown]
+    if len(rows) > limit:
+        out.append(f"... {len(rows)} rows in all")
+    return out
+
+
+def wrap(text: str, width: int = WIDTH - len(INDENT), hang: str = "") -> list[str]:
+    """`text` in lines of at most `width`; lines after the first start with `hang`."""
+    lines: list[str] = []
+    for paragraph in str(text).splitlines() or [""]:
+        lines += textwrap.wrap(
+            paragraph, width, subsequent_indent=hang, break_on_hyphens=False
+        ) or [""]
+    return lines
+
+
+_BREAK = "\x01"
+_PATTERN_JOINT = re.compile(r"(?<=[)\]])(?=<?-)")
+
+
+def wrap_query(query: str, width: int = WIDTH - len(INDENT)) -> list[str]:
+    """A query in lines of at most `width`, broken at spaces and, inside a long path pattern,
+    before the dash that follows a node or a relationship."""
+    text = _PATTERN_JOINT.sub(f" {_BREAK}", " ".join(str(query).split()))
+    lines = textwrap.wrap(text, width, break_on_hyphens=False, break_long_words=False)
+    return [line.replace(f" {_BREAK}", "").replace(_BREAK, "") for line in lines]
+
+
+def query_lines(query: str, params: Mapping[str, Any] | None = None) -> list[str]:
+    lines = wrap_query(query)
+    if params:
+        lines.append("with " + ", ".join(f"${k} = {value(v)}" for k, v in params.items()))
+    return lines
+
+
+def _rows(data: Mapping[str, Any]) -> list[str]:
+    return table(data.get("columns") or [], data.get("rows") or [])
+
+
+def _count(n: int, noun: str, plural: str = "") -> str:
+    return f"{n} {noun if n == 1 else plural or noun + 's'}"
+
+
+def relate_note(statements: Sequence[Statement]) -> str:
+    """One line on the Relate statements behind a step, naming what the richest one does;
+    empty when none of them searches an index or follows a path."""
+    best = headline(statements)
+    if not best:
+        return ""
+    ms = sum(s.ms for s in statements)
+    return (
+        f"Relate: {_count(len(statements), 'statement')} on the memory graph, {ms:.0f} ms; "
+        f"one of them does {' + '.join(best[0].features)}"
+    )
+
+
+def close_finding(finding: Mapping[str, Any]) -> bool:
+    """Whether `find` matched a stored conclusion on the question itself: through a question it
+    was written for, or because it shares most of this question's words. Anything else came
+    back through a field or a looser text match, and is shown in one line."""
+    overlap = finding.get("word_overlap")
+    return "questions" in (finding.get("matched") or ()) or (
+        isinstance(overlap, (int, float)) and overlap >= 0.5
+    )
+
+
+def finding_lines(finding: Mapping[str, Any], full: bool = True) -> list[str]:
+    """A stored conclusion: whose, what it says, whether it still holds, its steps. Not `full`:
+    its title and whether it still holds."""
+    fresh = finding.get("freshness") or {}
+    by = str(finding.get("by") or "an agent").removeprefix("agent:")
+    out = wrap(f'"{finding.get("title", "")}", written by {by}')
+    if full:
+        out += wrap(str(finding.get("text", "")))
+    status = str(fresh.get("status", ""))
+    if status:
+        detail = f" ({fresh['detail']})" if fresh.get("detail") else ""
+        out += wrap(f"{FRESHNESS.get(status, status)}{detail}")
+    if not full:
+        return out
+    for changed in finding.get("changed") or []:
+        out += wrap(f"changed under it: {value(changed)}")
+    steps = (finding.get("flow") or {}).get("steps") or []
+    if steps:
+        out.append("the steps that led to it:")
+        for step in steps:
+            what = step.get("purpose") or " ".join(str(step.get("query", "")).split())[:70]
+            role = step.get("role", "")
+            if role == "dead_end":
+                how = "led nowhere" + (f": {step['detail']}" if step.get("detail") else "")
+            elif step.get("row_count") is not None:
+                how = _count(int(step["row_count"]), "row")
+            else:
+                how = str(step.get("outcome", ""))
+            out += wrap(f"  {step.get('step', '')}. {what} ({how})")
+    return out
+
+
+def step_lines(step: Step) -> tuple[str, str, list[str]]:
+    """(what the agent did, what came back, detail lines) for one tool call."""
+    data = step.data or {}
+    if step.error:
+        return (TOOL_DID.get(step.tool, f"called {step.tool}"), "failed", wrap(step.text))
+    did = TOOL_DID.get(step.tool, f"called {step.tool}")
+    detail: list[str] = []
+    if step.tool == "ask":
+        return _ask(data)
+    if step.tool == "find":
+        found = data.get("findings") or []
+        if not found:
+            return (did, "none stored on this", [])
+        close = [f for f in found if close_finding(f)]
+        for finding in (close or found)[:2]:
+            detail += finding_lines(finding, full=bool(close))
+        if close:
+            return (did, f"found {len(close)}", detail)
+        return (did, f"nothing on this question; {len(found)} on a nearby subject", detail)
+    if step.tool == "run":
+        if data.get("status") != "ran":
+            reason = f"{data.get('reason', '')}: {data.get('detail', '')}".strip(": ")
+            detail = query_lines(step.args.get("query", ""), step.args.get("params"))
+            return (did, "the query failed", detail + wrap(reason))
+        detail = query_lines(step.args.get("query", ""), step.args.get("params"))
+        return (did, _count(int(data.get("row_count", 0)), "row"), detail + _rows(data))
+    if step.tool == "remember":
+        verified = data.get("verified")
+        check = (
+            f"an independent check put p={verified:.2f} on these rows answering the question"
+            if isinstance(verified, (int, float))
+            else str(data.get("detail", ""))
+        )
+        if data.get("served"):
+            return (did, "kept: the next agent that asks this gets it from memory", wrap(check))
+        return (did, "kept as an unverified example; it will not be served", wrap(check))
+    if step.tool == "note":
+        steps = (data.get("flow") or {}).get("steps") or []
+        dead = sum(1 for s in steps if s.get("role") == "dead_end")
+        rests = len(data.get("rests_on") or [])
+        line = f"it rests on {_count(rests, 'answer')}; {_count(len(steps), 'step')} kept"
+        if dead:
+            line += f", {dead} of them led nowhere"
+        if step.args.get("supersedes"):
+            line += "; it replaces the earlier conclusion"
+        return (did, f'kept: "{data.get("title", "")}"', wrap(str(data.get("text", ""))) + [line])
+    if step.tool == "recall":
+        return (*_recall(data, bool(step.args.get("correct_with"))),)
+    if step.tool == "why":
+        return (did, "done", [])
+    if step.tool == "schema":
+        return (did, f"{len(data.get('labels') or [])} labels", [])
+    return (did, str(data.get("status", "done")), [])
+
+
+TOOL_DID = {
+    "ask": "asked the memory for a stored query",
+    "find": "asked the memory for a stored conclusion",
+    "run": "wrote a query and ran it on the data",
+    "remember": "taught the query to the memory",
+    "note": "stored its conclusion with the steps behind it",
+    "recall": "looked up every answer that used the stored query",
+    "why": "looked up what an answer rests on",
+    "schema": "read the whole schema",
+}
+
+
+def _ask(data: Mapping[str, Any]) -> tuple[str, str, list[str]]:
+    did = TOOL_DID["ask"]
+    status = data.get("status")
+    if status == "answered":
+        reasons = data.get("trust_reasons") or []
+        detail = wrap(f"{data.get('reading', '')}")
+        if reasons:
+            why = str(reasons[0]).replace("agent:", "")
+            detail += wrap(f"trust {data.get('trust', '')}: {why}")
+        detail += query_lines(data.get("query", ""), data.get("params"))
+        detail += _rows(data)
+        for note in data.get("blind_spots") or []:
+            detail += wrap(f"note from the memory: {note.get('note', '')}")
+        rows = len(data.get("rows") or [])
+        return (did, f"found; run on the data now: {_count(rows, 'row')}", detail)
+    if status == "not_in_memory":
+        parts = []
+        routes = data.get("join_paths") or []
+        if routes:
+            parts.append(
+                f"{_count(len(routes), 'join route')} between its labels (shortest paths over "
+                "the schema, which the memory holds as a graph)"
+            )
+        if data.get("examples"):
+            parts.append(
+                _count(len(data["examples"]), "nearby stored query", "nearby stored queries")
+            )
+        if data.get("findings"):
+            parts.append(_count(len(data["findings"]), "stored conclusion") + " on the subject")
+        detail = wrap(
+            "the memory returned a brief to write one from: the part of the schema the "
+            "question is about" + ("".join(f", {p}" for p in parts))
+        )
+        detail += [f"  {route}" for route in routes[:2]]
+        return (did, "not in memory", detail)
+    if status == "refused":
+        return (did, "refused: the memory judges the data cannot answer this", wrap(
+            str(data.get("detail", ""))
+        ))  # fmt: skip
+    return (did, str(status), [])
+
+
+def _recall(data: Mapping[str, Any], corrected: bool) -> tuple[str, str, list[str]]:
+    served = data.get("served") or []
+    detail: list[str] = []
+    if not corrected:
+        for answer in served:
+            who = ", ".join(answer.get("agents") or ["nobody recorded"])
+            detail += wrap(f'{who}: "{answer.get("question", "")}"')
+        return (TOOL_DID["recall"], _count(len(served), "answer"), detail)
+    recompute = data.get("recompute") or {}
+    done = recompute.get("recomputed") or []
+    marked = (data.get("corrected") or {}).get("answers", len(served))
+    outcome = f"{_count(int(marked), 'answer')} marked, {len(done)} recomputed, none deleted"
+    for answer in done:
+        who = ", ".join(answer.get("agents") or ["nobody recorded"])
+        filled = ", ".join(f"{f.get('field')} = {value(f.get('value'))}" for f in answer["filled"])
+        detail += wrap(f'{who} asked "{answer.get("question", "")}"')
+        detail += wrap(
+            f"  run again on the corrected query{' with ' + filled if filled else ''}: "
+            f"{_count(int(answer.get('old_rows', 0)), 'row')} then, "
+            f"{_count(int(answer.get('new_rows', 0)), 'row')} now",
+            hang="  ",
+        )
+    for skipped in recompute.get("skipped") or []:
+        detail += wrap(
+            f'not recomputed: "{skipped.get("question", "")}" ({skipped.get("why", "")})',
+            hang="  ",
+        )
+    for finding in data.get("findings") or []:
+        fresh = (finding.get("freshness") or {}).get("status", "")
+        detail += wrap(
+            f'a stored conclusion rests on it: "{finding.get("title", "")}"'
+            + (f" ({FRESHNESS.get(fresh, fresh)})" if fresh else "")
+        )
+    return ("corrected the stored query once, for every agent", outcome, detail)
+
+
+def closing(exchange: Exchange, worked_out_s: float | None = None) -> str:
+    """The line under an exchange: how long, where the answer came from, what it cost."""
+    source = exchange.source
+    parts = [f"{exchange.seconds:.1f} s"]
+    if exchange.failure:
+        parts.append(f"stopped: {exchange.failure}")
+    elif source == FROM_MEMORY:
+        parts.append(
+            "answered from memory"
+            + (f" (working it out took {worked_out_s:.1f} s)" if worked_out_s else "")
+        )
+    elif source == FROM_FINDING:
+        parts.append("answered from a stored conclusion")
+    elif source == WORKED_OUT:
+        parts.append("worked out now")
+    parts.append(f"agent ${exchange.agent_usd:.4f} + memory judgments ${exchange.judgment_usd:.4f}")
+    return " · ".join(parts)
+
+
+def why_lines(data: Mapping[str, Any]) -> list[str]:
+    """`why` as a path: question, answer, stored query, what confirmed it, the fields it reads."""
+    hang = " " * 20
+
+    def row(label: str, text: str) -> list[str]:
+        return wrap(f"  -> {label:<15}{text}", WIDTH - 4, hang)
+
+    out = wrap(f'question            "{data.get("question", "")}"', WIDTH - 4, hang)
+    how = "a stored query" if data.get("path") == "registry" else "a query written for it"
+    out += row("answer", f"{_count(int(data.get('row_count') or 0), 'row')}, from {how}")
+    if data.get("template"):
+        by = str(data.get("template_written_by", "")).removeprefix("agent:")
+        out += row(
+            "stored query",
+            f'first written for "{data.get("template_question", "")}"'
+            + (f" by {by}" if by else ""),
+        )
+    out += [f"{hang}{line}" for line in wrap_query(str(data.get("query", "")), 72)]
+    for decision in data.get("decisions") or []:
+        slot = str(decision.get("slot", ""))
+        p = decision.get("probability")
+        chance = f", p={p:.2f}" if isinstance(p, (int, float)) else ""
+        who = decision.get("model") or decision.get("method", "")
+        if slot == "template":
+            out += row("judged", f"to fit this question, by {who}{chance}")
+        elif slot.startswith("param-"):
+            picked = f"${slot.removeprefix('param-')} = {value(decision.get('choice'))}"
+            out += row("value", f"{picked}, chosen by {who}{chance}")
+        if decision.get("corrected_by"):
+            out += row("", f"corrected to {value(decision.get('corrected_to'))}")
+    for evidence in data.get("evidence") or []:
+        by = str(evidence.get("by", "")).replace("agent:", "")
+        note = f": {evidence['note']}" if evidence.get("note") else ""
+        out += row("evidence", f"{evidence.get('kind', '')}, by {by}{note}")
+    elements = data.get("schema_elements") or []
+    fields = [e["name"] for e in elements if e.get("kind") == "property"]
+    rels = [e["name"] for e in elements if e.get("kind") == "relationship"]
+    gone = [e["name"] for e in elements if e.get("present") is False]
+    if fields or rels:
+        out += row("reads", ", ".join(fields) + (f" over {', '.join(rels)}" if rels else ""))
+    if gone:
+        out += row("", f"no longer in the data: {', '.join(gone)}")
+    for finding in data.get("findings") or []:
+        out += row("used by", f'the stored conclusion "{finding.get("title", "")}"')
+    if data.get("replaced_by"):
+        out += row("since", "recomputed after a correction of its stored query")
+    return out
+
+
+def memory_lines(summary: Mapping[str, Any], path: str = "") -> list[str]:
+    queries, findings = summary.get("queries") or [], summary.get("findings") or []
+    out = [
+        f"{path or 'the memory'}: one Relate file, {summary.get('nodes', 0)} nodes, "
+        f"{summary.get('relationships', 0)} relationships"
+    ]
+    out.append(_count(len(queries), "stored query", "stored queries") + ":")
+    for q in queries:
+        by = str(q.get("written_by") or "").removeprefix("agent:") or "unknown"
+        state = (
+            "corrected, no longer served"
+            if q.get("corrected_by")
+            else ("served" if q.get("served") else "not served (unverified)")
+        )
+        to = f" to {', '.join(q['agents'])}" if q.get("agents") else ""
+        out += wrap(
+            f'  "{q.get("question", "")}" by {by}; {state}; '
+            f"answered {_count(int(q.get('answers') or 0), 'time')} from memory{to}",
+            hang="    ",
+        )
+    out.append(_count(len(findings), "stored conclusion") + ":")
+    for f in findings:
+        by = ", ".join(f.get("by") or []) or "unknown"
+        state = "replaced by a newer one" if f.get("superseded_by") else "current"
+        out += wrap(
+            f'  "{f.get("title", "")}" by {by}; rests on '
+            f"{_count(int(f.get('rests_on') or 0), 'answer')}; {state}"
+        )
+    return out
+
+
+def relate_lines(statements: Sequence[Statement], limit: int = 3) -> list[str]:
+    """The statements behind a step, the ones that use a named Relate feature first, in full."""
+    if not statements:
+        return ["no statement was run on the memory graph in this step"]
+    reads = [s for s in statements if not s.writes]
+    ms = sum(s.ms for s in statements)
+    out = [
+        f"{len(statements)} statements on the memory graph in {ms:.0f} ms "
+        f"({len(reads)} reads, {len(statements) - len(reads)} writes that record the step)"
+    ]
+    best = headline(statements)
+    for statement in best[:limit]:
+        out.append("")
+        out.append(f"-- {', '.join(statement.features)} ({statement.ms:.1f} ms)")
+        if statement.params:
+            out.append(f"-- parameters: {', '.join('$' + p for p in statement.params)}")
+        out += [line.rstrip() for line in statement.text.strip().splitlines()]
+    if len(best) > limit:
+        out.append("")
+        out.append(f"({len(best) - limit} more statements with path or search features not shown)")
+    if not best and reads:
+        largest = max(reads, key=lambda s: len(s.text))
+        out.append("")
+        out.append(
+            f"-- no index search or path in this step; its largest read ({largest.ms:.1f} ms)"
+        )
+        if largest.params:
+            out.append(f"-- parameters: {', '.join('$' + p for p in largest.params)}")
+        out += [line.rstrip() for line in largest.text.strip().splitlines()]
+    return out

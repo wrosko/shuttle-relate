@@ -1,26 +1,151 @@
 # shuttle
 
-shuttle is the shared memory of how a company's agents query its data: what one agent works
-out, every agent can reuse, every answer comes with the path to why, and when a stored query
-turns out to be wrong, the answers that used it can be listed and recomputed. The memory is
-one [Relate](https://relatedb.ai) graph in a single file. An entry for the Relate by Neo4j
+shuttle is a memory for AI agents that query a company's data. When one agent works out the
+query that answers a question, shuttle keeps it; the next agent that asks the same thing in
+other words gets the answer from memory. Conclusions that took several queries are kept with
+the steps behind them, a wrong stored query is corrected once for every agent that used it,
+and a stored conclusion is checked against the data before it is repeated. The memory is one
+[Relate](https://relatedb.ai) graph in a single file. An entry for the Relate by Neo4j
 Hackathon.
 
-![The first screen: three agents, a memory of 66 stored queries, and the company data it reads](docs/landing.png)
+## Run it
 
-## Try it
-
-Three commands, no key, only `uv`:
+You need [`uv`](https://docs.astral.sh/uv/) and two API keys: an Anthropic key (the agent,
+`claude-haiku-5-5`) and an OpenRouter key (the memory's judgments, `google/gemini-decision-1`).
 
 ```sh
 git clone https://github.com/wrosko/shuttle && cd shuttle
-uv sync && uv run shuttle demo setup     # installs Relate; builds the data and the recorded memory
-uv run shuttle demo run                  # the story in the terminal
-uv run shuttle ui --demo                 # the same as pages: http://127.0.0.1:8765/
+uv sync                                  # installs Relate and the rest
+cp .env.example .env                     # put the two keys in it
+uv run shuttle try
 ```
 
-You will see what three agents left behind after 225 asks (66 stored queries, recorded, not
-edited), one real mistake found and corrected across 5 answers, and a field rename caught.
+`shuttle try` is a session in the terminal. You type a question about the data; a real agent
+answers it through shuttle's tools, and every step is printed as it happens: what the agent
+asked the memory, what came back, the query it wrote, the rows, what the memory kept. Nothing
+is recorded or scripted: the models are called each time, so wording and timings differ from
+run to run.
+
+Press Enter instead of typing and the session runs the next of ten suggested steps. They
+follow one subject, overdue invoices, through everything shuttle does:
+
+| Step | What happens | What to look for |
+| --- | --- | --- |
+| 1 | support-agent asks which customers have overdue invoices | The memory is empty. The agent writes a query, runs it, and teaches it to the memory. |
+| 2 | finance-agent asks the same in other words | Answered from memory: no query written, and faster. |
+| 3 | `/why` | The path from that answer to the stored query, who wrote it, what checked it, the fields it reads. |
+| 4, 5 | Two agents ask about "enterprise accounts" | "Enterprise" is a customer segment and also a plan tier in this data. The first agent picks a reading; the second is served it. |
+| 6 | `/correct` | A person says the other reading was meant. The stored query is replaced once; both earlier answers are listed and run again. |
+| 7 | finance-agent investigates what the overdue invoices have in common | Several queries. The conclusion is kept with its steps. |
+| 8 | ops-agent asks where the overdue money is concentrated | It gets that conclusion, with its steps, after shuttle has run them again to check. |
+| 9 | `/change` | The largest debtor pays, in the session's working copy of the data. The memory is not told. |
+| 10 | support-agent asks the question from step 8 | The stored conclusion is flagged as changed, not repeated. The agent runs its steps again and stores the new one. |
+
+Each agent is a separate model conversation. The only thing they share is the memory.
+
+Step 2 of one run, as printed:
+
+```text
+[finance-agent] Who owes us money on overdue invoices?
+  [1]   3.5s  asked the memory for a stored query: found; run on the data now: 26 rows
+         The stored query for "Which customers have overdue invoices, and how much does each
+         owe?"
+         trust medium: verified by result-check of a query taught by support-agent
+         MATCH (c:Customer)-[:HAS_SUBSCRIPTION]->(:Subscription)-[:HAS_INVOICE]
+         ->(i:Invoice {status: $p1}) RETURN c.id AS customer_id, c.name AS customer, count(i)
+         AS overdue_invoices, round(sum(i.amount)*100)/100 AS total_owed ORDER BY total_owed
+         DESC
+         with $p1 = overdue
+         customer_id  customer                overdue_invoices  total_owed
+         CUS-00007    Lantern Freight Ridge   2                 10,698.80
+         CUS-00008    Nettle Holdings Summit  1                 8,624.00
+         ... 26 rows in all
+  [2]   3.5s  asked the memory for a stored conclusion: none stored on this
+
+       answer
+         Lantern Freight Ridge owes the most on overdue invoices, 10698.8 across 2 invoices,
+         followed by Nettle Holdings Summit at 8624.0 and Umber Energy Harbor at 5446.8. ...
+
+   5.4 s · answered from memory (working it out took 6.8 s) · agent $0.0005 + memory judgments $0.0002
+   the memory graph ran 101 Relate statements for this, 87 ms in all
+```
+
+A longer transcript, and how the session was checked: [docs/live-demo.md](docs/live-demo.md).
+
+**Your own questions.** Type anything about the data at the prompt. Two that work on the demo
+company: `Which services had the most incidents?` and `How many customers are on each plan
+tier?`. After step 1 or 2, the follow-up `and which of them are in EMEA?` continues the same
+agent's conversation. Then `/as another-agent` and ask one of them again in your own words
+(`How many customers do we have per plan tier?` came from memory when we tried it). Not every
+question ends in a stored query: when the check of the rows does not pass, the session says
+the query was kept as an unverified example and will not be served.
+
+| In the session | Does |
+| --- | --- |
+| Enter | the next suggested step (`/tour` lists them) |
+| `/as NAME` | ask as another agent: a new conversation that shares only the memory |
+| `/why` | the path from the last answer to its stored query, its checks and its fields |
+| `/relate [N]` | the Relate statements the memory ran for step N of the last answer, to read or paste into a Relate shell |
+| `/memory` | what the memory holds now: stored queries, who used them, stored conclusions |
+| `/correct TEXT` | say what is wrong with the stored query behind the last answer |
+| `/change [CYPHER]` | change the working copy of the data (no argument: the largest debtor pays) |
+| `/cost`, `/mcp`, `/quit` | spend so far; how to use this memory from Claude Code; end |
+
+**Cost.** All ten steps cost $0.013 to $0.014 in three runs (about 60 seconds of model time);
+one question is $0.001 to $0.004. The session stops at $1.00 (`--budget`). The agent pays for
+its own tokens on the Anthropic key; each judgment by the memory costs about $0.0001 on the
+OpenRouter key.
+
+**When something is wrong** you get one line that says what to do: a key that is missing or
+rejected (checked before the first question, at no cost), a key that is out of credit or over
+its limit (at the first call that needs it), or a file that is open in another process (a Relate file admits one connection, so stop `shuttle ui` or an MCP
+server that uses the same file). `uv run shuttle doctor` says which keys are set, never their
+values. `uv run shuttle try --dry-run` prints what would be used and calls nothing.
+
+**Other data.** `uv run shuttle try --data ntsb` runs the same session on real public data:
+one year (2022) of the US NTSB aviation accident database, as published, with its coded
+column names (`ev_highest_injury`, `far_part`). It has five suggested steps and no
+`/correct` or `/change` step. `uv run shuttle try --store yours.rl --memory memory.rl` runs it
+on your own Relate store, opened read-only; only `memory.rl` is written. `--fresh` starts
+again from an empty memory.
+
+The demo company is synthetic ([data/README.md](data/README.md)): it is small enough to read,
+has business questions anyone recognises, has one built-in ambiguity ("Enterprise"), and its
+working copy can be changed without falsifying anything real.
+
+## From Claude Code or another MCP client
+
+`shuttle try` runs its own agent so that nothing has to be wired up. The same tools are an MCP
+server. After a session, quit it and give Claude Code the memory it built:
+
+```sh
+claude mcp add shuttle -- uv run --directory "$PWD" shuttle mcp \
+  --store "$PWD/data/live/company.rl" --ledger "$PWD/data/live/company-memory.rl"
+```
+
+Then, in Claude Code: `Use shuttle to answer: who owes us money on overdue invoices?` (from
+memory), `Ask shuttle why it gave that answer`, `Use shuttle: where is the overdue money
+concentrated?` (the stored conclusion, checked). For a question the memory does not hold, the
+agent gets a brief, writes the query, and teaches it with `remember`. The server itself needs
+only `OPENROUTER_API_KEY`. Tools, results and other clients: [docs/mcp.md](docs/mcp.md).
+
+## Without keys: a recording
+
+```sh
+uv sync && uv run shuttle demo setup     # builds the data and a recorded memory
+uv run shuttle demo run                  # a recorded session, replayed in the terminal
+uv run shuttle ui --demo                 # the same recording as pages: http://127.0.0.1:8765/
+```
+
+This replays what three agents left behind after 225 asks (66 stored queries, recorded, not
+edited): one mistake found and corrected across 5 answers, and a field rename caught. It calls
+no model and takes no questions; it is there for when you have no key. `shuttle ui --demo
+--live` adds an ask box to the page. How the recording was made:
+[docs/demo-memory.md](docs/demo-memory.md). The page can also show the memory a live session
+built: `uv run shuttle ui --store data/live/company.rl --ledger data/live/company-memory.rl`
+(after quitting the session).
+
+![The explorer's first screen on the recorded memory](docs/landing.png)
 
 ## Why a graph
 
@@ -33,71 +158,23 @@ MATCH (t:Template {id: $id})<-[:INSTANCE_OF]-(:Query)<-[:FROM_QUERY]-(a:Answer)<
 RETURN q.text, a.at, COLLECT { MATCH (a)-[:ASKED_BY]->(g:Agent) RETURN g.name } AS agents
 ```
 
-On the recorded memory this returns the 4 answers served from that query; the full statement
-adds the answer it was first kept from, 5 in all. The same graph holds the data's own schema
-as nodes, so a stored query links to the fields it reads. "Why this answer?" is a path of no fixed length from an answer to those fields, and a
-join route is a `SHORTEST` path over the schema. In tables these are recursive queries over a
-model that has to be designed up front; here they are the relationships already written.
+Step 6 of the session runs that statement (`/relate 3` after it prints the full one). The same graph holds the data's own schema
+as nodes, so a stored query links to the fields it reads. "Why this answer?" is a path of no
+fixed length from an answer to those fields, and a join route is a `SHORTEST` path over the
+schema. In tables these are recursive queries over a model that has to be designed up front;
+here they are the relationships already written. In a session, `/relate` prints the statement
+behind any step.
 
-## The story on the page, in six steps
-
-The page opens on one sentence and a five-box sketch (three agents, the memory, the data); "Follow one question" starts the story. Each step has one picture and one number; the rest is under "Show more".
-
-1. **Reuse.** One agent's question is answered from a query another agent worked out. The path says why.
-2. **A note.** support-bot read "Enterprise" as a plan tier. The memory served that query for 5 answers to 2 agents.
-3. **The other reading.** Two hops away, finance-bot's stored query reads the same word as the customer's segment.
-4. **One correction.** One correction marks all 5 answers and recomputes them with the other reading. No model call. Run once each on the data, the two readings sum to different totals (ARR 209,706 against 187,404, printed by `shuttle demo run`); that shows they differ, not which is right.
-5. **The whole memory.** Drawn as three columns: questions by agent, the stored queries that answered them, the fields those read, with the story's stored query lit. Hover anything.
-6. **A field is renamed.** 20 stored queries read `Customer.name`. All 20 are stopped before they serve a stale answer.
-
-`uv run shuttle demo run` prints the same story in the terminal; the steps are at `#/step/1` to
-`#/step/6`. How the memory was recorded, and what the correction fixed and did not:
-[docs/demo-memory.md](docs/demo-memory.md).
-
-## Live mode, with your keys
-
-```sh
-cp .env.example .env                     # fill in the two keys
-uv run shuttle ui --demo --live          # an ask box over the demo company's data; memory starts empty
-```
-
-| Key in `.env` (repository root) | Provider | Model ids | Needed for |
-| --- | --- | --- | --- |
-| `OPENROUTER_API_KEY` | OpenRouter Decisions API | `google/gemini-decision-1` | every judgment: does a stored query fit, which value, does the result answer the question |
-| `ANTHROPIC_API_KEY` | Anthropic API | `claude-opus-5-5`, `claude-haiku-5-5` | writing a query when memory has none (two writers must agree) |
-
-Which mode needs which key: the recorded demo, none; a live ask on the page, both (small
-judgments run on OpenRouter's Decisions API, which returns a choice with a probability; query
-writing runs on Anthropic); an agent over MCP, only `OPENROUTER_API_KEY`. Click the first suggested question, then the
-one that appears under the box: it is answered from memory. Cost: about $0.05 for the first
-ask (most of it caches the schema once), $0.006 for each new question, $0.0002 for one from
-memory; the page stops at $1.00. `uv run shuttle doctor` says which keys are set, never their values.
-
-## Try it on your own graph
-
-```sh
-uv run shuttle describe --store yours.rl --ledger memory.rl   # optional: draft what each field means
-uv run shuttle ui --store yours.rl --ledger memory.rl         # ask it questions; memory.rl fills up
-```
-
-`yours.rl` is any Relate store, opened read-only; only `memory.rl` is written. The schema is
-read from the graph. `describe` cost $0.37 on 158 schema elements (`--dry-run` first).
-
-## How an agent uses it (MCP, teach mode)
-
-```json
-{"mcpServers": {"shuttle": {"command": "uv", "args": ["run", "--directory", "/path/to/shuttle",
-  "shuttle", "mcp", "--store", "/path/to/yours.rl", "--ledger", "/path/to/memory.rl"]}}}
-```
+## How an agent uses it (teach mode)
 
 1. The agent calls `ask` with the user's question, word for word. A hit returns rows, the reading (one sentence on how the question was understood), a trust level (high, medium or low, computed from stored evidence) and any blind-spot note.
 2. A miss returns a brief: the labels the question is about, their stored field meanings, the join route between them and the nearest stored queries.
 3. The agent writes one query and calls `run`. shuttle refuses anything that is not read-only.
 4. The agent calls `remember`. One independent check of the result decides whether the query is served to the next agent.
 
-This is teach mode: the agent writes the queries and teaches the memory, so shuttle itself
-needs only `OPENROUTER_API_KEY`. Also served: `why`, `impact`, `recall`, `definitions`. One `.rl` file admits one open connection,
-so stop the explorer before an agent uses the same `memory.rl`. More: [docs/mcp.md](docs/mcp.md).
+For a conclusion that took several queries the agent calls `note`, and later agents `find` it.
+The agent writes the queries and teaches the memory; shuttle's own model calls are the small
+judgments. Also served: `why`, `impact`, `recall`, `definitions`.
 
 ## Findings: a conclusion and the steps that led to it
 
@@ -108,14 +185,16 @@ vector and graph lookups fused by rank) and returns each with its flow and a fre
 computed by running its queries again and comparing rows: `supported`, `rows_changed` or
 `cannot_check`. `rerun` runs a flow again with one component changed, with no model call and no write
 to the data. `why`, `impact` and `recall` list the findings that rest on a field or a stored query.
-`uv run shuttle demo setup` writes `data/memory-findings.rl` with three findings from a
-recorded agent run; `uv run shuttle ui --demo` shows them under More. Measured on 14 multi-step
+Steps 7 to 10 of `shuttle try` do this live. `uv run shuttle demo setup` also writes
+`data/memory-findings.rl` with three findings from a recorded agent run; `uv run shuttle ui
+--demo` shows them under More. Measured on 14 multi-step
 tasks and 42 follow-ons: with findings, follow-ons had 5 points more facts right and took fewer
 tool calls, at about twice the cost, and `rerun` went nearly unused: [docs/findings.md](docs/findings.md).
 
 ## How shuttle uses Relate
 
-All Cypher is in `src/shuttle/graph/`, every value a parameter. Fourteen statements to paste into
+In a session, each step that searches an index or follows a path says so, and `/relate` prints
+the statement. All Cypher is in `src/shuttle/graph/`, every value a parameter. Fourteen statements to paste into
 a Relate shell, with their results on the recorded memory: [docs/memory-queries.md](docs/memory-queries.md).
 
 | Relate feature | What it does for the user | File |
@@ -158,7 +237,7 @@ note is a prompt to look, not a verdict. A correction puts another agent's readi
 it is not ground truth. Only 28 to 43% of reworded questions were answered from memory. All of this is
 one synthetic company plus one public dataset; no real users' questions were tested, and most rows are a single run.
 
-**Reproduce.** `uv run pytest` runs 673 tests with no key and no network. The agent benchmark
+**Reproduce.** `uv run pytest` runs 719 tests with no key and no network. The agent benchmark
 is in [bench/](bench/README.md); every command takes `--dry-run`, which prints the expected cost.
 
 ## What we learned
@@ -177,7 +256,8 @@ is in [bench/](bench/README.md); every command takes `--dry-run`, which prints t
 | Tool | Role |
 | --- | --- |
 | `google/gemini-decision-1` (OpenRouter Decisions API) | Every runtime judgment; its options and probabilities are stored. |
-| `claude-opus-5-5`, `claude-haiku-5-5` (Anthropic API) | The two query writers; Opus also drafts field meanings; Haiku is the benchmark agent and the findings benchmark's judge. |
+| `claude-haiku-5-5` (Anthropic API) | The agent in `shuttle try`; the benchmark agent and the findings benchmark's judge; one of the two query writers. |
+| `claude-opus-5-5` (Anthropic API) | The other query writer (used by `shuttle ask` and `shuttle ui --live`, not by `shuttle try`); drafts field meanings. |
 | `claude-sonnet-5-5` (Anthropic API) | A second benchmark agent (a 40-question subset, the findings benchmark); judge of drafted field meanings. |
 | `minishlab/potion-base-8M`, `google/embeddinggemma-2` (local, optional) | Embeddings for search over large memories. |
 | Claude Code | Wrote this repository's code, tests and documentation, and ran the measurements. |

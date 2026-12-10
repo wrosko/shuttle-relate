@@ -36,6 +36,12 @@ def connect(path: str | Path, *, read_only: bool = True, create: bool = False) -
     try:
         return relate.connect(database=database, read_only=read_only)
     except relate.Error as exc:
+        if "locked" in str(exc).lower():
+            raise StoreError(
+                f"{database} is open in another process (a Relate file admits one open "
+                "connection). Stop the other shuttle process using it (`shuttle try`, `shuttle "
+                "ui` or an MCP server), then run this again."
+            ) from None
         raise StoreError(f"could not open Relate store {database}: {exc}") from None
 
 

@@ -1,0 +1,362 @@
+"""The interactive session of `shuttle try`.
+
+A line is a question for the current agent, a command (`/why`, `/relate`, `/memory`,
+`/change`, `/correct`, `/as`, ...) or, when empty, the next suggested step. Every question is
+a new conversation with the model: what carries over is only what is in the memory file.
+`Shell` does no terminal work itself; it prints through `out`, so tests drive it directly.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from shuttle.errors import ShuttleError
+from shuttle.graph import live
+from shuttle.providers.agent import AgentClient
+from shuttle.session import narrate
+from shuttle.session.loop import run_exchange
+from shuttle.session.model import FROM_FINDING, FROM_MEMORY, Exchange, Step, Tour, TourStep
+from shuttle.session.prompts import CORRECTION, EARLIER
+from shuttle.session.toolbox import Toolbox
+from shuttle.session.tours import CHANGES
+
+HELP = """Type a question, or press Enter for the next suggested step.
+  /as NAME        ask as another agent (a new conversation that shares only the memory)
+  /why            the path from the last answer to the stored query, its checks and its fields
+  /relate [N]     the Relate statements behind step N of the last answer (default: the richest)
+  /memory         what the memory holds now
+  /correct TEXT   say what is wrong with the stored query behind the last answer
+  /change [CYPHER]  change the working copy of the data (no argument: the prepared change)
+  /tour           the suggested steps        /cost   what this session has spent
+  /mcp            how to use this same memory from Claude Code or another MCP client
+  /quit"""
+
+
+class Shell:
+    def __init__(
+        self,
+        toolbox: Toolbox,
+        client: AgentClient,
+        *,
+        tour: Tour | None = None,
+        out: Callable[[str], None] = print,
+        budget_usd: float = 1.0,
+        working_copy: bool = False,
+        who: str = "agent-a",
+    ):
+        self.toolbox, self.client, self.tour, self.out = toolbox, client, tour, out
+        self.budget_usd = budget_usd
+        self.working_copy = working_copy
+        self.who = tour.steps[0].who if tour and tour.steps and tour.steps[0].who else who
+        self.exchanges: list[Exchange] = []
+        self.spent_usd = 0.0
+        self.next_step = 0
+        self.steps: list[Step] = []  # of the last answer or command, for /relate
+        self.worked_out: dict[str, float] = {}  # stored query id -> seconds it took to work out
+
+    # ------------------------------------------------------------------ input
+
+    def handle(self, line: str) -> bool:
+        """Act on one line. False when the session should end."""
+        line = line.strip()
+        if not line:
+            return self.advance()
+        if not line.startswith("/"):
+            self.ask(self.who, line, follow_up=True)
+            return True
+        name, _, rest = line[1:].partition(" ")
+        rest = rest.strip()
+        if name in ("quit", "exit", "q"):
+            return False
+        command = getattr(self, f"do_{name}", None)
+        if command is None:
+            self.out(f"unknown command /{name}; /help lists them")
+            return True
+        try:
+            command(rest)
+        except ShuttleError as error:
+            self.out(f"shuttle: {error}")
+        return True
+
+    def advance(self) -> bool:
+        """Run the next suggested step; True while the session goes on."""
+        steps = self.tour.steps if self.tour else ()
+        if self.next_step >= len(steps):
+            self.out("No suggested step left. Type a question of your own, or /quit.")
+            return True
+        step = steps[self.next_step]
+        self.next_step += 1
+        self.out("")
+        for line in narrate.wrap(
+            f"step {self.next_step} of {len(steps)}: {step.look_for}", narrate.WIDTH, "  "
+        ):
+            self.out(line)
+        try:
+            self.run_step(step)
+        except ShuttleError as error:
+            self.out(f"shuttle: {error}")
+        return True
+
+    def run_step(self, step: TourStep) -> None:
+        if step.kind == "ask":
+            self.who = step.who or self.who
+            self.ask(self.who, step.text)
+        elif step.kind == "correct":
+            self.do_correct(step.text, when=step.when)
+        else:
+            getattr(self, f"do_{step.kind}")(step.text)
+
+    # ------------------------------------------------------------------ asking
+
+    def ask(self, who: str, question: str, *, message: str = "", follow_up: bool = False) -> None:
+        if self.spent_usd >= self.budget_usd:
+            self.out(
+                f"This session has spent ${self.spent_usd:.2f}, its limit "
+                f"(--budget {self.budget_usd:.2f}). Start it again to go on."
+            )
+            return
+        earlier = self.exchanges[-1] if self.exchanges else None
+        if follow_up and not message and earlier and earlier.who == who and earlier.answer:
+            message = EARLIER.format(question=earlier.question, answer=earlier.answer, now=question)
+        self.out("")
+        self.out(f"[{who}] {question}")
+        self.steps = []
+        try:
+            exchange = run_exchange(
+                self.client,
+                self.toolbox,
+                who,
+                question,
+                message=message,
+                on_event=self._show,
+                budget_left=lambda e: self.budget_usd - self.spent_usd - e.cost_usd,
+            )
+        except ShuttleError:
+            self.out("")
+            raise
+        self.exchanges.append(exchange)
+        self.spent_usd += exchange.cost_usd
+        taught = exchange.last("remember", "remembered")
+        if taught and (taught.data or {}).get("template_id"):
+            self.worked_out.setdefault(str(taught.data["template_id"]), exchange.seconds)
+        before = None
+        if exchange.source == FROM_MEMORY:
+            before = self.worked_out.get(exchange.template_id)
+        if exchange.failure:
+            self.out(f"         no answer: {exchange.failure}")
+        found = exchange.last("find", "found")
+        findings = (found.data or {}).get("findings") or [] if found else []
+        if exchange.source == FROM_FINDING and not any(map(narrate.close_finding, findings)):
+            # shown in one line when it came back; the agent answered from it, so show it whole
+            self.out("")
+            self.out(f"{narrate.INDENT}the stored conclusion it answered from:")
+            for line in narrate.finding_lines(findings[0]) if findings else ():
+                self.out(f"{narrate.INDENT}{line}")
+        self.out("")
+        self.out(f"   {narrate.closing(exchange, before)}")
+        statements = [s for step in exchange.steps for s in step.statements]
+        if statements:
+            ms = sum(s.ms for s in statements)
+            self.out(
+                f"   the memory graph ran {len(statements)} Relate statements for this, "
+                f"{ms:.0f} ms in all"
+            )
+
+    def _show(self, event: tuple[str, Any]) -> None:
+        kind, payload = event
+        if kind == "step":
+            step: Step = payload
+            self.steps.append(step)
+            did, outcome, detail = narrate.step_lines(step)
+            self.out(f"  [{len(self.steps)}] {step.at:5.1f}s  {did}: {outcome}")
+            for line in detail:
+                self.out(f"{narrate.INDENT}{line}" if line else "")
+            note = narrate.relate_note(step.statements)
+            if note:
+                for line in narrate.wrap(f"({note}. /relate {len(self.steps)} shows it.)"):
+                    self.out(f"{narrate.INDENT}{line}")
+        elif kind == "says":
+            for line in narrate.wrap(f"agent: {payload}"):
+                self.out(f"{narrate.INDENT}{line}")
+        elif kind == "reminded":
+            what = (
+                "store its conclusion, not only the single queries"
+                if payload == "note"
+                else "teach the memory what it worked out"
+            )
+            self.out(f"{narrate.INDENT}(the session reminded the agent to {what})")
+        elif kind == "answer":
+            self.out("")
+            self.out("       answer")
+            for line in narrate.wrap(payload):
+                self.out(f"{narrate.INDENT}{line}")
+
+    # ------------------------------------------------------------------ commands
+
+    def do_help(self, _: str = "") -> None:
+        self.out(HELP)
+
+    def do_as(self, name: str) -> None:
+        if not name:
+            self.out(f"asking as {self.who}; /as NAME changes it")
+            return
+        self.who = name.split()[0]
+        self.out(f"asking as {self.who}: a new conversation; it shares only the memory")
+
+    def do_tour(self, _: str = "") -> None:
+        steps = self.tour.steps if self.tour else ()
+        if not steps:
+            self.out("No suggested steps for this data. Type a question.")
+            return
+        for index, step in enumerate(steps, 1):
+            mark = ">" if index == self.next_step + 1 else " "
+            what = f"{step.who} asks: {step.text}" if step.kind == "ask" else f"/{step.kind}"
+            for n, line in enumerate(narrate.wrap(f"{mark}{index:2}. {what}", 92)):
+                self.out(line if n == 0 else f"     {line}")
+        self.out("Enter runs the step marked >.")
+
+    def do_cost(self, _: str = "") -> None:
+        agent = sum(e.agent_usd for e in self.exchanges)
+        judged = sum(e.judgment_usd for e in self.exchanges)
+        n = len(self.exchanges)
+        self.out(
+            f"{n} question{'' if n == 1 else 's'}: ${self.spent_usd:.4f} "
+            f"(agent ${agent:.4f} on {self.client.model}, memory judgments ${judged:.4f}); "
+            f"the session stops at ${self.budget_usd:.2f}"
+        )
+
+    def do_why(self, _: str = "") -> None:
+        last = self._last_answered()
+        if last is None:
+            self.out("No answer yet to explain. Ask a question first.")
+            return
+        step = self.toolbox.call("why", {"answer_id": last.answer_id})
+        self.steps = [step]
+        if step.error or step.data is None:
+            self.out(f"shuttle: {step.text}")
+            return
+        self.out("")
+        self.out("why this answer: a path in the memory graph (no model call)")
+        for line in narrate.why_lines(step.data):
+            self.out(f"  {line}")
+        for line in narrate.wrap(f"({narrate.relate_note(step.statements)}. /relate shows it.)"):
+            self.out(f"  {line}")
+
+    def do_relate(self, which: str = "") -> None:
+        if not self.steps:
+            self.out("Nothing yet. Ask a question, then /relate shows what the memory ran.")
+            return
+        if which:
+            if not which.isdigit() or not 1 <= int(which) <= len(self.steps):
+                self.out(f"/relate takes a step number from 1 to {len(self.steps)}")
+                return
+            index = int(which)
+        else:  # the step whose statements use the most features
+            scored = [
+                (sum(len(s.features) for s in narrate.headline(step.statements)), -i)
+                for i, step in enumerate(self.steps)
+            ]
+            index = -max(scored)[1] + 1
+        step = self.steps[index - 1]
+        self.out(f"step {index} ({narrate.TOOL_DID.get(step.tool, step.tool)}):")
+        for line in narrate.relate_lines(step.statements):
+            self.out(f"  {line}")
+        self.out(
+            f"  Paste a statement into a Relate shell opened on {self.toolbox.memory} "
+            "(stop this session first: one connection per file)."
+        )
+
+    def do_memory(self, _: str = "") -> None:
+        for line in narrate.memory_lines(
+            live.summary(self.toolbox.ledger.conn), str(self.toolbox.memory)
+        ):
+            self.out(line)
+
+    def do_change(self, statement: str = "") -> None:
+        if not self.working_copy:
+            self.out(
+                "/change writes to the data, so it only runs on the session's own copy of the "
+                "demo data. Your store is opened read-only and is never written."
+            )
+            return
+        if statement:
+            rows = self.toolbox.change_data(lambda conn: live.apply(conn, statement))
+            self.out(f"applied to {self.toolbox.store}: {narrate.value(rows[:5])}")
+        else:
+            change = self.tour.change if self.tour else None
+            if change is None or change.name not in CHANGES:
+                self.out("No prepared change for this data. Pass a write statement: /change CYPHER")
+                return
+            said = self.toolbox.change_data(CHANGES[change.name])
+            for text in (f"change to the data ({self.toolbox.store}): {change.says}", f"  {said}"):
+                for line in narrate.wrap(text, narrate.WIDTH, "  "):
+                    self.out(line)
+        self.out("  The memory was not told. Ask again and see what it does with what it stored.")
+
+    def do_correct(self, wrong: str = "", when: tuple[tuple[str, str], ...] = ()) -> None:
+        last = self._last_answered(stored=True)
+        if last is None:
+            self.out(
+                "/correct needs an answer that came from a stored query, or a query the agent "
+                "just taught. Ask a question first."
+            )
+            return
+        query, question = self._stored_query(last)
+        if not wrong:
+            wrong = next((text for word, text in when if word in query), "")
+        if not wrong:
+            self.out("Say what is wrong with it: /correct TEXT")
+            return
+        self.out("")
+        for line in narrate.wrap(
+            f'the stored query for "{question}" is said to be wrong: {wrong}', narrate.WIDTH, "  "
+        ):
+            self.out(line)
+        self.ask(
+            "you",
+            f"Correct the stored query: {wrong}",
+            message=CORRECTION.format(
+                template_id=last.template_id, question=question, query=query, wrong=wrong
+            ),
+        )
+
+    def do_mcp(self, _: str = "") -> None:
+        root = Path.cwd()
+        store, memory = self.toolbox.store.resolve(), self.toolbox.memory.resolve()
+        self.out("The same tools, the same memory, from an MCP client. Quit this session first")
+        self.out("(one Relate file admits one open connection), then, for Claude Code:")
+        self.out(
+            f"  claude mcp add shuttle -- uv run --directory {root} shuttle mcp "
+            f"--store {store} --ledger {memory}"
+        )
+        self.out("Example prompts are in docs/mcp.md.")
+
+    # ------------------------------------------------------------------ helpers
+
+    def _last_answered(self, stored: bool = False) -> Exchange | None:
+        for exchange in reversed(self.exchanges):
+            if stored and exchange.template_id and exchange.who != "you":
+                return exchange
+            if not stored and exchange.answer_id:
+                return exchange
+        return None
+
+    @staticmethod
+    def _stored_query(exchange: Exchange) -> tuple[str, str]:
+        """The text of the stored query behind an exchange and the question it was stored for."""
+        served = exchange.last("ask", "answered")
+        if served and served.data and served.data.get("template_id") == exchange.template_id:
+            reading = str(served.data.get("reading", ""))
+            stored_for = reading.split('"')[1] if reading.count('"') >= 2 else exchange.question
+            return str(served.data.get("query", "")), stored_for
+        taught = exchange.last("remember", "remembered")
+        for step in exchange.steps:
+            if (
+                taught
+                and step.tool == "run"
+                and (step.data or {}).get("answer_id") == (taught.data or {}).get("answer_id")
+            ):
+                return " ".join(str(step.args.get("query", "")).split()), exchange.question
+        return "", exchange.question
