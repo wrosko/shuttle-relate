@@ -19,14 +19,19 @@ The server offers 15 tools; in teach mode (the default) it also offers `run`, `r
 `ask_deep`, and three tools for findings, `note`, `find` and `rerun` (see
 [Findings](#findings-what-an-agent-concluded-and-how)), 21 in all.
 
-The asking tools (`ask`, `ask_compound`, `ask_deep`) take an optional `caller`, your id, recorded
-with the answer like the other tools do (the explorer shows it as "asked as ..."). Left empty,
-the MCP client's own name from `initialize` is used when it gave one; otherwise nobody is recorded.
+Every tool that records who acted takes an optional `caller` (the asking tools; `run`,
+`remember`, `note`, `find`, `rerun`; `resolve`, `correct`, `recall`, `set_definition`). Left
+empty, the MCP client's own name from `initialize` is recorded (Claude Code sends
+`claude-code`), so an agent that asks and then teaches is one name on the live page and in the
+explorer ("asked as ...", "taught by ..."). Only a client that gives no name falls back to the
+old default: nobody for the asking tools, `anonymous` for the others. `remember` without a
+`caller` credits whoever ran the query. The tool descriptions tell an agent to leave `caller`
+empty unless the user gave it an id.
 
 | Tool | Arguments | Returns | Use it when |
 | --- | --- | --- | --- |
 | `ask` | `question` (verbatim, as the user asked it), `caller` (optional id) | `answered` (rows, `reading`, `trust`, `path`, `reused`, `query`, `params`, `answer_id`, `blind_spots` when there is a note, see below, and `reading_for`, `reading_label`, `readings`, `other_readings` when the words have more than one stored reading, see "Readings"), `ambiguous` (`candidates`) or `refused` (`reason`, `detail`, `missing`) | You have a question about the data. Pass it exactly as asked: do not rephrase, add columns or split it; shuttle resolves names and readings itself. Check that `reading` is what the user meant. |
-| `ask_compound` | `question`, `synthesize` (default false), `caller` (optional id) | `plan_id`, `steps` (each answered like `ask`), `complete`, `trust`, `model_calls`, `cost_usd` | The question has several parts: a comparison, an "and" question, or a second lookup about what the first found. Also verbatim. |
+| `ask_compound` | `question`, `synthesize` (default false), `caller` (optional id) | `plan_id`, `steps` (each answered like `ask`), `complete`, `trust`, `model_calls`, `cost_usd` | The parts need separate lookups: a comparison, or a second lookup about what the first found. One list with several columns ("which customers are overdue, and how much does each owe?") is one `ask`. Also verbatim. A step not in memory is written by the writer models even in teach mode, so it needs `ANTHROPIC_API_KEY` and costs about $0.04 a call. |
 | `resolve` | `answer_id`, `choice` ("1", "2" or "none"), `note`, `caller` (optional id) | The same object as `ask` | `ask` returned `ambiguous`: pick the candidate that matches your intent. |
 | `explain` | `answer_id` | Question, status, path, trust, reading, query, template, and every decision in order | An answer looks wrong, or you need a decision id. |
 | `why` | `answer_id` | Decisions with corrections, template, evidence, schema elements used, plans, `replaces` / `replaced_by` | You need everything an answer rests on. |
@@ -234,7 +239,11 @@ the tied rows.
 On a miss, `ask` adds `findings` to the brief: up to three stored findings about the question
 by the words test of [findings.md](findings.md) ("Which findings are about the question"; no
 model call), each with its text, the queries it rests on and its
-freshness. The key is absent when there are none.
+freshness. The key is absent when there are none. A refused `ask` (the data cannot answer it,
+as with "what did the team conclude about where overdue money is concentrated?") carries
+`findings` the same way, but each is first put to the same judge `find` uses (one decision
+call per candidate, at most two), so a conclusion that only shares words with the question is
+not attached. `find` remains the tool for what someone already concluded.
 
 `find`'s filters hold inside every search arm, before the arm keeps its best candidates. The
 vector arm reads only findings embedded by the configured embedder's model, and has a floor:
@@ -280,19 +289,39 @@ Findings in the existing tools:
 
 The shortest way to a memory worth connecting to is one live session: `uv run shuttle try`
 builds `data/live/company.rl` (the data) and `data/live/company-memory.rl` (what its agents
-learned). Quit the session, then, from the repository root:
+learned). To start Claude Code on an empty memory instead, build both files and stop the page
+(Ctrl-C) once it says where it is:
 
 ```sh
-claude mcp add shuttle -- uv run --directory "$PWD" shuttle mcp \
-  --store "$PWD/data/live/company.rl" --ledger "$PWD/data/live/company-memory.rl"
+S=/path/to/your/shuttle/clone
+cd "$S" && uv run shuttle try --web --fresh --no-open    # Ctrl-C once the address is printed
 ```
 
-`/mcp` inside a session prints this line with the paths filled in. The server needs
-`OPENROUTER_API_KEY` in `.env`; the agent writes the queries, so no Anthropic key is used by
-shuttle here. Prompts to try, after the ten suggested steps of `shuttle try`:
+This loads the data and creates the empty memory without a model call (it makes the two free
+key checks; `--no-check` skips them). Then register the server for one project, from that
+project's directory. The absolute paths make it work from any directory:
 
-- `Use shuttle: where is the overdue money concentrated?` `find` returns the stored
-  conclusion with its steps and whether its rows still hold.
+```sh
+claude mcp add --scope project shuttle -- uv run --directory "$S" shuttle mcp \
+  --store "$S/data/live/company.rl" --ledger "$S/data/live/company-memory.rl"
+```
+
+This writes `.mcp.json` in the project; the first interactive session there asks once to
+approve the project's server. `/mcp` inside a `shuttle try` session prints the same line with
+the paths filled in.
+
+Keys: the server needs `OPENROUTER_API_KEY` in `.env` for its own small judgments (the
+answerability check, the result check of `remember`, the findings judge). In teach mode the
+agent writes the queries, so `ask`, `run` and `remember` call no Anthropic model. `ask_compound`
+and `ask_deep` do: they call the writer models (`claude-opus-5-5` and `claude-haiku-5-5`), need
+`ANTHROPIC_API_KEY` and cost about $0.04 a call. Prompts to try, after the ten suggested steps
+of `shuttle try`:
+
+- `Use shuttle: what did the team conclude about where the overdue money is concentrated?`
+  The agent calls `ask` first. That returns a miss brief (`not_in_memory`) or a refusal; a
+  refusal carries the stored conclusion under `findings` when the judge accepts it. The agent
+  then calls `find`, which returns the conclusion with its steps and whether its rows still
+  hold. Under Claude Code with Haiku it went `ask` (`not_in_memory`), then `find` (`found`).
 - `Use shuttle to answer: how many customers are on each plan tier?` Not in memory: `ask`
   returns a brief, the agent writes the query, calls `run`, then `remember`.
 - In a new conversation: `Use shuttle: how many customers do we have per plan tier?` The
@@ -308,7 +337,8 @@ This exact command was checked with an MCP client over stdio against the memory 
 built: it lists the tools, `ask` returned the stored answer and `find` the stored conclusion
 ([live-demo.md](live-demo.md#how-it-was-checked)).
 
-Or in `.mcp.json` at the project root, with relative paths:
+Or in `.mcp.json` at the root of the shuttle repository itself, with relative paths (these
+only resolve when Claude Code runs inside the shuttle repository):
 
 ```json
 {
@@ -322,8 +352,12 @@ Or in `.mcp.json` at the project root, with relative paths:
 }
 ```
 
-One Relate file admits one open connection: stop `shuttle try` and `shuttle ui` before an MCP
-client uses the same files, and the other way round. Any other pair works the same way:
+One memory file, one process: a Relate file admits one open connection. While `shuttle try`
+or `shuttle ui` holds the memory, Claude Code shows the shuttle server as failed; stop the page
+first, and the other way round. To open the page on a memory an MCP client taught, quit the
+client and run `uv run shuttle try --web --keep` (or `--memory FILE` for another file): plain
+`--web` starts empty and moves the memory aside (to `<name>.previous.rl`). Any other pair works
+the same way:
 `--store data/company.rl --ledger data/ledger.rl` after `uv run shuttle demo setup` starts
 from an empty memory (`data/ledger.rl` is created on first use and is git-ignored).
 

@@ -755,10 +755,12 @@ def for_brief(
     ledger: Ledger,
     provider: Provider | None,
     settings: FindingSettings | None = None,
+    judge: bool = False,
 ) -> tuple[Hit, ...]:
-    """The findings worth showing with a miss: the best few about the question
-    (`on_question`). Empty when there are none, or when anything about the search fails: a
-    miss brief never fails because of findings."""
+    """The findings worth showing with a miss (or, with `judge`, a refusal): the best few
+    about the question (`on_question`; with `judge`, as `find` decides it for the agent).
+    Empty when there are none, or when anything about the search fails: a miss brief never
+    fails because of findings."""
     settings = settings or FindingSettings()
     if settings.brief <= 0:
         return ()
@@ -766,7 +768,7 @@ def for_brief(
         if not store.state(ledger.conn)["findings"]:
             return ()
         hits = find(question, graph, ledger, provider, check=False, limit=settings.brief * 2,
-                    settings=settings)  # fmt: skip
+                    settings=settings, judge=judge)  # fmt: skip
         kept = [h for h in hits if h.on_question][: settings.brief]
         if not settings.check:
             return tuple(kept)
