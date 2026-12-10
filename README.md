@@ -33,8 +33,9 @@ The page shows the data's schema on the left, the current question and its answe
 right, and one line about the memory under it. "Run" on the black band runs the next suggested
 step with a real agent. Nothing is recorded, so wording and timings vary from run to run. The
 ten suggested steps cost about $0.015; the session stops at $1 (`--budget`).
-`uv run shuttle doctor` says which keys are set, never their values; its lines under
-"optional" are for the keyless recording and are not needed here. `uv run shuttle try
+`uv run shuttle doctor` says which keys are set, never their values, and prints
+"try        ready" once both are; its lines under "optional" are for the keyless recording and
+are not needed here. `uv run shuttle try
 --dry-run` prints what would be used and calls nothing.
 
 - `uv run shuttle try --web --data retail`: three months of a real UK gift wholesaler's invoices.

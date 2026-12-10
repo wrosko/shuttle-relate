@@ -329,6 +329,7 @@ def test_doctor_reports_keys_by_name_and_the_state_of_the_demo(world, capsys, mo
     text = capsys.readouterr().out
     assert "OPENROUTER_API_KEY: set" in text and "ANTHROPIC_API_KEY: not set" in text
     assert "test-value-2" not in text
+    assert "try        not ready: add ANTHROPIC_API_KEY to .env" in text
     assert "MISSING" not in text and "recording" in text
     assert "demo store" in text and "not built (optional)" in text
     assert "optional   the keyless recording; `shuttle try` does not need it" in text
@@ -338,6 +339,11 @@ def test_doctor_reports_keys_by_name_and_the_state_of_the_demo(world, capsys, mo
     assert report["keys"] == {"OPENROUTER_API_KEY": True, "ANTHROPIC_API_KEY": False}
     assert report["demo"]["store_exists"] is False
     assert report["demo"]["recording"]["present"] is False
+    assert report["try"] == {"ready": False, "missing": ["ANTHROPIC_API_KEY"]}
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-value-1")
+    assert main(["doctor", "--data", str(data)]) == 0
+    text = capsys.readouterr().out
+    assert "try        ready: `uv run shuttle try --web`" in text and "test-value-1" not in text
 
 
 def test_the_committed_recording_replays_on_the_committed_graph(tmp_path):

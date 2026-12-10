@@ -210,12 +210,22 @@ def _record(args: argparse.Namespace) -> None:
     _finish(result, args.json)
 
 
+def _try_state(settings: Any) -> dict[str, Any]:
+    """Whether `shuttle try` has the keys it needs (presence only; `--live` asks OpenRouter)."""
+    needed = ["ANTHROPIC_API_KEY"]
+    if settings.decide_backend == "openrouter":
+        needed.append("OPENROUTER_API_KEY")
+    missing = [var for var in needed if not settings.has_key(var)]
+    return {"ready": not missing, "missing": missing}
+
+
 def _doctor(args: argparse.Namespace) -> None:
     settings = load_settings()
     report: dict[str, Any] = {
         "env_file": str(settings.env_file) if settings.env_file else None,
         "keys": {name: settings.has_key(name) for name in KEY_VARS.values()},
         "ledger": str(settings.ledger_path) if settings.ledger_path else None,
+        "try": _try_state(settings),
     }
     try:
         data = data_dir(args.data)
@@ -249,6 +259,15 @@ def _doctor(args: argparse.Namespace) -> None:
             f"key        {name}: {'set' if present else 'not set'}"
             + ("" if present else " (needed for live mode only)")
         )
+    ready = report["try"]
+    print(
+        "try        "
+        + (
+            "ready: `uv run shuttle try --web`"
+            if ready["ready"]
+            else "not ready: add " + " and ".join(ready["missing"]) + " to .env"
+        )
+    )
     if "openrouter" in report:
         state = report["openrouter"]
         print(f"openrouter {'ok' if state['ok'] else 'PROBLEM'}: {state['detail']}")

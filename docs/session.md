@@ -145,11 +145,13 @@ OpenRouter key.
 ## When something is wrong
 
 You get one line that says what to do, in the terminal and on the page: a key that is missing
-or rejected (checked before the first question, at no cost), a key that is out of credit or
+(every missing key is named, with the keyless command, `uv run shuttle demo setup && uv run
+shuttle demo run`) or rejected (checked before the first question, at no cost), a key that is out of credit or
 over its limit (at the first call that needs it), a file that is open in another process (a
 Relate file admits one connection, so stop `shuttle ui` or an MCP server that uses the same
 file), or a port that is taken (`--port`). `uv run shuttle doctor` says which keys are set,
-never their values; its lines under "optional" are about the keyless recording and can be
+never their values, and whether `shuttle try` is ready ("try        ready", or which key to
+add); its lines under "optional" are about the keyless recording and can be
 ignored for `shuttle try`. `uv run shuttle try --dry-run` prints what would be used and calls
 nothing.
 

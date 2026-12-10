@@ -755,11 +755,23 @@ def test_try_without_keys_is_one_line_that_says_what_to_do(
         monkeypatch.delenv(name, raising=False)
     assert main(args_for(tmp_path)) == 2
     err = capsys.readouterr().err.strip()
-    assert err.startswith("shuttle: ANTHROPIC_API_KEY is not set. Copy .env.example to .env")
+    # both keys are named, and the keyless command works from a fresh clone
+    assert err.startswith(
+        "shuttle: Missing ANTHROPIC_API_KEY (the agent), OPENROUTER_API_KEY (shuttle's judgments)."
+    )
+    assert "`uv run shuttle demo setup && uv run shuttle demo run`" in err
     assert "\n" not in err and not (tmp_path / "m.rl").exists()
     monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
     assert main(args_for(tmp_path)) == 2
-    assert capsys.readouterr().err.startswith("shuttle: OPENROUTER_API_KEY is not set.")
+    err = capsys.readouterr().err
+    assert err.startswith("shuttle: Missing OPENROUTER_API_KEY (shuttle's judgments). Put it in")
+    assert "ANTHROPIC_API_KEY" not in err
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    assert main(args_for(tmp_path)) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("shuttle: Missing ANTHROPIC_API_KEY (the agent). Put it in")
+    assert "OPENROUTER_API_KEY" not in err
     assert main(["try", "--store", str(tmp_path / "absent.rl")]) == 2
     assert "Relate store not found" in capsys.readouterr().err
 
@@ -1292,9 +1304,9 @@ def test_the_page_server_is_local_json_only_and_reports_a_failed_start(commits_p
         server.server_close()
         session.close()
 
-    failed = web.WebSession(error="ANTHROPIC_API_KEY is not set. Copy .env.example to .env")
-    assert failed.state()["error"].startswith("ANTHROPIC_API_KEY is not set")
-    assert failed.do("next").startswith("ANTHROPIC_API_KEY is not set")
+    failed = web.WebSession(error="Missing ANTHROPIC_API_KEY (the agent). Put it in .env")
+    assert failed.state()["error"].startswith("Missing ANTHROPIC_API_KEY")
+    assert failed.do("next").startswith("Missing ANTHROPIC_API_KEY")
     failed.close()
     busy = web.WebSession()  # a store that cannot be opened is a failed start, said on the page
     busy.open(lambda emit: connect(tmp_path / "absent.rl"))
@@ -1334,7 +1346,7 @@ def test_try_web_starts_the_page_or_says_on_it_why_not(commits_path, tmp_path, m
     # without keys the page is served and says what the terminal says
     seen.clear(), printed.clear()
     cli_try._try(cli_try_args(argv), serve=serve, out=printed.append)
-    assert seen["error"].startswith("ANTHROPIC_API_KEY is not set. Copy .env.example to .env")
+    assert seen["error"].startswith("Missing ANTHROPIC_API_KEY (the agent), OPENROUTER_API_KEY")
     assert printed[0] == f"shuttle: {seen['error']}" and "steps" not in seen
 
 

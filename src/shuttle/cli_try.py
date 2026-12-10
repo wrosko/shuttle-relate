@@ -30,9 +30,13 @@ DUMPS = {
 # Measured on the suggested steps of each shipped data set, claude-haiku-5-5: company $0.012 to
 # $0.014, retail $0.011 to $0.015, ntsb under $0.011 (docs/live-demo.md).
 TOUR_COST = "about $0.015"
+KEY_USES = {
+    "ANTHROPIC_API_KEY": "the agent",
+    "OPENROUTER_API_KEY": "shuttle's judgments",
+}
 NO_KEY = (
-    "{var} is not set. Copy .env.example to .env in the repository root and put your key in "
-    "it ({why}). Without keys, `uv run shuttle demo run` replays a recorded session."
+    "Missing {what}. Put {them} in .env in the repository root (copy .env.example). "
+    "No keys: `uv run shuttle demo setup && uv run shuttle demo run` replays a recording."
 )
 
 
@@ -141,17 +145,18 @@ def _paths(args: argparse.Namespace) -> tuple[Path, Path, Path | None, str]:
 
 
 def _need_keys(settings: Settings) -> None:
-    if not settings.has_key("ANTHROPIC_API_KEY"):
-        raise ConfigError(
-            NO_KEY.format(var="ANTHROPIC_API_KEY", why="the agent runs on the Anthropic API")
-        )
-    if settings.decide_backend == "openrouter" and not settings.has_key("OPENROUTER_API_KEY"):
-        raise ConfigError(
-            NO_KEY.format(
-                var="OPENROUTER_API_KEY",
-                why="shuttle's own judgments run on OpenRouter's Decisions API",
-            )
-        )
+    """One line naming every key `shuttle try` needs and does not have."""
+    needed = ["ANTHROPIC_API_KEY"]
+    if settings.decide_backend == "openrouter":
+        needed.append("OPENROUTER_API_KEY")
+    missing = [var for var in needed if not settings.has_key(var)]
+    if missing:
+        raise ConfigError(missing_keys_line(missing))
+
+
+def missing_keys_line(missing: list[str]) -> str:
+    what = ", ".join(f"{var} ({KEY_USES[var]})" for var in missing)
+    return NO_KEY.format(what=what, them="it" if len(missing) == 1 else "them")
 
 
 def _check_keys(settings: Settings, client: Any, out: Callable[[str], None]) -> None:

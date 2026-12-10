@@ -14,7 +14,7 @@ Cut waits only: do not edit, reorder or retype what the page shows.
 ```sh
 uv sync
 cp .env.example .env                       # the two keys; keep this file off screen
-uv run shuttle doctor                      # both keys set, "try        ready"
+uv run shuttle doctor                      # both keys set, then "try        ready: ..."
 uv run shuttle try --web                   # one practice run of the beats; Ctrl-C to stop
 ```
 
