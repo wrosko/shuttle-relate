@@ -352,6 +352,12 @@ details.marks[open] .legend, details.controls[open] .replay { margin-top: 6px; }
 .recorded a:hover { border-color: var(--accent); }
 .recorded a[aria-current="true"] { border-color: var(--accent); border-width: 2px; padding: 11px 15px; }
 .recorded .q { font-size: 17px; font-weight: 600; }
+ol.flow { list-style: none; margin: 0; padding: 0; max-width: 78ch; }
+ol.flow li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 0 6px; padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+ol.flow .n { color: var(--ink-2); }
+ol.flow li.dead { color: var(--ink-2); }
+.findings-list .text { grid-column: 2; font-size: 13px; color: var(--ink-2); }
+.finding h3 { margin-top: 26px; }
 pre.term { font-family: var(--mono, ui-monospace, monospace); font-size: 13px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 6px; overflow-x: auto; margin: 16px 0 0; }
 </style>
 </head>
@@ -374,6 +380,7 @@ pre.term { font-family: var(--mono, ui-monospace, monospace); font-size: 13px; p
     <li><a href="#/questions">Every question</a><span class="muted">each question asked, with its answer and the path to why</span></li>
     <li><a href="#/breaks">What breaks if…</a><span class="muted">pick a field, see every stored query and answer that depends on it</span></li>
     <li><a href="#/frontier">Not known yet</a><span class="muted">fields no stored query reads, and questions that were refused</span></li>
+    <li><a href="#/findings">Findings</a><span class="muted">what agents concluded, what each rests on and the steps that led to it</span></li>
     <li><a href="#/map">What is kept</a><span class="muted">every kind of node and relationship in the memory graph</span></li>
     <li data-item="replay"><a href="#/story/1">The pipeline, step by step: an older ten-step recording</a><span class="muted">how a memory is built, one ask at a time</span></li>
   </ul>
@@ -524,7 +531,7 @@ async function route() {
   if (view === "story" && S.story.first == null) view = S.timeline.events.length ? "weave" : S.live.enabled ? "ask" : "questions";
   // the top bar has four items; the reference pages sit under "More"
   const lit = view === "query" ? "weave" : view === "tour" ? "step"
-    : ["questions", "breaks", "frontier", "map", "more"].includes(view) || (view === "story" && S.tour) ? "more" : view;
+    : ["questions", "breaks", "frontier", "findings", "map", "more"].includes(view) || (view === "story" && S.tour) ? "more" : view;
   document.querySelectorAll("nav a").forEach((a) => {
     if (a.dataset.view === lit) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
     if (a.dataset.view === "ask") a.classList.toggle("cta", S.live.enabled);
@@ -1190,6 +1197,36 @@ function weaveLinked(node) {
   else if (node.kind === "agent") node.bundles.forEach((b) => { on.add(b.key); if (b.query) withQuery(b.query); });
   return on;
 }
+// A finding's paths in the weave: the asks whose answers it rests on (and their agents and
+// stored queries) and the fields on its paths. `d.highlight` is "<Label>:<id>" per node. The
+// finding itself is not a node of this picture.
+function findingLit(m, d) {
+  const by = (label) => new Set(d.highlight.filter((x) => x.startsWith(label + ":")).map((x) => x.slice(label.length + 1)));
+  const answers = by("Answer"), templates = by("Template"), fields = by("SchemaElement"), on = new Set();
+  m.agents.forEach((a) => a.bundles.forEach((b) => {
+    if (!b.asks.some((x) => answers.has(x.answer))) return;
+    on.add(b.key); on.add(a.key);
+    if (b.query) on.add(b.query.key);
+  }));
+  m.queries.forEach((q) => { if (templates.has(q.id)) on.add(q.key); });
+  m.fields.forEach((f) => { if (fields.has(f.id)) on.add(f.key); });
+  return on;
+}
+function findingInfo(m, d) {
+  const on = findingLit(m, d), asked = new Set(d.highlight.filter((x) => x.startsWith("Answer:")).map((x) => x.slice(7)));
+  return { asks: m.asks.filter((a) => asked.has(a.answer)).length, queries: m.queries.filter((q) => on.has(q.key)).length, fields: m.fields.filter((f) => on.has(f.key)).length };
+}
+function findingNote(d, info) {
+  const f = d.finding, total = f.rests_on.length;
+  return h("div", {},
+    h("p", { class: "small muted" }, "Finding"),
+    h("h3", { class: "big" }, f.title),
+    h("p", { class: "muted" }, `Written by ${asker(f.by)}. It rests on ${plural(total, "answer")}; ${plural(info.asks, "of them is", "of them are")} in this picture. `
+      + `Lit: ${plural(info.queries, "stored query", "stored queries")} and ${plural(info.fields, "field")} on its paths.`),
+    info.asks < total ? h("p", { class: "muted" }, "An answer that was recomputed or split into steps is not drawn as its own ask.") : null,
+    h("p", { class: "muted" }, "The finding itself is not a node here. Point at anything to light its own paths instead."),
+    h("p", {}, h("a", { class: "more", href: `#/findings/${f.finding_id}` }, "Back to the finding →")));
+}
 const queryMark = (q) => (q.corrected_by.length ? "stopped" : q.corrects.length ? "fix" : q.unasked ? "blind" : q.trust === "low" ? "unserved" : "");
 function weaveLegend() {
   const item = (cls, text) => h("li", {}, h("i", { class: `sw ${cls}` }), text);
@@ -1328,12 +1365,13 @@ function weaveDraw(host, m, opts) {
   const tip = h("div", { class: "weave-tip", hidden: true });
   const paint = (key) => {
     const node = key && all.find((x) => x.key === key);
-    svg.classList.toggle("lit", !!node);
-    const on = node ? weaveLinked(node) : null;
+    // with nothing pointed at, a finding's paths stay lit when the view was opened from one
+    const on = node ? weaveLinked(node) : opts.lit ? opts.lit() : null;
+    svg.classList.toggle("lit", !!on);
     els.forEach((el, k) => el.classList.toggle("on", !!on && on.has(k)));
     lines.forEach(({ a, b, p }) => p.classList.toggle("on", !!on && on.has(a.key) && on.has(b.key)));
     labels.querySelectorAll("text.name").forEach((t) => t.remove());
-    if (!node) return;
+    if (!on) return;
     // name the lit fields that have room, and the lit stored queries when few
     let last = -99;
     all.filter((x) => x.kind === "field" && on.has(x.key)).sort((a, b) => a.cy - b.cy).forEach((f) => { if (f.cy - last >= 14) { text(rightX + 18, f.cy + 4.5, f.name, "name mono"); last = f.cy; } });
@@ -1397,7 +1435,7 @@ function weaveDraw(host, m, opts) {
     return { asks: Math.min(upto, m.asks.length), queries: m.queries.filter((q) => q.first < upto).length };
   };
   host.replaceChildren(svg, tip);
-  if (W.sel && els.has(W.sel)) { paint(W.sel); els.get(W.sel).classList.add("sel"); } else W.sel = null;
+  if (W.sel && els.has(W.sel)) { paint(W.sel); els.get(W.sel).classList.add("sel"); } else { W.sel = null; if (opts.lit) paint(null); }
   if (W.upto != null) W.replay(W.upto);
 }
 // The weave with its side panel and replay slider. `opts.store` reads another store than the
@@ -1423,9 +1461,10 @@ async function weaveView(opts = {}) {
     m = weaveModel(w, W.every || !dense);
     every.textContent = W.every ? "Group questions by stored query" : "Show every question";
     every.setAttribute("aria-pressed", String(W.every));
-    weaveDraw(host, m, { sticky: false, onselect: (node) => panel.replaceChildren(weavePanel(m, node, main)) });
+    const fill = (node) => panel.replaceChildren(opts.finding && !node ? findingNote(opts.finding, findingInfo(m, opts.finding)) : weavePanel(m, node, main));
+    weaveDraw(host, m, { sticky: false, onselect: fill, lit: opts.finding ? () => findingLit(m, opts.finding) : null });
     const node = W.sel && [...m.queries, ...m.fields, ...m.agents, ...m.agents.flatMap((a) => a.bundles)].find((x) => x.key === W.sel);
-    panel.replaceChildren(weavePanel(m, node || null, main));
+    fill(node || null);
     tell(W.upto == null ? w.asks.length : W.upto);
   }
   if (opts.select) W.sel = "q:" + opts.select;
@@ -1442,11 +1481,16 @@ async function weaveView(opts = {}) {
 VIEWS.weave = async (r) => {
   const store = r.params.get("store") || "";
   if (r.arg) W.sel = "q:" + r.arg;
-  const { box, w } = await weaveView({ store }), c = w.counts;
+  // opened from a finding (`?finding=ID`): the nodes on its paths are lit
+  let finding = null;
+  if (r.params.get("finding")) finding = await cached("finding", { id: r.params.get("finding"), check: "0" }).catch(() => null);
+  const { box, w } = await weaveView({ store, finding }), c = w.counts;
   const label = store && (S.stores.find((s) => s.key === store) || {}).label;
   return h("div", {},
     h("h2", {}, c.queries ? `What ${c.agents > 1 ? plural(c.agents, "agent") : "the agents"} worked out, as one graph.` : "Nothing is in memory yet."),
-    h("p", { class: "lede", style: { "margin-bottom": "18px", "max-width": "86ch" } }, c.queries
+    h("p", { class: "lede", style: { "margin-bottom": "18px", "max-width": "86ch" } }, finding
+      ? `Lit: the paths of the finding “${clip(finding.finding.title, 90)}”, from the answers it rests on to the fields their queries read. Every line is a relationship in one Relate file.`
+      : c.queries
       ? `${plural(c.questions, "question")}, ${plural(c.queries, "stored query", "stored queries")}. Every line is a relationship in one Relate file; point at anything to light up its paths.${label ? ` (${label}.)` : ""}`
       : "Ask a question, or run `shuttle ui --demo` for a recorded memory."),
     box,
@@ -1780,6 +1824,129 @@ VIEWS.more = async () => {
     setTheme(THEMES[(THEMES.indexOf(now) + 1) % 3]);
   });
   return page;
+};
+
+// ------------------------------------------------------------------ findings
+// What agents concluded: a list, and for one finding what it rests on, the steps that led to
+// it and a link that lights its paths on the graph. Everything an agent wrote is data and is
+// only ever set as text.
+const SHOW_MORE = "Show more";
+const KIND_WORD = { finding: "finding", definition: "definition", route: "route", dead_end: "dead end" };
+const FRESH = { supported: "Still supported", rows_changed: "Rows changed", cannot_check: "Could not be checked" };
+const FRESH_LIMIT = "This compares the rows its queries return now with the rows they returned when it was written. It does not say the conclusion is right.";
+const outcomeText = (s) => (s.outcome === "rows" ? plural(s.row_count, "row") : s.outcome);
+const stepNote = (s) => (s.role === "dead_end" ? "dead end" : s.role === "explored" ? "not cited" : "");
+const freshText = (f) => `${FRESH[f.status] || f.status}${f.detail ? ": " + f.detail : ""}.`.replace(/\.\.$/, ".");
+// The question page of each answer in one store's list of questions.
+function answerWhere(events) {
+  const where = new Map();
+  events.forEach((e, n) => { where.set(bare(e.id), n); (e.steps || []).forEach((x) => where.set(bare(x.id), n)); });
+  return where;
+}
+function stepMore(s, ctx) {
+  if (!s.query) return null;
+  const values = Object.keys(s.params || {}).length ? JSON.stringify(s.params) : "";
+  return h("details", { class: "fold" }, h("summary", {}, SHOW_MORE),
+    h("div", { class: "inside" },
+      s.detail ? h("p", { class: "muted small" }, clip(s.detail, 400)) : null,
+      cypher(s.query),
+      values ? h("p", { class: "small muted", style: { "margin-top": "8px" } }, "with " + values) : null,
+      s.template_id ? h("p", { class: "small", style: { "margin-top": "8px" } }, h("a", { href: ctx.tail(`#/query/${s.template_id}`) }, "The stored query it ran as")) : null));
+}
+function flowList(flow, ctx) {
+  if (!flow || !flow.steps.length) return h("p", { class: "muted" }, "No steps were recorded.");
+  return h("ol", { class: "flow" }, flow.steps.map((s) => {
+    const note = stepNote(s);
+    return h("li", { class: s.role === "dead_end" ? "dead" : "" },
+      h("span", { class: "n" }, String(s.step)),
+      h("div", {}, h("div", {}, s.purpose || "No purpose was recorded", h("span", { class: "muted" }, ` · ${outcomeText(s)}${note ? " · " + note : ""}`)), stepMore(s, ctx)));
+  }));
+}
+function restsOn(f, ctx) {
+  return h("ul", { class: "plainlist" }, f.rests_on.map((a) => {
+    const n = ctx.where.get(a.answer_id), name = a.question || "An answer";
+    return h("li", {}, n == null ? name : h("a", { href: ctx.tail(`#/questions/${n + 1}`) }, name),
+      h("span", { class: "muted" }, ` · ${plural(a.row_count, "row")}`),
+      a.template_id ? [h("span", { class: "muted" }, " · "), h("a", { href: ctx.tail(`#/query/${a.template_id}`) }, "stored query")] : null,
+      f.flow ? null : h("details", { class: "fold" }, h("summary", {}, SHOW_MORE), h("div", { class: "inside" }, cypher(a.query))));
+  }));
+}
+// One finding, its freshness filled in when the check returns.
+function findingDetail(d, ctx) {
+  const f = d.finding, fresh = h("p", { class: "muted" }, "Checking whether the rows it rests on are unchanged…");
+  ctx.fresh(f.finding_id, (found) => fresh.replaceChildren(freshText(found), " ", h("span", { class: "small" }, FRESH_LIMIT)));
+  const link = (x) => h("a", { href: `#/findings/${x.finding_id}` }, x.title);
+  const gone = new Set(f.fields_gone || []);
+  const about = [...f.fields.map((name) => (ctx.read.has(name) ? h("a", { href: ctx.tail(`#/breaks/${encodeURIComponent(name)}`), class: gone.has(name) ? "gone" : null }, name) : h("span", { class: gone.has(name) ? "gone" : null }, name))),
+    ...f.entities.map((e) => h("span", {}, e.name || e.key))];
+  const again = (f.flow && f.flow.reworked_as) || [], run = d.run;
+  const steps = run
+    ? [h("h3", {}, `Run again by ${asker(run.by)}, ${when(run.at)}`),
+      h("p", { class: "muted" }, run.changed ? `Changed: ${run.changed}.` : "Run as it was written."),
+      flowList(run.flow, ctx),
+      h("p", { style: { "margin-top": "12px" } }, h("a", { href: `#/findings/${f.finding_id}` }, "The original steps"))]
+    : [h("h3", {}, "How it was reached"), flowList(f.flow, ctx)];
+  return h("div", { class: "detail finding" },
+    h("h2", {}, f.title),
+    h("p", { class: "meta" }, `Written by ${asker(f.by)}, ${when(f.at)}. ${cap(KIND_WORD[f.kind] || f.kind)}.`),
+    d.replaced_by.length ? h("p", { class: "notice" }, "This finding was replaced by a later one: ", d.replaced_by.map(link)) : null,
+    d.replaces.length ? h("p", { class: "muted" }, "It replaces an earlier finding: ", d.replaces.map(link)) : null,
+    h("p", { class: "lede" }, f.text),
+    fresh,
+    (f.changed || []).length ? h("p", { class: "notice" }, "Something it rests on changed after it was written: ", [...new Set(f.changed.map((c) => `${c.what} (${clip(c.name, 80)})`))].join("; "), ".") : null,
+    h("p", { style: { "margin-top": "14px" } }, h("a", { class: "more", href: ctx.tail(`#/weave?finding=${f.finding_id}`) }, "Show on the graph →")),
+    h("h3", {}, "It rests on"), restsOn(f, ctx),
+    about.length ? [h("h3", {}, "It is about"), h("div", { class: "fields mono" }, about)] : null,
+    steps,
+    !run && again.length ? [h("h3", {}, "Run again"),
+      h("ul", { class: "plainlist" }, again.map((x) => h("li", {}, h("a", { href: `#/findings/${f.finding_id}?run=${x.plan_id}` }, `${asker(x.by)}, ${when(x.at)}`),
+        h("span", { class: "muted" }, ` · ${x.changed ? "changed " + x.changed : "run as it was written"}`))))] : null);
+}
+VIEWS.findings = async (r) => {
+  const list = await api("findings", { store: "" });
+  if (!list.store) {
+    return h("div", {}, h("h2", {}, "Findings"),
+      h("p", { class: "lede" }, "None are stored yet: an agent stores one with the ", h("code", {}, "note"), " tool, which is on in teach mode."));
+  }
+  const key = list.store, rows = list.findings;
+  const ctx = { tail: (href) => (key === S.main ? href : href + (href.includes("?") ? "&" : "?") + "s=" + key), where: new Map(), read: new Set(), flow: true };
+  const info = await Promise.all([cached("timeline", { store: key }), cached("fields", { store: key })]).catch(() => []);
+  if (info[0]) ctx.where = answerWhere(info[0].events);
+  if (info[1]) ctx.read = new Set(info[1].fields.map((x) => x.name));
+  // freshness runs queries: the page asks one finding at a time, after it has drawn
+  const fresh = (id, done) => cached("finding_freshness", { id, store: key }).then((x) => done(x.freshness)).catch((error) => done({ status: "cannot_check", detail: error.message }));
+  ctx.fresh = fresh;
+  const open = r.arg ? rows.find((x) => x.finding_id.startsWith(r.arg)) || { finding_id: r.arg } : rows.find((x) => x.status === "current") || rows[0];
+  const marks = new Map();
+  const items = h("ol", { class: "list findings-list" }, rows.map((f, i) => {
+    const note = h("span", {});
+    marks.set(f.finding_id, note);
+    return h("li", {}, h("a", { href: `#/findings/${f.finding_id}`, "aria-current": open && open.finding_id === f.finding_id ? "true" : null },
+      h("span", { class: "n" }, i + 1), h("span", { class: "q" }, f.title), h("span", { class: "text" }, clip(f.text, 120)),
+      h("span", { class: "meta" }, `${asker(f.by)}, ${when(f.at)} · ${KIND_WORD[f.kind] || f.kind} · rests on ${plural(f.rests_on.length, "answer")}`,
+        f.status === "superseded" ? " · replaced by a later finding" : null, f.status === "superseded" ? null : note)));
+  }));
+  const side = h("div", {}, h("h3", {}, `${plural(rows.length, "finding")}${list.capped ? " or more" : ""}`), items);
+  let detail;
+  if (!open) detail = h("div", { class: "detail" }, h("p", { class: "muted" }, "Pick a finding."));
+  else {
+    try {
+      const d = await cached("finding", { id: open.finding_id, store: key, check: "0", ...(r.params.get("run") ? { run: r.params.get("run") } : {}) });
+      detail = findingDetail(d, ctx);
+    } catch (error) {
+      detail = h("div", { class: "detail" }, h("p", { class: "error" }, error.message));
+    }
+  }
+  const content = h("div", { class: "split" }, side, detail);
+  // the first few, newest first, are checked in turn; the rest are checked when opened
+  setTimeout(async () => {
+    for (const f of rows.filter((x) => x.status === "current").slice(0, list.check)) {
+      const note = marks.get(f.finding_id);
+      if (!note.isConnected) return;
+      await fresh(f.finding_id, (found) => { note.textContent = ` · ${(FRESH[found.status] || found.status).toLowerCase()}`; });
+    }
+  }, 0);
+  return content;
 };
 
 // ------------------------------------------------------------------ what is kept

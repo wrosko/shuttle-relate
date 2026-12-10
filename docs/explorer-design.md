@@ -136,8 +136,52 @@ The story's older addresses `#/tour/1` to `#/tour/6` open the step they named.
 `shuttle demo run` prints the same numbers before its ten replay steps.
 
 "More" (`#/more`) lists the reference pages (every question, what breaks if, not known yet,
-what is kept), the older ten-step replay as "The pipeline, step by step", and the two
+findings, what is kept), the older ten-step replay as "The pipeline, step by step", and the two
 switches. Without keys, "Try it" leads with recorded questions and names the keys in one line.
+
+### Findings
+
+"More" also lists Findings (`#/findings`). It is a reference page, like "Not known yet", not a
+fifth item in the top bar: a finding is something an agent stored on purpose, and a reader
+who has not met the story yet has no use for it. With no findings it says in one sentence that
+none are stored and that an agent stores one with `note`, which is on in teach mode.
+
+The page is a list and a detail, as "Every question" is. Each row has the title, the first
+words of the conclusion, who wrote it and when, its kind, how many answers it rests on and,
+for the first few current findings, whether it is still supported. The detail has the
+conclusion as the agent wrote it, one line on freshness, the answers it rests on (each linked to
+its question page and stored query), the fields it is about, and its steps in order: purpose
+and outcome (`5 rows`, `empty`, `error`), with a dead end or a run the finding does not cite
+marked in plain words and the query of a step behind "Show more". A flow that was run again is
+listed with who ran it, when and what was changed, and opens in the same place. A replaced
+finding says so and links to the newer one; one that rests on something that changed
+(a stored query that was corrected, a field that left the schema) says so in one line.
+
+Freshness runs the queries under a finding again, so it is never part of drawing the page: the
+list and the detail come first, and `/api/finding_freshness` answers one finding at a time
+(the first `check_findings` rows are asked for, the rest when opened). It reads `still
+supported`, `rows changed` or `could not be checked` with the reason, and the page says what
+it does not mean: that the conclusion is right. The data graph is opened read-only for the
+length of the request and closed; a live session that already holds that file lends its own
+connection, because a `.rl` file admits one. A store with no data graph reads `could not be
+checked`.
+
+"Show on the graph" opens the graph (`#/weave?finding=ID`) with the nodes on the finding's
+paths lit: the asks whose answers it rests on, their agents and stored queries, and the fields
+those paths reach (`highlight` in `/api/finding`, from `findings.why`). The graph payload has
+no Finding node and the drawing does not change when no finding is given, so the finding is
+named in the side panel and the lit nodes are the ones it rests on. Answers an agent wrote the
+query for itself have no stored query, so their ask is lit with no line to a field; a field is
+lit when a path of the finding reaches it. Pointing at anything lights that node's own paths
+instead, and Escape returns to the finding's.
+
+The page reads the first store that holds a finding. In `shuttle ui --demo` that is one more
+store, "Recorded memory with findings": when `data/demo/findings.json` exists, a copy of the
+recorded memory (as loaded, before the tour's correction) gets the layer replayed onto it with
+no model call (`shuttle.demo.findings_layer`) and is added after the others. The stores the
+story reads never hold a finding, so no number in the story depends on the layer. With no
+layer file nothing changes, and a layer that does not replay is reported on the terminal and
+left out.
 
 ## Principles taken from the design reference
 

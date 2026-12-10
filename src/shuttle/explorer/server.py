@@ -26,19 +26,24 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from shuttle import recall
+from shuttle import findings, recall
 from shuttle.errors import ShuttleError
 from shuttle.explorer import views
 from shuttle.explorer.live import Busy, CapReached, Live, LiveOff
+from shuttle.findings.model import CANNOT_CHECK, Freshness
 from shuttle.graph import blindspots, drift, explore
+from shuttle.graph import findings as stored_findings
 from shuttle.graph import weave as weaving
+from shuttle.graph.ledger import Ledger
 from shuttle.graph.registry import TemplateStore
 from shuttle.graph.store import Connection, connect
+from shuttle.pipeline import open_graph
 from shuttle.providers import cache_write_premium_usd
 
 HOST = "127.0.0.1"  # the only address the explorer ever binds
 PAGE = "index.html"
 MAX_BODY = 16 * 1024  # bytes of JSON a POST may carry
+FINDINGS_CAP = 200  # findings the Findings page lists
 # The page is one file with inline style and script; it may talk to this server and nothing else.
 CONTENT_SECURITY_POLICY = (
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
@@ -141,6 +146,9 @@ class Explorer:
             "/api/weave": self._weave,
             "/api/recall": self._recall,
             "/api/frontier": self._frontier,
+            "/api/findings": self._findings,
+            "/api/finding": self._finding,
+            "/api/finding_freshness": self._finding_freshness,
         }
 
     def _stores(self, query: Mapping[str, str]) -> Any:
@@ -230,6 +238,112 @@ class Explorer:
             "refused_cypher": weaving.REFUSED.strip(),
             "parameters": {"graph": graph},
         }
+
+    # ------------------------------------------------------------------ findings
+
+    def _findings_store(self, query: Mapping[str, str]) -> str:
+        """The store the Findings page reads: the one the request names, else the first store
+        that holds a finding ("" when none does)."""
+        if query.get("store"):
+            return self.store(query["store"]).key
+        for store in self.stores:
+            with self.reading(store.key) as (_, conn):
+                try:
+                    if stored_findings.graphs(conn):
+                        return store.key
+                except ShuttleError:
+                    continue
+        return ""
+
+    def _findings(self, query: Mapping[str, str]) -> Any:
+        """Every stored finding of one graph, newest first, without freshness (that runs
+        queries: `/api/finding_freshness`, one finding at a time)."""
+        key = self._findings_store(query)
+        if not key:
+            return {"store": "", "label": "", "graph": "", "findings": [], "capped": False}
+        with self.reading(key) as (store, conn):
+            names = stored_findings.graphs(conn)
+            graph = store.graph if store.graph in names else (names[0] if names else "")
+            found = findings.listed(Ledger(conn, read_only=True), graph, top=FINDINGS_CAP + 1)
+        return {
+            "store": key,
+            "label": store.label,
+            "graph": graph,
+            "findings": [views.finding_row(f) for f in found[:FINDINGS_CAP]],
+            "capped": len(found) > FINDINGS_CAP,
+            "check": findings.FindingSettings().check_findings,  # rows whose freshness is asked for
+        }
+
+    def _finding(self, query: Mapping[str, str]) -> Any:
+        """One finding: what it says, what it rests on, its flow, the paths from it to the
+        fields its queries read (`highlight`: the nodes the graph view lights) and its
+        freshness (left out with `check=0`). With `run`, the flow of one run again."""
+        ref = _need(query, "id")
+        key = self._findings_store(query)
+        if not key:
+            raise NotFound("no findings are stored")
+        with self.reading(key) as (store, conn):
+            ledger = Ledger(conn, read_only=True)
+            trail = _found(lambda: findings.why(ledger, ref))
+            finding = trail["finding"]
+            near = {
+                "replaced_by": [findings.get(ledger, i) for i in finding.superseded_by],
+                "replaces": [findings.get(ledger, i) for i in finding.supersedes],
+            }
+            run = None
+            if query.get("run"):
+                run = _found(lambda: _run_again(ledger, finding, query["run"]))
+            fresh = None if query.get("check") == "0" else self._freshness(store, ledger, finding)
+        out = findings.why_dict(trail)
+        out.update(
+            store=key, label=store.label, run=run, freshness=fresh,
+            highlight=views.finding_lights(trail["paths"]),
+            **{
+                name: [{"finding_id": f.id, "title": f.title, "by": f.by, "at": f.at} for f in rows]
+                for name, rows in near.items()
+            },
+        )  # fmt: skip
+        return out
+
+    def _finding_freshness(self, query: Mapping[str, str]) -> Any:
+        """Whether the rows under one finding are still what the data returns."""
+        ref = _need(query, "id")
+        key = self._findings_store(query)
+        if not key:
+            raise NotFound("no findings are stored")
+        with self.reading(key) as (store, conn):
+            ledger = Ledger(conn, read_only=True)
+            finding = _found(lambda: findings.get(ledger, ref))
+            fresh = self._freshness(store, ledger, finding)
+        return {"store": key, "finding_id": finding.id, "freshness": fresh}
+
+    def _freshness(self, store: StoreRef, ledger: Ledger, finding: Any) -> dict[str, Any]:
+        """The queries under a finding run again, read-only, on the data store this memory
+        store was built over. Opens the data store for the length of the call and closes it.
+        When a live session already holds that file (on this thread), it uses the session's
+        connection: a `.rl` file admits one. No data store, or one that cannot be opened,
+        reads `cannot_check` with the reason."""
+
+        def cannot(reason: str) -> dict[str, Any]:
+            return findings.freshness_dict(Freshness(CANNOT_CHECK, (), reason))
+
+        if store.data is None:
+            return cannot("this store was opened without the data graph it was asked about")
+        try:
+            if self.asking and self.stores[0].data and _same_file(self.stores[0].data, store.data):
+                return findings.freshness_dict(
+                    findings.freshness(finding.id, self.live.session.graph, ledger)
+                )
+            graph = open_graph(store.data, finding.graph or store.graph or None, False)
+        except ShuttleError as exc:
+            return cannot("the data graph could not be read: " + " ".join(str(exc).split())[:160])
+        try:
+            return findings.freshness_dict(findings.freshness(finding.id, graph, ledger))
+        except ShuttleError as exc:
+            return cannot(" ".join(str(exc).split())[:200])
+        finally:
+            if graph.conn is not None:
+                graph.conn.close()
 
     def _map(self, query: Mapping[str, str]) -> Any:
         with self.reading(query.get("store", "")) as (_, conn):
@@ -332,6 +446,20 @@ class Explorer:
         ids += [views.ref("Evidence", e["id"]) for e in out["demoted"]]
         out["highlight"] = list(dict.fromkeys(ids))
         return out
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    return a == b or a.resolve() == b.resolve()
+
+
+def _run_again(ledger: Ledger, finding: Any, plan_id: str) -> dict[str, Any]:
+    """One run again of a finding's flow, by its plan id. Only the runs the finding lists."""
+    flow = finding.flow
+    link = next((r for r in (flow.reworked if flow else ()) if r.plan_id == plan_id), None)
+    if link is None:
+        raise ShuttleError(f"finding {finding.id[:8]} has no run again {plan_id!r}")
+    return {"by": link.by, "at": link.at, "changed": link.changed,
+            "flow": findings.flow_dict(findings.flow_of(ledger, plan_id))}  # fmt: skip
 
 
 def weave_of(conn: Connection) -> dict[str, Any]:

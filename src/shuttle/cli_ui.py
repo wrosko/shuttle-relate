@@ -13,8 +13,8 @@ from typing import Any
 
 from shuttle import cli_targets
 from shuttle.config import Settings, load_settings
+from shuttle.demo import findings_layer, recording
 from shuttle.demo import memory as demo_memory
-from shuttle.demo import recording
 from shuttle.demo.scenario import OK, Step
 from shuttle.demo.setup import STORE_NAME, data_dir, setup
 from shuttle.errors import ConfigError, ShuttleError
@@ -135,7 +135,35 @@ def tour_explorer(data: Path, store: Path, workdir: Path) -> Explorer:
                  s.graph, DRIFT_STEP if s.key == "memory" and len(replay.stores) > 1 else "")
         for s in replay.stores
     ]  # fmt: skip
-    return Explorer((*stores, *old), replay.demo_steps, demo_memory.facts(tour))
+    # findings are never applied to the stores the story reads: the layer goes onto one more
+    # copy of the recorded memory, listed last
+    extra = _with_findings(data, store, built, tour.graph, workdir / RECORDED)
+    return Explorer((*stores, *old, *extra), replay.demo_steps, demo_memory.facts(tour))
+
+
+FINDINGS = "findings"
+FINDINGS_LABEL = "Recorded memory with findings"
+
+
+def _with_findings(
+    data: Path, store: Path, recorded: Path, graph: str, workdir: Path
+) -> list[StoreRef]:
+    """A copy of the recorded memory (`recorded`, as loaded) with the demo's findings layer
+    replayed onto it, as one more store. None when `data/demo/findings.json` is absent. A layer
+    that does not replay leaves the explorer as it was and says so on the terminal. No model
+    call."""
+    layer = findings_layer.layer_path(data)
+    if not layer.is_file():
+        return []
+    copy = workdir / FINDINGS / demo_memory.STORE_NAME
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(recorded, copy)
+    try:
+        findings_layer.apply(layer, copy, store, graph)
+    except ShuttleError as exc:
+        print(f"the findings layer was not applied: {' '.join(str(exc).split())}", flush=True)
+        return []
+    return [StoreRef(FINDINGS, FINDINGS_LABEL, copy, store, graph)]
 
 
 def _demo_store(args: argparse.Namespace) -> tuple[Path, Path]:

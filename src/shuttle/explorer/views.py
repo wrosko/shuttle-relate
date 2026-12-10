@@ -637,3 +637,43 @@ def frontier(
         "refused": [dict(r) for r in refused],
         "refusals": sum(r["times"] for r in refused),
     }  # fmt: skip
+
+
+def finding_row(f: Any) -> dict[str, Any]:
+    """One stored finding (a `shuttle.findings.Finding`) as a row of the Findings list: the
+    claim, who wrote it and when, and what it rests on. No freshness: that is a separate
+    request, because it runs queries. Pure."""
+    steps = f.flow.steps if f.flow else ()
+    return {
+        "finding_id": f.id,
+        "title": f.title,
+        "text": f.text,
+        "kind": f.kind,
+        "question": f.question,
+        "by": f.by,
+        "at": f.at,
+        "status": f.status,
+        "rests_on": [
+            {"answer_id": s.answer_id, "question": s.question, "row_count": s.row_count,
+             "template_id": s.template_id}
+            for s in f.rests_on
+        ],
+        "fields": list(f.fields),
+        "superseded_by": list(f.superseded_by),
+        "steps": len(steps),
+        "dead_ends": sum(1 for s in steps if s.role == "dead_end"),
+        "reruns": len(f.flow.reworked) if f.flow else 0,
+        "changed": bool(f.changed),
+    }  # fmt: skip
+
+
+def finding_lights(paths: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The nodes on a finding's paths (from `shuttle.findings.why`) as "<Label>:<id>", the
+    finding itself left out: the answers it rests on, the queries they ran and the stored
+    queries and fields behind them. The graph view lights these. Pure."""
+    ids = []
+    for path in paths:
+        for node in path["nodes"]:
+            if node["label"] != "Finding" and node["id"]:
+                ids.append(ref(node["label"], str(node["id"])))
+    return list(dict.fromkeys(ids))
