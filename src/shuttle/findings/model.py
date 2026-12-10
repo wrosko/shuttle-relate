@@ -212,16 +212,20 @@ class Filters:
 
 @dataclass(frozen=True)
 class FindingSettings:
-    """Named knobs of `find`. None of them was tuned on a measured set."""
+    """Named knobs of `find`. The fusion constant and the weights of the three structural
+    arms were set on five tasks of the investigation set (15 follow-on questions; see
+    docs/findings.md): with the usual constant of 60 the top ranks of an arm are nearly tied,
+    and the structural arms, which order findings by what they touch and not by the question,
+    pushed the matching finding off the top. They now break ties. The rest is untuned."""
 
     top: int = 5  # findings returned
     k: int = 20  # candidates per search arm
     ke: int = 8  # schema elements and entities the graph arms start from
     kq: int = 40  # question wordings the question arm starts from
-    c: int = 60  # reciprocal-rank constant, as the stored-query search uses
+    c: int = 10  # reciprocal-rank constant: small, so an arm's first ranks count for more
     w_text: float = 1.0
     w_vector: float = 1.0
-    w_fields: float = 0.5
+    w_fields: float = 0.25
     w_entities: float = 1.0
     w_questions: float = 1.0
     check: bool = True  # run the stored queries behind each returned finding again
@@ -230,8 +234,8 @@ class FindingSettings:
     check_timeout_s: int = 5
     check_row_cap: int = 200
     session: int = 12  # the caller's latest answers used as seeds of the flow-shape arm
-    w_session: float = 0.5
-    w_dead_ends: float = 0.5  # the dead-end steps of flows (what was tried, why it failed)
+    w_session: float = 0.25
+    w_dead_ends: float = 0.25  # the dead-end steps of flows (what was tried, why it failed)
     flow_steps: int = 30  # a flow keeps at most this many steps
     flow_window_s: int = 3600  # with no earlier finding by the caller: how far back to look
     rerun_rows: int = 50  # rows returned per step by `rerun`
