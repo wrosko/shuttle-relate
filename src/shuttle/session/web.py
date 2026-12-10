@@ -152,7 +152,7 @@ class WebShell(Shell):
     def memory_event(self, step: Step | None = None, *, who: str = "", start: bool = False) -> None:
         """Read the memory graph and send what changed since the last time, with what `step`
         read from it. One event per step, also when the step left the graph as it was."""
-        graph = live.memory_graph(self.toolbox.memory_conn)
+        graph = graphview.tidied(live.memory_graph(self.toolbox.memory_conn))
         event = graphview.memory_diff(self._graph, graph)
         self._graph = graph
         added = [n["id"] for n in event["add_nodes"]]
@@ -373,13 +373,15 @@ class WebSession:
             elif action == "change":
                 label = SAID["change"]
                 shell.do_change("")
-                self.facts["schema"] = graphview.schema_view(shell.toolbox.graph.schema)
         except ShuttleError as error:
             self.emit({"t": "error", "text": str(error)})
         except Exception as error:  # the page must hear about it; the server goes on
             self.emit({"t": "error", "text": f"the session failed: {' '.join(str(error).split())}"})
         finally:
             shell.flush()
+            # the data's schema as it is now: a change, as a command or a suggested step, can
+            # add nodes
+            self.facts["schema"] = graphview.schema_view(shell.toolbox.graph.schema)
             try:
                 self._snapshot(label)
             except ShuttleError as error:
@@ -456,6 +458,7 @@ class WebSession:
                         "text": s.text,
                         "look_for": s.look_for,
                         "shows": s.shows,
+                        "label": s.label,
                     }
                     for s in steps
                 ],

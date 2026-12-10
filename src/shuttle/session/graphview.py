@@ -14,7 +14,7 @@ from typing import Any
 from shuttle.graph.touched import touched, written
 from shuttle.graph.trace import Statement, is_write
 from shuttle.session.model import Step
-from shuttle.session.narrate import close_finding
+from shuttle.session.narrate import close_finding, tidy
 
 FIELDS_SHOWN = 12
 PARAM_CHARS = 60
@@ -70,6 +70,22 @@ def data_event(statement: Statement, tool: str, schema: Any) -> dict[str, Any]:
             for t in names
         ],
     }
+
+
+def tidied(graph: Mapping[str, Any]) -> dict[str, Any]:
+    """The memory graph with the binary tails taken off the numbers in a stored conclusion's
+    text and steps (`narrate.tidy`), as the page shows answers."""
+    nodes = [
+        n
+        | {
+            "text": tidy(str(n.get("text") or "")),
+            "steps": [tidy(str(t)) for t in n.get("steps") or []],
+        }
+        if n.get("label") == "Finding"
+        else n
+        for n in graph.get("nodes", ())
+    ]
+    return dict(graph) | {"nodes": nodes}
 
 
 def _edge_key(edge: Mapping[str, Any]) -> tuple[str, str, str]:

@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from typing import Any, Protocol
 
-from shuttle.providers.agent import AgentClient
+from shuttle.providers.agent import AgentClient, System
 from shuttle.session.model import Exchange, Step
 from shuttle.session.prompts import NOTE_REMINDER, REMINDER, SYSTEM
 
@@ -66,11 +66,13 @@ def run_exchange(
     budget_left: Callable[[Exchange], float] | None = None,
     max_turns: int = MAX_TURNS,
     remind: bool = True,
+    system: System = SYSTEM,
 ) -> Exchange:
     """Put `question` to the agent `who` and run until it answers. `message` is what the model
     is sent when that is more than the question (a follow-up with context, a correction).
     `budget_left` returns the dollars still to spend given the exchange so far; at or below
-    zero the loop stops before the next model turn."""
+    zero the loop stops before the next model turn. `system` is the system prompt (the live
+    session passes `prompts.system(today)`)."""
     exchange = Exchange(who=who, question=question)
     started = time.perf_counter()
     messages: list[dict[str, Any]] = [{"role": "user", "content": message or question}]
@@ -81,7 +83,7 @@ def run_exchange(
                 exchange.failure = "the session's spending limit is reached"
                 break
             on_event(("thinking", None))
-            reply = client.reply(SYSTEM, toolbox.tools, messages)
+            reply = client.reply(system, toolbox.tools, messages)
             exchange.turns += 1
             exchange.agent_usd += reply.cost_usd
             if reply.stop_reason in STOPPED:

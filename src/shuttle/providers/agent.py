@@ -6,7 +6,8 @@ so a person can use shuttle without wiring one up. shuttle's own judgments never
 it.
 
 Request layout for prompt caching: the system prompt and the tool list are stable and carry
-the cache marker; the conversation follows. No sampling parameters, no prefill, `tool_choice`
+the cache marker; a system part that changes (today's date) comes after the marker, then the
+conversation. No sampling parameters, no prefill, `tool_choice`
 left at auto. Errors become one-line `ProviderError`s that say what to do.
 """
 
@@ -40,12 +41,29 @@ class AgentReply:
     model: str = ""
 
 
+# The system prompt: one text, or parts of which only the first is stable (cached).
+System = str | Sequence[str]
+
+
 class AgentClient(Protocol):
     model: str
 
     def reply(
-        self, system: str, tools: Sequence[Mapping[str, Any]], messages: Sequence[Mapping[str, Any]]
+        self,
+        system: System,
+        tools: Sequence[Mapping[str, Any]],
+        messages: Sequence[Mapping[str, Any]],
     ) -> AgentReply: ...
+
+
+def system_blocks(system: System) -> list[dict[str, Any]]:
+    """The system parts as request blocks: the cache marker on the first, the rest after it."""
+    parts = [system] if isinstance(system, str) else list(system)
+    return [
+        {"type": "text", "text": text}
+        | ({"cache_control": {"type": "ephemeral"}} if i == 0 else {})
+        for i, text in enumerate(parts)
+    ]
 
 
 class AnthropicAgent:
@@ -71,14 +89,17 @@ class AnthropicAgent:
         self._guarded(lambda: self._client.models.retrieve(self.model))
 
     def reply(
-        self, system: str, tools: Sequence[Mapping[str, Any]], messages: Sequence[Mapping[str, Any]]
+        self,
+        system: System,
+        tools: Sequence[Mapping[str, Any]],
+        messages: Sequence[Mapping[str, Any]],
     ) -> AgentReply:
         started = time.perf_counter()
         response = self._guarded(
             lambda: self._client.messages.create(
                 model=self.model,
                 max_tokens=self._max_tokens,
-                system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                system=system_blocks(system),
                 tools=[dict(tool) for tool in tools],
                 messages=[dict(message) for message in messages],
                 output_config={"effort": self._effort},

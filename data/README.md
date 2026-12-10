@@ -1,11 +1,14 @@
 # Demo data
 
-**All data here is synthetic and fictional, except `ntsb/`** (real public data from the US
-National Transportation Safety Board, public domain; source, licence and checksums in
-[ntsb/README.md](ntsb/README.md)). "Larkspur" is an invented B2B software vendor.
+**All data here is synthetic and fictional, except `ntsb/` and `retail/`** (real public data:
+the US National Transportation Safety Board's accident database, public domain, see
+[ntsb/README.md](ntsb/README.md); and UCI Online Retail II, CC BY 4.0, see
+[retail/README.md](retail/README.md)). "Larkspur" is an invented B2B software vendor.
 Every company, person, product, domain (`*.example`), incident and ticket is produced by a seeded
-program (`src/shuttle/demo/`). Apart from `ntsb/`, nothing comes from a real source, a person, or any private
+program (`src/shuttle/demo/`). Apart from `ntsb/` and `retail/`, nothing comes from a real source, a person, or any private
 dataset, and any resemblance to real entities is coincidence.
+
+Online Retail II by Daqing Chen, UCI Machine Learning Repository (doi:10.24432/C5CG6D), CC BY 4.0. Subset converted to a graph by the shuttle project.
 
 ## What is committed
 
@@ -22,6 +25,7 @@ dataset, and any resemblance to real entities is coincidence.
 | `demo/script.json` | the questions of the ten-step demo (`shuttle demo run`) | under 1 kB |
 | `demo/decisions.jsonl`, `demo/generations.jsonl`, `demo/manifest.json` | the recorded demo run: 28 model calls, 6 of them writer calls, and the result of every step | about 38 kB |
 | `ntsb/ntsb-2022.jsonl.gz` | real data: one year of the NTSB aviation accident database under its own column names (18,579 nodes, 19,505 relationships); built by `scripts/ntsb_dump.py`, see `ntsb/README.md` | about 0.54 MB |
+| `retail/retail-2011-sep-nov.jsonl.gz` | real data: three months (Sep to Nov 2011) of UCI Online Retail II, a UK gift wholesaler's invoices, cancellations kept (14,608 nodes, 211,532 relationships); built by `scripts/retail_dump.py`, see `retail/README.md` | about 1.2 MB |
 
 `.rl` stores (`data/company.rl`) are built locally and git-ignored, as are results and any other
 generated files.
@@ -88,5 +92,6 @@ badly named schema (see the README); the twin itself is not committed.
 
 ## Licence
 
-Apache-2.0, the same as the repository (see `../LICENSE`). The data is synthetic and may be
-used under that licence.
+Apache-2.0, the same as the repository (see `../LICENSE`). The synthetic data may be used
+under that licence. `ntsb/` is public domain; `retail/` is CC BY 4.0, with the attribution
+above.

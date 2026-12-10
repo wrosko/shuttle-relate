@@ -9,6 +9,7 @@ checked against the live schema by the caller.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -190,13 +191,32 @@ def _split(clause: str) -> list[str]:
     return [c for c in columns if c.strip()]
 
 
+def _negated(text: str, p: ParameterSpec) -> bool:
+    """Whether the comparison of `p` is written under a NOT (`NOT i.Invoice STARTS WITH $p2`),
+    so the description does not say the opposite of what the query keeps."""
+    operator = r"\s+".join(map(re.escape, str(p.operator).split()))
+    pattern = (
+        rf"\bNOT\s*\(?\s*{_IDENT}\.{re.escape(p.property)}\s*{operator}\s*\${re.escape(p.name)}\b"
+    )
+    return bool(re.search(pattern, text, re.I))
+
+
+def _operand(p: ParameterSpec) -> str:
+    """`$name`, or for a fixed parameter its value: it is part of what the template means
+    (`STARTS WITH "C"`), the same on every use."""
+    if p.fixed and isinstance(p.example, (str, int, float)) and not isinstance(p.example, bool):
+        return json.dumps(p.example, ensure_ascii=False)
+    return f"${p.name}"
+
+
 def describe(parsed: ParsedQuery) -> str:
     """A short deterministic description of what a template returns and takes."""
     parts = []
     if parsed.returns:
         parts.append("Returns " + ", ".join(parsed.returns))
     conditions = [
-        f"{p.owner}.{p.property} {p.operator} ${p.name}".replace("  ", " ")
+        ("not " if _negated(parsed.text, p) else "")
+        + f"{p.owner}.{p.property} {p.operator} {_operand(p)}".replace("  ", " ")
         for p in parsed.parameters
         if p.role == "compare"
     ]

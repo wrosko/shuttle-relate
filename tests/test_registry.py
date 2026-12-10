@@ -1,5 +1,7 @@
 """Template registry: parsing, storage, approval, impact and matching. FakeProvider only."""
 
+import dataclasses
+
 import pytest
 
 from shuttle.contracts import APPROVED, PROPOSED, Declined, RefusalReason
@@ -96,6 +98,37 @@ def test_parse_keeps_the_case_of_labels_that_look_like_keywords(tmp_path):
     parsed = parse("MATCH (o:Order)-[:CONTAINS]->(:Item) WHERE o.count > 1 RETURN o", {}, schema)
     assert parsed.labels == ("Order", "Item") and parsed.relationship_types == ("CONTAINS",)
     assert parsed.properties == ("Order.count",) and parsed.unknown == ()
+
+
+def test_a_negated_comparison_is_described_as_negated(tmp_path):
+    from shuttle.registry.parse import describe
+    from tests.conftest import build
+
+    path = build(
+        tmp_path / "shop.rl",
+        [
+            "CREATE (:Invoice {Invoice: 'C1'})-[:CONTAINS {Quantity: 2}]->"
+            "(:Product {StockCode: 'X'})"
+        ],
+    )
+    _, schema, _ = setup(path, "shop")
+    text = (
+        "MATCH (i:Invoice)-[r:CONTAINS]->(p:Product) WHERE NOT i.Invoice STARTS WITH $p2 "
+        "AND r.Quantity > $p3 RETURN p.StockCode AS code LIMIT $p1"
+    )
+    parsed = parse(text, {"p1": 5, "p2": "C", "p3": 0}, schema)
+    assert describe(parsed) == (
+        "Returns code; where not Invoice.Invoice STARTS WITH $p2 and CONTAINS.Quantity > $p3; "
+        "limited to $p1 rows; over Invoice, Product, CONTAINS"
+    )
+    kept = parse(text.replace("NOT ", ""), {"p1": 5, "p2": "C", "p3": 0}, schema)
+    assert "where Invoice.Invoice STARTS WITH $p2 and" in describe(kept)
+    # a fixed parameter (its value is not in the question) is part of what the template
+    # means, so the description gives its value
+    fixed = tuple(dataclasses.replace(q, fixed=q.name == "p2") for q in parsed.parameters)
+    assert 'where not Invoice.Invoice STARTS WITH "C" and CONTAINS.Quantity > $p3;' in describe(
+        dataclasses.replace(parsed, parameters=fixed)
+    )
 
 
 def test_build_template_rejects_unknown_schema_elements(movies_path):

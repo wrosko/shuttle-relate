@@ -61,6 +61,7 @@ COMPANY = Tour(
             look_for="A person says the other reading was meant (the session takes whichever "
             "reading the agent did not store). One correction: the stored query is replaced, "
             "and every answer that used it is listed and run again. No answer is deleted.",
+            label="The other reading was meant",
             when=(
                 (
                     "plan_tier",
@@ -95,6 +96,7 @@ COMPANY = Tour(
             "change",
             look_for="The data changes under the memory: the largest debtor pays. The memory "
             "is not told.",
+            label="The largest debtor pays",
             shows="The data changes under a stored conclusion",
         ),
         TourStep(
@@ -199,7 +201,116 @@ NTSB = Tour(
     ),
 )
 
-TOURS = {tour.data: tour for tour in (COMPANY, NTSB)}
+NOT_MERCHANDISE = "POST, DOT, M, D, C2, BANK CHARGES and AMAZONFEE"
+BEST_SELLING = (
+    "best-selling means revenue (Quantity times Price), with cancelled invoices (Invoice "
+    "numbers that start with C) left out and merchandise only: leave out the non-product stock "
+    f"codes {NOT_MERCHANDISE}"
+)
+
+RETAIL = Tour(
+    data="retail",
+    about="three months (September to November 2011) of a real UK online gift wholesaler's "
+    "invoices (UCI Online Retail II), cancellations kept as published (14,608 nodes)",
+    steps=(
+        TourStep(
+            "ask",
+            "Who were our top 5 customers by revenue?",
+            "sales-a",
+            "The memory is empty, so the agent works the query out and teaches it to the memory.",
+            shows="A question worked out for the first time",
+        ),
+        TourStep(
+            "ask",
+            "Which five customers spent the most with us?",
+            "sales-b",
+            "Another agent, other words. It should come from memory, without writing a query.",
+            shows="The same question in other words, by another agent",
+        ),
+        TourStep(
+            "why",
+            look_for="The path in the memory graph from that answer to the stored query, the "
+            "checks that let it be served and the fields it reads.",
+            shows="The same question in other words, by another agent",
+        ),
+        TourStep(
+            "ask",
+            "What were our best-selling products?",
+            "merch-a",
+            '"Best-selling" can mean units or money, and the data holds cancellations and '
+            "stock codes that are not products. The agent picks one reading and teaches it.",
+            shows="A word with two readings, and one correction",
+        ),
+        TourStep(
+            "ask",
+            "What are our top-selling products?",
+            "merch-b",
+            "A second agent gets the stored reading from memory, right or wrong.",
+            shows="A word with two readings, and one correction",
+        ),
+        TourStep(
+            "correct",
+            who="you",
+            look_for="A person says what best-selling means here: revenue, without "
+            "cancellations, merchandise only. The stored query is replaced, and every answer "
+            "that used it is listed and run again. No answer is deleted.",
+            when=(("", BEST_SELLING),),
+            label="Best-selling means revenue",
+            shows="A word with two readings, and one correction",
+        ),
+        TourStep(
+            "ask",
+            "Which products bring in the most revenue?",
+            "merch-c",
+            "A third agent, other words. It should get the corrected query from memory.",
+            shows="A word with two readings, and one correction",
+        ),
+        TourStep(
+            "ask",
+            "For our top 5 customers by revenue: what share of their invoices were cancelled, "
+            "which country is each in, which products do they cancel most, and which of them "
+            "is the biggest cancellation risk?",
+            "risk-a",
+            "This takes several queries. The conclusion is kept with the steps that led to it.",
+            shows="An investigation kept as a conclusion",
+        ),
+        TourStep(
+            "ask",
+            "Which big customers cancel most?",
+            "risk-b",
+            "A later agent finds that conclusion, with its steps, checked against the data now.",
+            shows="An investigation kept as a conclusion",
+        ),
+        TourStep(
+            "change",
+            look_for="The data changes under the memory: the top customer cancels its largest "
+            "order. The memory is not told.",
+            label="The top customer cancels an order",
+            shows="The data changes under a stored conclusion",
+        ),
+        TourStep(
+            "ask",
+            "Which big customers cancel most?",
+            "risk-c",
+            "The stored conclusion is flagged as changed instead of being repeated; the agent "
+            "runs its steps again and stores the new one.",
+            shows="The data changes under a stored conclusion",
+        ),
+    ),
+    title="the retail data",
+    change=Change(
+        "cancel_largest_order",
+        "the customer with the most revenue cancels its most valuable order",
+    ),
+    more=(
+        "Which countries outside the UK bring in the most revenue?",
+        "How many customers are there in each country?",
+        "Which products were cancelled most often?",
+    ),
+    watch=COMPANY.watch,
+)
+
+TOURS = {tour.data: tour for tour in (COMPANY, NTSB, RETAIL)}
 
 
 def _pay_largest_overdue(conn: Any) -> str:
@@ -213,6 +324,20 @@ def _pay_largest_overdue(conn: Any) -> str:
     )
 
 
+def _cancel_largest_order(conn: Any) -> str:
+    done = demo_change.cancel_largest_order(conn)
+    if done is None:
+        return "nothing changed: the top customer has no order left to cancel"
+    return (
+        f"customer {done['customer']} cancelled order {done['order']} "
+        f"({value(done['value'])}, {done['lines']} line{'' if done['lines'] == 1 else 's'}); "
+        f"the data now holds cancellation invoice {done['cancellation']}"
+    )
+
+
 # name -> a function of an open, writable data connection that applies the change and says
 # what it did
-CHANGES: dict[str, Callable[[Any], str]] = {"pay_largest_overdue": _pay_largest_overdue}
+CHANGES: dict[str, Callable[[Any], str]] = {
+    "pay_largest_overdue": _pay_largest_overdue,
+    "cancel_largest_order": _cancel_largest_order,
+}

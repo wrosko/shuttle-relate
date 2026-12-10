@@ -1,6 +1,7 @@
 """The live session (`shuttle try`): the agent loop, the traced toolbox, the narration and the
 commands. A scripted agent and FakeProvider stand in for the models; stores are in tmp_path."""
 
+import datetime as dt
 import json
 
 import httpx
@@ -28,7 +29,7 @@ from shuttle.session.model import (
 from shuttle.session.prompts import NOTE_REMINDER, REMINDER
 from shuttle.session.shell import Shell
 from shuttle.session.toolbox import Toolbox, account_problem
-from shuttle.session.tours import CHANGES, COMPANY, TOURS
+from shuttle.session.tours import CHANGES, COMPANY, RETAIL, TOURS
 
 FILES = "Which files did ada touch?"
 FILES_QUERY = (
@@ -89,10 +90,11 @@ class Agent:
     model = "scripted"
 
     def __init__(self, *turns, cost=0.001):
-        self.turns, self.cost, self.seen = list(turns), cost, []
+        self.turns, self.cost, self.seen, self.systems = list(turns), cost, [], []
 
     def reply(self, system, tools, messages):
         self.seen.append([dict(m) for m in messages])
+        self.systems.append(system)
         turn = self.turns.pop(0)
         content = turn(messages) if callable(turn) else turn
         stop = "tool_use" if any(b["type"] == "tool_use" for b in content) else "end_turn"
@@ -695,6 +697,22 @@ def test_shipped_tours_are_well_formed():
     assert all(step.look_for for tour in TOURS.values() for step in tour.steps)
     assert COMPANY.change.name in CHANGES
     assert all(hasattr(Shell, f"do_{k}") for k in kinds - {"ask"})
+    # the retail tour tells the same story under the company tour's five headings
+    assert {step.kind for step in RETAIL.steps} == kinds
+    assert all(step.who and step.text for step in RETAIL.steps if step.kind == "ask")
+    headings = [heading for heading, _ in COMPANY.watch]
+    assert [s.shows for s in RETAIL.steps] == sorted(
+        (s.shows for s in RETAIL.steps), key=headings.index
+    )
+    assert {s.shows for s in RETAIL.steps} == set(headings) == set(dict(RETAIL.watch))
+    assert RETAIL.change.name in CHANGES and len(RETAIL.more) == 3
+    correct = next(s for s in RETAIL.steps if s.kind == "correct")
+    assert correct.when and correct.when[0][0] in "any stored query"  # always applies
+    # the page labels a command step with the tour's own words
+    assert all(s.label for t in TOURS.values() for s in t.steps if s.kind in ("correct", "change"))
+    for tour in TOURS.values():  # a question that repeats is asked by another agent
+        asks = [s for s in tour.steps if s.kind == "ask"]
+        assert len({s.who for s in asks}) >= 3 and tour.title and tour.more
 
 
 # ------------------------------------------------------------------------------- the command
@@ -840,6 +858,152 @@ def test_a_stored_query_whose_rows_change_is_served_once_at_low_trust_then_retir
     assert [q["contradictions"] for q in held] == [1]
     listed = narrate.memory_lines(live.summary(billing.ledger.conn), "m.rl")
     assert any("not served (its rows differed between two runs)" in line for line in listed)
+
+
+RETAIL_DATA = """
+CREATE (a:Customer {CustomerID: '101'}), (b:Customer {CustomerID: '102'}),
+       (uk:Country {Country: 'United Kingdom'}), (nl:Country {Country: 'Netherlands'}),
+       (p:Product {StockCode: '85123A', Description: 'WHITE HANGING HEART'}),
+       (q:Product {StockCode: 'POST', Description: 'POSTAGE'}),
+       (i1:Invoice {Invoice: '500001', InvoiceDate: datetime('2011-09-01T10:00:00')}),
+       (i2:Invoice {Invoice: '500002', InvoiceDate: datetime('2011-09-02T10:00:00')}),
+       (i3:Invoice {Invoice: '500003', InvoiceDate: datetime('2011-09-03T10:00:00')}),
+       (c1:Invoice {Invoice: 'C500004', InvoiceDate: datetime('2011-09-04T10:00:00')}),
+       (a)-[:PLACED]->(i1), (a)-[:PLACED]->(i2), (b)-[:PLACED]->(i3), (b)-[:PLACED]->(c1),
+       (i1)-[:SHIPPED_TO]->(nl), (i2)-[:SHIPPED_TO]->(nl), (i3)-[:SHIPPED_TO]->(uk),
+       (c1)-[:SHIPPED_TO]->(uk),
+       (i1)-[:CONTAINS {Quantity: 100, Price: 2.5}]->(p),
+       (i1)-[:CONTAINS {Quantity: 1, Price: 18.0}]->(q),
+       (i2)-[:CONTAINS {Quantity: 10, Price: 2.5}]->(p),
+       (i3)-[:CONTAINS {Quantity: 40, Price: 2.5}]->(p),
+       (c1)-[:CONTAINS {Quantity: -4, Price: 2.5}]->(p)
+"""
+CANCELLED = (
+    "MATCH (c:Customer)-[:PLACED]->(i:Invoice) RETURN c.CustomerID AS customer, "
+    "count(i) AS invoices, sum(CASE WHEN i.Invoice STARTS WITH 'C' THEN 1 ELSE 0 END) AS "
+    "cancelled ORDER BY customer"
+)
+
+
+@pytest.fixture
+def retail(tmp_path):
+    path = tmp_path / "retail.rl"
+    conn = relate.connect(database=str(path))
+    conn.execute(RETAIL_DATA)
+    conn.close()
+    box = Toolbox(path, tmp_path / "memory.rl", lambda ledger: FakeProvider(decide))
+    yield box
+    box.close()
+
+
+def test_the_retail_change_cancels_the_top_customers_largest_order(retail):
+    said = retail.change_data(CHANGES["cancel_largest_order"])
+    assert said == (
+        "customer 101 cancelled order 500001 (268.00, 2 lines); the data now holds "
+        "cancellation invoice C500005"
+    )
+    lines = (
+        "MATCH (c:Customer {CustomerID: '101'})-[:PLACED]->(i:Invoice {Invoice: 'C500005'})"
+        "-[r:CONTAINS]->(p:Product), (i)-[:SHIPPED_TO]->(k:Country) "
+        "RETURN p.StockCode AS code, r.Quantity AS q, r.Price AS price, k.Country AS country, "
+        "toString(i.InvoiceDate) AS at ORDER BY code"
+    )
+    step = retail.call("run", {"query": lines})
+    assert [row[:4] for row in step.data["rows"]] == [
+        ["85123A", -100, 2.5, "Netherlands"],
+        ["POST", -1, 18.0, "Netherlands"],
+    ]
+    assert step.data["rows"][0][4].startswith("2011-09-02T10:00")  # a day after the order
+    # cancelling again takes the same customer's next order, under the next number
+    assert "cancelled order 500002" in retail.change_data(CHANGES["cancel_largest_order"])
+    assert (
+        "C500006"
+        in retail.call("run", {"query": CANCELLED.replace("count(i)", "max(i.Invoice)")}).text
+    )
+    assert retail.change_data(CHANGES["cancel_largest_order"]) == (
+        "nothing changed: the top customer has no order left to cancel"
+    )
+
+
+def test_a_retail_conclusion_is_flagged_after_the_change_and_numbers_are_tidied(retail):
+    q = "Which customers cancel most?"
+    share = "17.857142857142858"
+    agent = Agent(
+        [use("run", query=CANCELLED, question=q)],
+        [use("run", query=CANCELLED + " LIMIT 5", question=q)],
+        lambda m: [
+            use(
+                "note",
+                text=f"102 cancels {share}% of its invoices; 101 none.",
+                title="Cancellations of the top customers",
+                question=q,
+                answer_ids=[result_of(m)["answer_id"]],
+            )
+        ],
+        [say(f"102 cancels the most: {share}% of its invoices.")],
+        [use("find", question=q)],
+        [say("It changed.")],
+    )
+    shell, printed = shell_for(retail, agent, working_copy=True, tour=RETAIL)
+    shell.ask("risk-a", q)
+    text = "\n".join(printed)
+    assert "102 cancels the most: 17.8571% of its invoices." in text  # the answer, tidied
+    assert "102 cancels 17.8571% of its invoices" in text  # the stored conclusion, tidied
+    assert share not in text
+    printed.clear()
+    shell.handle("/change")
+    assert any("customer 101 cancelled order 500001" in line for line in printed)
+    shell.ask("risk-b", q)
+    text = "\n".join(printed)
+    assert "CHANGED: the data is not what it was when this was written" in text
+    assert "17.8571%" in text and share not in text
+
+
+def test_the_memory_graph_shows_a_conclusion_with_tidy_numbers():
+    from shuttle.session import graphview
+
+    graph = {
+        "nodes": [
+            {
+                "label": "Finding",
+                "id": "f",
+                "text": "share 0.17857142857142858",
+                "steps": ["sum 10698.800000000001"],
+            },
+            {"label": "Question", "id": "q", "text": "share 0.17857142857142858?"},
+        ],
+        "edges": [],
+    }
+    tidied = graphview.tidied(graph)
+    assert tidied["nodes"][0]["text"] == "share 0.1786"
+    assert tidied["nodes"][0]["steps"] == ["sum 10698.8"]
+    assert tidied["nodes"][1] == graph["nodes"][1]  # only conclusions are rewritten
+    assert graph["nodes"][0]["text"] == "share 0.17857142857142858"  # the input is left alone
+
+
+def test_the_agent_is_told_the_date_the_session_started(toolbox):
+    from shuttle.session import prompts
+
+    agent = Agent([say("ada touched two files.")])
+    shell, _ = shell_for(toolbox, agent, today=dt.date(2031, 2, 3))
+    shell.ask("agent-a", FILES)
+    assert agent.systems[-1] == (
+        prompts.SYSTEM,
+        "Today's date is 2031-02-03. Use it only when the question depends on the date, for "
+        "words such as today, current, this year or recent.",
+    )
+    # the date goes after the prompt-cache marker: the cached prefix stays the same every day
+    from shuttle.providers.agent import system_blocks
+
+    blocks = system_blocks(agent.systems[-1])
+    assert blocks[0] == {
+        "type": "text", "text": prompts.SYSTEM, "cache_control": {"type": "ephemeral"}
+    }  # fmt: skip
+    assert blocks[1] == {"type": "text", "text": agent.systems[-1][1]}
+    # without a date given, the system clock's at the start; the bare prompt carries none
+    assert Shell(toolbox, agent).today == dt.date.today()
+    assert "Today's date" not in prompts.SYSTEM
+    assert run_exchange.__kwdefaults__["system"] == prompts.SYSTEM
 
 
 def test_the_prepared_change_pays_the_largest_overdue_balance(billing):
@@ -1401,6 +1565,43 @@ def test_the_page_session_sends_what_each_step_did_to_the_two_graphs(commits_pat
         drawn = [n for e in session.state()["events"] for n in e.get("add_nodes", [])]
         on_path = {n["label"] for n in drawn if n["id"] in events[1]["used"]}
         assert on_path >= {"Answer", "Query", "Template", "Question"}
+    finally:
+        session.close()
+
+
+def test_the_retail_tour_runs_on_the_page_with_its_own_labels(retail, tmp_path):
+    """The retail tour's command steps carry their own labels to the page, and the change,
+    run as a suggested step, sends the data's schema as it is after the change."""
+    from shuttle.session import web
+
+    tour = Tour(
+        "retail",
+        "a test",
+        tuple(s for s in RETAIL.steps if s.kind == "change"),
+        RETAIL.change,
+        watch=RETAIL.watch,
+    )
+    retail.close()  # the page opens its own toolbox on the same files
+    session = web.WebSession(facts={"model": "scripted"})
+    session.open(
+        lambda emit: web.WebShell(
+            Toolbox(retail.store, tmp_path / "web.rl", lambda ledger: FakeProvider(decide)),
+            Agent(),
+            tour=tour,
+            emit=emit,
+            working_copy=True,
+        )
+    )
+    try:
+        start = session.state()
+        assert start["steps"][0]["label"] == "The top customer cancels an order"
+        counts = lambda state: {l["name"]: l["count"] for l in state["schema"]["labels"]}  # noqa: E731,E741
+        assert counts(start)["Invoice"] == 4
+        session.do("next")
+        after = wait(session)
+        assert counts(after)["Invoice"] == 5  # the cancellation invoice is in the picture
+        said = next(e for e in after["events"] if e["t"] == "change")
+        assert any("customer 101 cancelled order 500001" in line for line in said["lines"])
     finally:
         session.close()
 

@@ -22,8 +22,13 @@ from shuttle.errors import ConfigError, ShuttleError
 from shuttle.providers.agent import AGENT_MODELS, DEFAULT_AGENT_MODEL, AgentClient
 
 LIVE_FOLDER = "live"
-DUMPS = {"company": "company-small.jsonl.gz", "ntsb": "ntsb/ntsb-2022.jsonl.gz"}
-# Measured on the suggested steps of the company data, claude-haiku-5-5 (docs/live-demo.md).
+DUMPS = {
+    "company": "company-small.jsonl.gz",
+    "ntsb": "ntsb/ntsb-2022.jsonl.gz",
+    "retail": "retail/retail-2011-sep-nov.jsonl.gz",
+}
+# Measured on the suggested steps of each shipped data set, claude-haiku-5-5: company $0.012 to
+# $0.014, retail $0.011 to $0.015, ntsb under $0.011 (docs/live-demo.md).
 TOUR_COST = "under $0.05"
 NO_KEY = (
     "{var} is not set. Copy .env.example to .env in the repository root and put your key in "
@@ -46,8 +51,9 @@ def register(commands: Any) -> None:
         "--data",
         choices=sorted(DUMPS),
         default="company",
-        help="a data set shipped with the repository: company (synthetic, the default) or "
-        "ntsb (one year of the real NTSB aviation accident database)",
+        help="a data set shipped with the repository: company (synthetic, the default), "
+        "ntsb (one year of the real NTSB aviation accident database) or retail (three months "
+        "of a real UK gift wholesaler's invoices, UCI Online Retail II)",
     )
     command.add_argument(
         "--store", help="your own Relate store (.rl) instead of --data; opened read-only"

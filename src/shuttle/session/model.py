@@ -104,6 +104,7 @@ class TourStep:
     # for "correct": (a word in the stored query, what to say) pairs; the first match is used
     when: tuple[tuple[str, str], ...] = ()
     shows: str = ""  # the heading this step is listed under on the page
+    label: str = ""  # for a command step, the page's short label ("The largest debtor pays")
 
 
 @dataclass(frozen=True)

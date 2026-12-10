@@ -71,7 +71,9 @@ The page has no box for a correction in your own words; it runs the suggested on
   (`src/shuttle/session/loop.py`, client in `src/shuttle/providers/agent.py`). Its tools are
   shuttle's own MCP tools (`ask`, `find`, `run`, `remember`, `note`, `recall`, `why`, `schema`),
   called in process on the same server object `shuttle mcp` serves. Its instructions are in
-  `src/shuttle/session/prompts.py`.
+  `src/shuttle/session/prompts.py`, with today's date (the system clock when the session
+  starts) sent after the prompt-cache marker, so that "current" or "this year" are read against it. The
+  benchmark's prompts and the recorded `shuttle demo` carry no date.
 - **The memory** is one Relate file, `data/live/<name>-memory.rl`. Its judgments (does a stored
   query fit this question, which value, do these rows answer the question) run on
   `google/gemini-decision-1` through OpenRouter's Decisions API.
@@ -310,6 +312,25 @@ path is covered by `tests/test_session.py` and by the 402 and 403 handling in
 
 No test calls a model or the network: `tests/test_session.py` drives the same loop, toolbox,
 narration and commands with a scripted agent and a scripted decision provider.
+
+### Retail (`--data retail`)
+
+On 2026-12-10, with real keys, from the development tree. Correct means each answer's figures
+match a Cypher query run by hand on the same store, under the reading the agent stated.
+
+| Run | What was run | Result | Cost |
+| --- | --- | --- | --- |
+| 1, 2 | The eleven steps, `--tour`, terminal | Every answer correct. Steps 2 and 5 from memory, step 9 from the stored conclusion, step 11 flagged it "CHANGED" and replaced it. Step 7 was worked out again, not served from memory, in both (run 1 asked "Which products bring in the most money?"; run 2 "...the most revenue?", before the second fix below). | $0.0132, $0.0124 |
+| 3 to 6 | The same after both fixes; runs 5 and 6 also with today's date in the prompt | Every answer correct, every step on the described path. Step 7 from memory in 3.4 to 5.0 s against 7.7 to 9.5 s. | $0.0108 to $0.0116 |
+| 7 to 9 | The eleven steps on the page (headless Chrome, 1440 by 900), then the example questions | Every step on the described path, answers correct. In runs 7 and 8 two of the examples then offered ended unverified; they were replaced by the three now offered, which were run on the page and stored as verified, and run again in run 9. | $0.0118, $0.0105, $0.0119 for the steps |
+
+Step 7 was the weak step. The judge declined the corrected stored query for reworded
+questions because its description read `where Invoice.Invoice STARTS WITH $p2` for a query
+that keeps the invoices that do not start with "C". Descriptions now say `not` (first fix), and
+give the value of a fixed parameter, `STARTS WITH "C"` (second fix). Since the second fix, "Which
+products bring in the most revenue?" came from memory in all 10 runs that reached it (3 of 4
+with the first fix alone). After the date change the company tour (on path, $0.0130) and the
+NTSB tour (on path, $0.0076) were run once each as well.
 
 ### The page
 

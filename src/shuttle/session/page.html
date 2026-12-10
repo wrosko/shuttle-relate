@@ -429,7 +429,7 @@ function layoutOnce(labels, links, W, H, seed) {
   }
   const xs = P.map((p) => p.x), ys = P.map((p) => p.y);
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-  const padX = 64, top = 34, bottom = 62;
+  const padX = 64, top = 50, bottom = 62;  // top: room for a "Changed" mark above the node
   P.forEach((p) => {
     p.x = padX + (x1 > x0 ? (p.x - x0) / (x1 - x0) : .5) * (W - 2 * padX);
     p.y = top + (y1 > y0 ? (p.y - y0) / (y1 - y0) : .5) * (H - top - bottom);
@@ -441,6 +441,7 @@ function buildData() {
   const schema = S.schema || {labels: [], links: []};
   const box = $("dbox"), svg = $("dsvg");
   const W = Math.max(520, box.clientWidth), H = Math.max(300, box.clientHeight);
+  D.size = W + "x" + H;
   svg.setAttribute("viewBox", "0 0 " + W + " " + H);
   svg.replaceChildren();
   const defs = sv("defs");
@@ -921,6 +922,7 @@ async function play() {
 /* ================= the strip ================= */
 function stepLabel(s) {
   if (s.kind === "ask") return s.text;
+  if (s.label) return s.label;
   if (s.kind === "why") return "Why this answer";
   if (s.kind === "correct") return "The other reading was meant";
   if (s.kind === "change") return "The largest debtor pays";
@@ -1275,6 +1277,10 @@ async function poll() {
     if (!first && key !== schemaKey && !S.error) { const lit = [...D.nodes].filter(([, n]) => n.g.classList.contains("wrote")).map(([name]) => name); buildData(); lit.forEach((name) => { const n = D.nodes.get(name); if (n) n.g.classList.add("wrote"); }); }
     schemaKey = key;
     render(first);
+    if (first && S.schema) {  // the step list is filled in now; the data's box may have changed size
+      const box = $("dbox"), size = Math.max(520, box.clientWidth) + "x" + Math.max(300, box.clientHeight);
+      if (size !== D.size) buildData();
+    }
     S.events.forEach((e) => queue.push(e));
     cursor = S.next;
     play();

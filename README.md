@@ -153,7 +153,11 @@ values. `uv run shuttle try --dry-run` prints what would be used and calls nothi
 **Other data.** `uv run shuttle try --web --data ntsb` runs the same session on real public data:
 one year (2022) of the US NTSB aviation accident database, as published, with its coded
 column names (`ev_highest_injury`, `far_part`). It has five suggested steps and no
-correction or data-change step. `uv run shuttle try --web --store yours.rl --memory memory.rl` runs it
+correction or data-change step. `--data retail` is three months of a real UK gift
+wholesaler's invoices (UCI Online Retail II, cancellations kept as published), with all five
+kinds of step: "best-selling" read as units, then corrected to revenue; a conclusion about
+which big customers cancel most, flagged after a cancellation is recorded.
+`uv run shuttle try --web --store yours.rl --memory memory.rl` runs it
 on your own Relate store, opened read-only; only `memory.rl` is written. The page starts
 from an empty memory every time (the last one is moved to `<name>.previous.rl`); `--keep`
 goes on with the memory and the data copy of the last session, and the page then says
@@ -316,6 +320,6 @@ is in [bench/](bench/README.md); every command takes `--dry-run`, which prints t
 ## Licence and more
 
 Apache-2.0, the licence Relate uses ([LICENSE](LICENSE)). Synthetic demo data
-([data/README.md](data/README.md)). More:
+([data/README.md](data/README.md)). Online Retail II by Daqing Chen, UCI Machine Learning Repository (doi:10.24432/C5CG6D), CC BY 4.0. Subset converted to a graph by the shuttle project. More:
 [docs/reference.md](docs/reference.md) (every command, trust, limits, a second SQLite store),
 [docs/field-meanings.md](docs/field-meanings.md), [docs/demo-script.md](docs/demo-script.md).

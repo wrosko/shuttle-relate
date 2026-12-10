@@ -8,6 +8,7 @@ a new conversation with the model: what carries over is only what is in the memo
 
 from __future__ import annotations
 
+import datetime as dt
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ from typing import Any
 from shuttle.errors import ShuttleError
 from shuttle.graph import live
 from shuttle.providers.agent import AgentClient
-from shuttle.session import narrate
+from shuttle.session import narrate, prompts
 from shuttle.session.loop import run_exchange
 from shuttle.session.model import FROM_FINDING, FROM_MEMORY, Exchange, Step, Tour, TourStep
 from shuttle.session.prompts import CORRECTION, EARLIER
@@ -45,8 +46,13 @@ class Shell:
         budget_usd: float = 1.0,
         working_copy: bool = False,
         who: str = "agent-a",
+        today: dt.date | None = None,
     ):
         self.toolbox, self.client, self.tour, self.out = toolbox, client, tour, out
+        # the agent is told the date the session started (system clock), so "current" and
+        # "this year" mean now
+        self.today = today or dt.date.today()
+        self.system = prompts.system(self.today)
         self.budget_usd = budget_usd
         self.working_copy = working_copy
         self.who = tour.steps[0].who if tour and tour.steps and tour.steps[0].who else who
@@ -131,6 +137,7 @@ class Shell:
                 message=message,
                 on_event=self._show,
                 budget_left=lambda e: self.budget_usd - self.spent_usd - e.cost_usd,
+                system=self.system,
             )
         except ShuttleError:
             self.out("")
@@ -216,7 +223,7 @@ class Shell:
         elif kind == "answer":
             self.out("")
             self.out("       answer")
-            for line in narrate.wrap(payload):
+            for line in narrate.wrap(narrate.tidy(payload)):
                 self.out(f"{narrate.INDENT}{line}")
 
     # ------------------------------------------------------------------ commands

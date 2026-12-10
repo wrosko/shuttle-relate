@@ -157,7 +157,7 @@ def finding_lines(finding: Mapping[str, Any], full: bool = True) -> list[str]:
     by = str(finding.get("by") or "an agent").removeprefix("agent:")
     out = wrap(f'"{finding.get("title", "")}", written by {by}')
     if full:
-        out += wrap(str(finding.get("text", "")))
+        out += wrap(tidy(str(finding.get("text", ""))))
     status = str(fresh.get("status", ""))
     if status:
         detail = f" ({fresh['detail']})" if fresh.get("detail") else ""
@@ -227,7 +227,11 @@ def step_lines(step: Step) -> tuple[str, str, list[str]]:
             line += f", {dead} of them led nowhere"
         if step.args.get("supersedes"):
             line += "; it replaces the earlier conclusion"
-        return (did, f'kept: "{data.get("title", "")}"', wrap(str(data.get("text", ""))) + [line])
+        return (
+            did,
+            f'kept: "{data.get("title", "")}"',
+            wrap(tidy(str(data.get("text", "")))) + [line],
+        )
     if step.tool == "recall":
         return (*_recall(data, bool(step.args.get("correct_with"))),)
     if step.tool == "why":
