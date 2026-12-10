@@ -244,6 +244,14 @@ class WebSession:
         return ""
 
     def _run(self, action: str, who: str, text: str) -> None:
+        try:
+            with narrate.unwrapped():  # the page wraps text itself
+                self._work(action, who, text)
+        finally:
+            with self._lock:
+                self.busy = False
+
+    def _work(self, action: str, who: str, text: str) -> None:
         shell = self.shell
         assert shell is not None
         label = text
@@ -277,8 +285,6 @@ class WebSession:
                 self._snapshot(label)
             except ShuttleError as error:
                 self.emit({"t": "error", "text": str(error)})
-            with self._lock:
-                self.busy = False
 
     def _snapshot(self, label: str) -> None:
         """What the memory holds now, kept so the page can show how it grew."""

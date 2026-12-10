@@ -7,10 +7,11 @@ unless a command needs them. Text taken from a store or a model is printed as da
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import textwrap
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from shuttle.graph.trace import Statement, headline
@@ -56,8 +57,25 @@ def table(columns: Sequence[str], rows: Sequence[Sequence[Any]], limit: int = RO
     return out
 
 
+_UNWRAPPED = False
+_NO_LIMIT = 1_000_000
+
+
+@contextlib.contextmanager
+def unwrapped() -> Iterator[None]:
+    """Inside, text and queries are not broken into lines: the page wraps them itself."""
+    global _UNWRAPPED
+    before, _UNWRAPPED = _UNWRAPPED, True
+    try:
+        yield
+    finally:
+        _UNWRAPPED = before
+
+
 def wrap(text: str, width: int = WIDTH - len(INDENT), hang: str = "") -> list[str]:
     """`text` in lines of at most `width`; lines after the first start with `hang`."""
+    if _UNWRAPPED:
+        width = _NO_LIMIT
     lines: list[str] = []
     for paragraph in str(text).splitlines() or [""]:
         lines += textwrap.wrap(
@@ -73,6 +91,8 @@ _PATTERN_JOINT = re.compile(r"(?<=[)\]])(?=<?-)")
 def wrap_query(query: str, width: int = WIDTH - len(INDENT)) -> list[str]:
     """A query in lines of at most `width`, broken at spaces and, inside a long path pattern,
     before the dash that follows a node or a relationship."""
+    if _UNWRAPPED:
+        return [" ".join(str(query).split())]
     text = _PATTERN_JOINT.sub(f" {_BREAK}", " ".join(str(query).split()))
     lines = textwrap.wrap(text, width, break_on_hyphens=False, break_long_words=False)
     return [line.replace(f" {_BREAK}", "").replace(_BREAK, "") for line in lines]
@@ -300,9 +320,10 @@ def _recall(data: Mapping[str, Any], corrected: bool) -> tuple[str, str, list[st
 
 
 def closing(exchange: Exchange, worked_out_s: float | None = None) -> str:
-    """The line under an exchange: how long, where the answer came from, what it cost."""
+    """The line under an exchange, in the order DESIGN.md gives the page's verdict line: where
+    the answer came from, how long it took, what it cost."""
     source = exchange.source
-    parts = [f"{exchange.seconds:.1f} s"]
+    parts: list[str] = []
     if exchange.failure:
         parts.append(f"stopped: {exchange.failure}")
     elif source == FROM_MEMORY:
@@ -314,6 +335,7 @@ def closing(exchange: Exchange, worked_out_s: float | None = None) -> str:
         parts.append("answered from a stored conclusion")
     elif source == WORKED_OUT:
         parts.append("worked out now")
+    parts.append(f"{exchange.seconds:.1f} s")
     parts.append(f"agent ${exchange.agent_usd:.4f} + memory judgments ${exchange.judgment_usd:.4f}")
     return " · ".join(parts)
 

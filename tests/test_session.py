@@ -1072,7 +1072,7 @@ def test_the_page_server_is_local_json_only_and_reports_a_failed_start(commits_p
     thread.start()
     try:
         status, body = call(server, "/")
-        assert status == 200 and b"shuttle: live session" in body and b"Things to try" in body
+        assert status == 200 and b"shuttle: live session" in body and b"Suggested steps" in body
         assert call(server, "/api/state", headers={"Host": "evil.example"})[0] == 403
         assert call(server, "/api/do", {"action": "ask"}, {"Content-Type": "text/plain"})[0] == 403
         json_type = {"Content-Type": "application/json"}
@@ -1177,3 +1177,43 @@ def test_the_page_hears_a_failure_mid_question_and_the_session_goes_on(commits_p
         )
     finally:
         session.close()
+
+
+def test_the_page_uses_the_colours_and_words_of_design_md():
+    """DESIGN.md at the repository root is the page's design document: its colour tokens are
+    the page's CSS variables, and the page says the fixed words it lists."""
+    import re
+    from pathlib import Path
+
+    from shuttle.session import web
+
+    design = (Path(__file__).parent.parent / "DESIGN.md").read_text()
+    front = design.split("---")[1]
+    colours = set(re.findall(r'"(#[0-9A-Fa-f]{6})"', front))
+    page = web.page().decode()
+    assert len(colours) >= 30 and not {c for c in colours if c not in page}
+    for heading in (
+        "## Overview",
+        "## Colors",
+        "## Typography",
+        "## Layout",
+        "## Elevation & Depth",
+        "## Shapes",
+        "## Motion & Micro-interaction",
+        "## Voice & Content Strategy",
+        "## Components",
+        "## Do's and Don'ts",
+    ):
+        assert design.count(f"\n{heading}\n") == 1  # the format's sections, each once
+    for words in ("Worked out now", "From memory", "From a stored conclusion", "Corrected"):
+        assert f'"{words}"' in design and f'"{words}"' in page
+    assert "http://" not in page.replace("http://www.w3.org/2000/svg", "")  # works offline
+    assert "https://" not in page and "prefers-color-scheme" not in page  # light by default
+
+
+def test_unwrapped_narration_is_one_line_per_paragraph_and_ends_with_the_block() -> None:
+    long = "word " * 80
+    assert len(narrate.wrap(long.strip())) > 1
+    with narrate.unwrapped():
+        assert len(narrate.wrap(long.strip())) == 1
+    assert len(narrate.wrap(long.strip())) > 1

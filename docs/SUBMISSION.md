@@ -129,7 +129,7 @@ uv sync && cp .env.example .env          # the two keys
 uv run shuttle try --web                 # the live session; all ten steps cost about $0.013
 uv run shuttle try --web --data ntsb     # the same on real public data (NTSB, 2022)
 uv run shuttle try                       # the same session in the terminal
-uv run pytest                            # 724 tests, no key, no network
+uv run pytest                            # 726 tests, no key, no network
 ```
 
 Without keys, a recording: `uv run shuttle demo setup && uv run shuttle demo run`, or

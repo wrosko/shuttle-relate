@@ -8,36 +8,54 @@ are in the [README](../README.md#run-it).
 
 ## The page
 
-One command starts a local server (`127.0.0.1` only, port 8766) and opens the page. From top
-to bottom it has:
+One command starts a local server (`127.0.0.1` only, port 8766) and opens the page. Its design
+rules are in [DESIGN.md](../DESIGN.md) at the repository root: three levels (the result, the
+work, the machinery), what each colour means, how numbers are written, the wording. From top
+to bottom the page has:
 
-- **What is in the data.** One sentence, the kinds of things with their counts, and, folded
-  away, how they connect. This is read from the store's schema when the session starts.
-- **Things to try, in order.** The suggested steps as buttons, grouped by what they show: a
-  question worked out for the first time; the same question in other words by another agent;
-  a word with two readings and one correction; an investigation kept as a conclusion; the
-  data changing under a stored conclusion. Only the next step can be clicked, because each
-  step uses what the earlier ones put in the memory.
-- **The answers.** One card per question. Each thing the agent does is a numbered line with
-  its time: what it asked the memory, the query, the first rows, what the memory kept. A step
-  that searched an index or followed a path in the memory graph says so, and its Relate
-  statement unfolds under it. The card ends with a coloured line: worked out now (amber),
-  answered from memory or from a stored conclusion (green), with the seconds it took, the
-  seconds the same question took when it was worked out, and the cost.
-- **What to click next**, under each answer: the next suggested step, "Why this answer", the
-  same question as another agent, and a box to say what is wrong with the stored query.
+- **The data.** One sentence, the kinds of things with their counts, and, folded away, how
+  they connect. This is read from the store's schema when the session starts.
+- **Suggested steps.** A row of numbered marks (done, next, later) under what each group of
+  steps shows: a question worked out for the first time; the same question in other words by
+  another agent; a word with two readings and one correction; an investigation kept as a
+  conclusion; the data changing under a stored conclusion. Under the row is the next step
+  only, with what to look for and the one dark button, "Run step N". Each step uses what the
+  earlier ones put in the memory, so they run in order.
+- **The questions.** One card per question. First the result: who asked, the question, a
+  verdict ("Worked out now", "From memory", "From a stored conclusion", "Corrected"), the
+  seconds it took (and, from memory, the seconds the same question took when it was worked
+  out), the cost, what the memory kept, and the answer. Then the work: one line for each
+  thing the agent did; the line the answer rests on is unfolded to show the query and the
+  first rows, and the others unfold on a click. Then "Relate statements (n)": one click shows
+  the statement behind each step that searched an index or followed a path, the number of
+  statements the memory graph ran for the question, and the split of the cost.
+- **What to click next**, at the bottom of the newest card: the next suggested step, "Why
+  this answer", the same question as another agent, and a box to say what is wrong with the
+  stored query.
+- **Earlier questions** fold to one line each (who, question, verdict, seconds, cost) when a
+  new one starts, and unfold on a click. After ten steps the page is a list of ten lines and
+  one open card.
 - **Your own question**: pick an agent, type, Ask.
-- **The memory**, in a panel that stays on the right: how many stored queries and conclusions
-  there are, each stored query with its state (served; corrected, not served; unverified, not
-  served) and who was answered from it, each conclusion (current, or replaced by a newer
-  one), and a list of what each question added.
+- **The memory**, in a panel that stays on the right: the number of stored queries and stored
+  conclusions, a small chart with one column per request (what the memory held after it), and
+  one line per stored query (served, corrected, unverified) and per conclusion (current,
+  replaced).
 
-"Why this answer" draws the path in the memory graph behind the last answer: the question,
-the answer, the stored query and who first wrote it, the judgments made for this answer, the
-evidence that lets the query be served, and the fields it reads. It is one Relate statement
-and no model call.
+"Why this answer" draws the path in the memory graph behind the last answer as a small
+diagram: question, answer and stored query in a row, joined by the relationships between
+them, with the judgments made for this answer, the evidence that lets the query be served
+and the fields it reads hanging from the stored query. It is one Relate statement and no
+model call.
+
+![Why this answer, as a path in the memory graph](img/live-why.jpg)
+
+A stored conclusion that no longer matches the data is marked "Changed", on the card and in
+the step that found it:
 
 ![A stored conclusion, flagged because the data changed after it was written](img/live-changed.jpg)
+
+The page is light by default; the button at the top right switches to a dark theme and the
+browser remembers the choice.
 
 The page is one HTML file with no build step (`src/shuttle/session/page.html`) served by
 `src/shuttle/session/web.py` from the standard library's HTTP server. It runs the same
@@ -135,7 +153,7 @@ Step 1, the memory is empty:
          
          Source: queries I wrote now, which I have saved to memory.
 
-   6.8 s · worked out now · agent $0.0018 + memory judgments $0.0001
+   worked out now · 6.8 s · agent $0.0018 + memory judgments $0.0001
    the memory graph ran 111 Relate statements for this, 137 ms in all
 ```
 
@@ -203,7 +221,7 @@ the stored query for "What is the overdue balance of the enterprise accounts?" i
          This answer comes from a query I wrote now and stored as a corrected template, which is
          now served, with the original query corrected to point to it.
 
-   7.3 s · worked out now · agent $0.0013 + memory judgments $0.0000
+   worked out now · 7.3 s · agent $0.0013 + memory judgments $0.0000
    the memory graph ran 131 Relate statements for this, 108 ms in all
 ```
 
@@ -250,7 +268,7 @@ step 10 of 10: The stored conclusion is flagged as changed instead of being repe
          rows; I've noted the refreshed conclusion.
          
          Source: queries I ran now, which supersede the stored finding by finance-agent.
-   11.8 s · worked out now · agent $0.0029 + memory judgments $0.0002
+   worked out now · 11.8 s · agent $0.0029 + memory judgments $0.0002
    the memory graph ran 182 Relate statements for this, 156 ms in all
 8 questions: $0.0140 (agent $0.0125 on claude-haiku-5-5, memory judgments $0.0015); the session stops at $1.00
 The memory is in data/live/company-memory.rl. /mcp in a session prints how to use it from Claude Code.
@@ -318,6 +336,18 @@ Before that, during development:
 | 2 | The ten steps, from a fresh memory | Done. Steps 2 and 5 from memory (3.8 s and 4.7 s against 7.3 s and 6.9 s); step 8 from the stored conclusion (4.3 s against 13.4 s). | $0.0124 |
 | 3 | Step 1; "Ask the same as finance-agent"; "Why this answer"; the other nine steps; `Which services had the most incidents?` typed as `ops-agent`; then a correction typed into the box under that answer | Done. The correction (`count only incidents of the highest severity`) replaced the stored query and recomputed the one answer that used it; the check of the new rows against the original question did not pass (p=0.09), so the page shows the new query as "unverified, not served". | $0.0164 (11 questions) |
 | 4 | `--data ntsb`: the five steps | Done. Step 2 from memory (3.8 s against 7.0 s); step 5 from the stored conclusion (4.9 s; the investigation took 26.2 s). | $0.0088 |
+
+After the page was redesigned to follow DESIGN.md (2026-12-09), it was driven in Chrome again
+with real keys, from the development tree:
+
+| Run | What was clicked | Result | Cost |
+| --- | --- | --- | --- |
+| 1 | Light theme: the ten steps, "Relate statements" unfolded after step 2 | Done. Steps 2 and 5 from memory (4.0 s and 3.9 s against 6.6 s and 8.0 s); step 8 from the stored conclusion (5.3 s against 13.1 s). | $0.0123 |
+| 2 | Dark theme (the button), the ten steps | Done, one reminder in step 7. Steps 2 and 5 from memory (4.5 s and 3.4 s against 7.2 s and 7.3 s). Step 8 came from the stored conclusion but took 21.6 s, longer than the 20.0 s the investigation took. | $0.0132 |
+| 3 | `--data ntsb`: the five steps, then a typed rewording as `another-agent`, then the correction box opened | Done. Step 2 and the typed rewording from memory (4.3 s and 4.0 s against 7.5 s); step 5 from the stored conclusion (4.7 s against 22.1 s). | $0.0085 |
+
+The failed starts (no key, a rejected key, the memory file open elsewhere) were looked at
+again in both themes, and the page at 1280 wide.
 
 Failed starts were checked on the page as well: no key, a rejected key, and the memory file
 open in another `shuttle try`. Each shows one line and nothing else (no key was checked again

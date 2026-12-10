@@ -21,23 +21,33 @@ uv run shuttle try --web                 # opens http://127.0.0.1:8766/
 ```
 
 `shuttle try --web` serves one page on your machine and opens it. The page says what is in
-the data (the kinds of things and how they connect) and lists ten suggested steps as buttons,
-so you do not have to know what to ask. Click a step and a real agent answers it through
-shuttle's tools. Each thing the agent does appears as it happens: what it asked the memory,
-what came back, the query it wrote, the rows, what the memory kept, with the time each took.
-The Relate statement behind a step is one click away. Nothing is recorded or scripted: the
-models are called each time, so wording and timings differ from run to run.
+the data (the kinds of things and how they connect) and offers ten suggested steps, one
+button at a time, so you do not have to know what to ask. Run a step and a real agent answers
+it through shuttle's tools. Nothing is recorded or scripted: the models are called each time,
+so wording and timings differ from run to run.
 
-![The page before the first click: what is in the data, the suggested steps, the empty memory](docs/img/live-start.jpg)
+![The page before the first click: the data, the suggested steps, the empty memory](docs/img/live-start.jpg)
 
-Every answer ends with a line that says whether it was worked out now or came from memory,
-how long it took, and what it cost. Under it are the next things to click: the next
-suggested step, "Why this answer" (the path in the memory graph from the answer to its stored
-query, its checks and its fields), the same question as another agent, and a box to say that
-the stored query is wrong. A panel on the right lists what the memory holds and how it grew
-with each question. You can type your own question at any time.
+Each question is one card. At the top: who asked, the question, whether the answer was
+worked out now or came from memory, how long it took and what it cost, then the answer. Under
+that, one line for each thing the agent did, with the query and rows of the one the answer
+rests on; the others unfold. "Relate statements" under the steps unfolds what the memory
+graph ran. Then the next things to click: the next step, "Why this answer", the same question
+as another agent, and a box to say that the stored query is wrong. When a new question
+starts, the earlier ones fold to one line each.
 
-![Another agent asks the same question and is answered from memory](docs/img/live-from-memory.jpg)
+![Another agent asks the same question in other words and is answered from memory](docs/img/live-from-memory.jpg)
+
+"Why this answer" draws the path in the memory graph from the answer to its stored query,
+the checks that let it be served and the fields it reads. The panel on the right shows what
+the memory holds after each request. You can type your own question at any time.
+
+![Why this answer: question, answer and stored query, with its judgments, evidence and fields](docs/img/live-why.jpg)
+
+The page is light by default, with a dark theme behind the button at the top right. Its
+design rules (what is shown first, how numbers are written, what each colour means, the
+wording) are in [DESIGN.md](DESIGN.md), which follows the
+[DESIGN.md format](https://github.com/google-labs-code/design.md).
 
 `uv run shuttle try` (without `--web`) is the same session in the terminal: Enter runs the
 next step, and the buttons are commands (`/why`, `/correct`, `/change`, `/memory`).
@@ -82,7 +92,7 @@ Step 2 of one run, as the terminal session prints it (the page shows the same li
          Lantern Freight Ridge owes the most on overdue invoices, 10698.8 across 2 invoices,
          followed by Nettle Holdings Summit at 8624.0 and Umber Energy Harbor at 5446.8. ...
 
-   5.4 s · answered from memory (working it out took 6.8 s) · agent $0.0005 + memory judgments $0.0002
+   answered from memory (working it out took 6.8 s) · 5.4 s · agent $0.0005 + memory judgments $0.0002
    the memory graph ran 101 Relate statements for this, 87 ms in all
 ```
 
@@ -257,7 +267,7 @@ note is a prompt to look, not a verdict. A correction puts another agent's readi
 it is not ground truth. Only 28 to 43% of reworded questions were answered from memory. All of this is
 one synthetic company plus one public dataset; no real users' questions were tested, and most rows are a single run.
 
-**Reproduce.** `uv run pytest` runs 724 tests with no key and no network. The agent benchmark
+**Reproduce.** `uv run pytest` runs 726 tests with no key and no network. The agent benchmark
 is in [bench/](bench/README.md); every command takes `--dry-run`, which prints the expected cost.
 
 ## What we learned
