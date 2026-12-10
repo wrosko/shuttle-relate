@@ -8,11 +8,9 @@ Hackathon.
 
 ![The first screen: three agents, a memory of 66 stored queries, and the company data it reads](docs/landing.png)
 
-## For judges
+## Try it
 
-shuttle keeps the queries agents work out in one Relate graph, each answer linked to the query
-and fields behind it. Agents reuse each other's queries, and a wrong stored query is corrected
-once, with every answer that used it listed and recomputed. Three commands, no key, only `uv`:
+Three commands, no key, only `uv`:
 
 ```sh
 git clone https://github.com/wrosko/shuttle && cd shuttle
@@ -23,14 +21,6 @@ uv run shuttle ui --demo                 # the same as pages: http://127.0.0.1:8
 
 You will see what three agents left behind after 225 asks (66 stored queries, recorded, not
 edited), one real mistake found and corrected across 5 answers, and a field rename caught.
-
-| Criterion | Where it is answered |
-| --- | --- |
-| Use of Relate, connected context | [Why a graph](#why-a-graph); [How shuttle uses Relate](#how-shuttle-uses-relate) (feature, use, file); 14 statements to paste: [docs/memory-queries.md](docs/memory-queries.md) |
-| Functionality | The commands above; [the six steps](#the-story-on-the-page-in-six-steps); [agents over MCP](#how-an-agent-uses-it-mcp-teach-mode); [findings](#findings-a-conclusion-and-the-steps-that-led-to-it) |
-| Usefulness | [Results](#results), including where it does not win; multi-step tasks: [docs/findings.md](docs/findings.md#what-was-measured) |
-| Documentation, reproducibility | [Reproduce](#results) (673 tests, no key); [bench/](bench/README.md); [docs/measurements.md](docs/measurements.md); [AI tools used](#ai-tools-used) |
-| Creativity | A correction is one relationship, a second reading is two hops away, a finding keeps its dead ends |
 
 ## Why a graph
 
