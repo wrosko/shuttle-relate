@@ -446,6 +446,29 @@ products bring in the most revenue?" came from memory in all 10 runs that reache
 with the first fix alone). After the date change the company tour (on path, $0.0130) and the
 NTSB tour (on path, $0.0076) were run once each as well.
 
+### Readings for one asker (`--tour readings`)
+
+On 2026-12-10, with real keys (`claude-haiku-5-5`, `google/gemini-decision-1`), from the
+development tree, each run from an empty memory:
+
+```sh
+uv run shuttle try --data company --fresh --tour readings --memory /tmp/m1.rl
+printf '/as ops-agent\nHow much do enterprise accounts have overdue?\nWhat is the total overdue amount for enterprise customers?\nOverdue balance, enterprise accounts?\n/as finance-agent\nHow much do enterprise accounts have overdue?\n/quit\n' \
+  | uv run shuttle try --data company --memory /tmp/m1.rl
+```
+
+| Run | Result | Cost |
+| --- | --- | --- |
+| 1 to 3 | The five steps. finance-agent picked the segment reading every time (8,624.00); ops-agent's `--for me` reading was the plan tier (11,950.40), with its one earlier answer recomputed. Step 4: ops-agent, from memory, "your reading: plan tier"; step 5: finance-agent, the same words, from memory, "everyone's reading: segment; 1 other (ops-agent) reads it as plan tier". | $0.0051, $0.0052, $0.0045 |
+| 2, 3, reworded | Three rewordings by ops-agent and one by finance-agent on each memory: all 8 from memory with the right reading (6 of 6 for ops-agent's reading). | $0.0027, $0.0027 |
+| company tour | The ten company steps once after the change: on the described path; step 6 corrected for everyone as before, both answers recomputed; step 10 flagged the conclusion as changed. | $0.0133 |
+
+Both figures match `uv run shuttle store query` on a fresh copy of the company data:
+`MATCH (c:Customer)--(:Subscription)-[:HAS_INVOICE]->(i:Invoice {status:'overdue'}) WHERE
+c.segment='Enterprise' RETURN sum(i.amount)` gives 8624.0, and with `c.plan_tier='enterprise'`
+11950.4. A rewording reaches the asker's reading only when the matcher first finds the stored
+query everyone gets; a wording it misses is worked out again as before.
+
 ### The page
 
 The page was driven in Chrome on 2026-12-09 with real keys. First, from a fresh clone of

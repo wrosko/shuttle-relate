@@ -569,6 +569,9 @@ class Answer:
     trust: str = ""
     trust_reasons: tuple[str, ...] = ()
     template_id: str = ""
+    # whose reading of the wording was served, when the stored query has other readings
+    # (`shuttle.readings.describe`); None when it has none
+    served_reading: dict[str, Any] | None = field(default=None, compare=False, hash=False)
 
 
 class RefusalReason(StrEnum):

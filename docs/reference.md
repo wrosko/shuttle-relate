@@ -168,6 +168,87 @@ old answers stay. The MCP tool `recall` does the same ([mcp.md](mcp.md)).
 The graph additions are additive: `FILTERS`, `CORRECTS`, `SchemaElement.value_set`,
 `SchemaElement.value_set_at` and `Template.filters_at`. Nothing that existed was changed.
 
+### Readings for one asker or one team
+
+A correction has a scope. `everyone` (the default) is the correction above. `me` keeps the old
+stored query for everyone else and records the corrector's own reading of the same words;
+`team` does the same for every member of a team. In the memory graph:
+
+```text
+(:Template)-[:ALTERNATIVE_TO {by, note, scope, at}]->(:Template)   another reading of the same words
+(:Agent)-[:READS_AS {by, note, at}]->(:Template)                   this asker's reading
+(:Team)-[:READS_AS {by, note, at}]->(:Template)                    this team's reading
+(:Agent)-[:MEMBER_OF {at}]->(:Team)
+```
+
+The stored queries joined by `ALTERNATIVE_TO` or `CORRECTS` (either direction) are one family
+of readings. Its default, everyone's reading, is a member that has not been corrected and is
+no alternative (or one that later corrected another for everyone). An alternative is never
+offered to the matcher on its own. When `ask` has matched a stored query, one statement
+(`LOOKUP` in `src/shuttle/graph/readings.py`) walks from the asker to the readings of that
+family:
+
+```cypher
+MATCH (m:Template {id: $template_id})-[:ALTERNATIVE_TO|CORRECTS*0..8]-(r:Template)
+WITH collect(DISTINCT r) AS family
+RETURN
+  COLLECT { MATCH (:Agent {name: $asker})-[c:READS_AS]->(:Template)
+                  <-[:CORRECTS*0..8]-(t:Template)
+            WHERE t IN family AND NOT EXISTS { (t)<-[:CORRECTS]-(:Template) }
+            RETURN t.id ORDER BY c.at DESC } AS yours,
+  COLLECT { MATCH (:Agent {name: $asker})-[:MEMBER_OF]->(g:Team)-[c:READS_AS]->(:Template)
+                  <-[:CORRECTS*0..8]-(t:Template)
+            WHERE t IN family AND NOT EXISTS { (t)<-[:CORRECTS]-(:Template) }
+            RETURN {team: g.name, id: t.id} ORDER BY c.at DESC } AS teams,
+  [t IN family WHERE (NOT EXISTS { (t)-[:ALTERNATIVE_TO]->(:Template) }
+                      OR EXISTS { (t)-[:CORRECTS]->(:Template) })
+                 AND NOT EXISTS { (t)<-[:CORRECTS]-(:Template) } | t.id] AS everyone,
+  COLLECT { MATCH (h)-[c:READS_AS]->(:Template)<-[:CORRECTS*0..8]-(t:Template)
+            WHERE (h:Agent OR h:Team) AND t IN family
+              AND NOT EXISTS { (t)<-[:CORRECTS]-(:Template) }
+            RETURN {holder: h.name, team: h:Team, id: t.id, at: c.at} ORDER BY c.at } AS held,
+  [t IN family | {id: t.id, question: t.canonical, at: t.at,
+                  alternative: EXISTS { (t)-[:ALTERNATIVE_TO]->(:Template) }
+                               AND NOT EXISTS { (t)-[:CORRECTS]->(:Template) },
+                  retired: EXISTS { (t)<-[:CORRECTS]-(:Template) }}] AS family,
+  COLLECT { MATCH (a:Template)-[x:ALTERNATIVE_TO]->(:Template) WHERE a IN family
+            RETURN {id: a.id, note: x.note, by: x.by} ORDER BY x.at } AS notes
+```
+
+`shuttle.readings.choose` serves the first of: the asker's newest reading (`yours`), their
+team's (`teams`), everyone's. A reading that is not servable by the trust rule, or that holds
+a literal for another question, or whose parameters the question's values do not fit, is
+passed over, and the answer says so in `reading_note`. The values the question was matched
+with carry over to the reading served (`carry_values`, as for recompute: the same field, or
+the same word on another field when the data holds it there); when they do not, its parameters
+are filled from the question as for any match, under the same value rules. A preference whose
+stored query is corrected later follows `CORRECTS` to the query that replaced it. A
+correction for `everyone` of an answer that was served from one asker's reading corrects the
+family's default; the asker keeps their reading.
+
+Every answer from a family with more than one reading carries `reading_for` (`"you"`,
+`"team:NAME"` or `"everyone"`), `reading_label` (a short label taken from the fields the
+reading compares and the others do not, else the fixed values that differ, else the note left
+with the correction), `readings` (each live reading: `template_id`, `reading`, `held_by`,
+`everyone`, `served`), `other_readings` (`template_id`, `reading`, `held_by`: other askers' and
+teams' readings that differ from the one served) and, when a preferred reading was passed
+over, `reading_note`. A family with one reading adds none of these keys, and a memory with no
+`ALTERNATIVE_TO` edge answers exactly as before. Recompute for `me` or `team` re-runs only
+that asker's (or the team's members') earlier answers of the old query; the others' answers
+are not marked.
+
+```sh
+uv run shuttle recall OLD_ID --correct-with NEW_ID --by ops-agent --for me --recompute \
+    --store data/company.rl --ledger data/memory.rl
+uv run shuttle recall OLD_ID --correct-with NEW_ID --by lead --for team --team ops ...
+uv run shuttle ask "What is the overdue balance for enterprise accounts?" --as ops-agent ...
+```
+
+In `shuttle try`: `/correct --for me TEXT` (also `--for team`, `--for everyone`), `/as
+NAME@TEAM`, `--team NAME`; `shuttle try --tour readings` runs the two-asker steps. Askers are
+named by `caller` (MCP), `--as` (CLI) or the session's agent name; an ask with no name gets
+everyone's reading. Asking across several stores (`target`) does not look up readings yet.
+
 ### Findings
 
 A conclusion an agent reached over several queries is kept with `note`: the text, who wrote
@@ -248,6 +329,7 @@ uv run shuttle blindspots --store data/company.rl --ledger data/memory.rl [--for
 uv run shuttle recall TEMPLATE_ID --ledger data/memory.rl [--json]   # every answer that rested on one stored query
 uv run shuttle recall TEMPLATE_ID --correct-with OTHER_ID --by me --recompute \
     --store data/company.rl --ledger data/memory.rl [--note TEXT] [--dry-run]   # correct it once, recompute
+    # [--for me|team|everyone] [--team NAME]: whose reading changes (see "Readings for one asker")
 uv run shuttle note "TEXT" --title "TITLE" --answer ANSWER_ID --caller me \
     --store data/company.rl --ledger data/memory.rl [--dry-run]   # keep a conclusion with the answers it rests on
 uv run shuttle find "QUESTION" --store data/company.rl --ledger data/memory.rl [--ruled-out] [--no-check]   # stored conclusions, with freshness
@@ -355,7 +437,10 @@ change to a prompt, a decision state or `data/demo/script.json`, record the demo
   and the note wording; `src/shuttle/graph/blindspots.py`: `FILTERS`, `value_set` and the note
   per answer; `src/shuttle/graph/weave.py`: the weave, recall, second-opinion, since-corrected
   and frontier statements and `link_correction`; `src/shuttle/recall.py`: report, opinions,
-  correct, recompute; `src/shuttle/cli_recall.py`: `recall` and `blindspots`.
+  correct, recompute; `src/shuttle/cli_recall.py`: `recall` and `blindspots`;
+  `src/shuttle/graph/readings.py`: the readings statements (`LOOKUP`, `ALTERNATIVE_TO`,
+  `READS_AS`, `MEMBER_OF`); `src/shuttle/readings.py`: whose reading to serve, labels,
+  `carry_values`.
 - `src/shuttle/demo/`: the synthetic data generator, `scenario.py` (the ten demo steps) and
   `recording.py` (replay, live, record); `cli_demo.py`: `demo run`, `demo record`, `doctor`;
   `memory.py`: the recorded memory of three agents and the tour over it.

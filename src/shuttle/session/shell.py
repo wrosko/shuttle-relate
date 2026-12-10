@@ -20,22 +20,25 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from shuttle import readings
 from shuttle.errors import ShuttleError
 from shuttle.graph import live
+from shuttle.graph import readings as held_readings
 from shuttle.providers.agent import AgentClient
 from shuttle.session import narrate, prompts
 from shuttle.session.loop import run_exchange
 from shuttle.session.model import FROM_FINDING, FROM_MEMORY, Exchange, Step, Tour, TourStep
-from shuttle.session.prompts import CORRECTION, EARLIER
+from shuttle.session.prompts import CORRECTION, CORRECTION_SCOPED, EARLIER
 from shuttle.session.toolbox import Toolbox
 from shuttle.session.tours import CHANGES
 
 HELP = """Type a question, or press Enter on an empty line for the next suggested step.
-  /as NAME        ask as another agent (a new conversation that shares only the memory)
+  /as NAME[@TEAM] ask as another agent (a new conversation that shares only the memory)
   /why            the path from the last answer to the stored query, its checks and its fields
   /relate [N]     the Relate statements behind step N of the last answer (default: the richest)
   /memory         what the memory holds now
   /correct TEXT   say what is wrong with the stored query behind the last answer
+  /correct --for me|team|everyone TEXT   whose reading changes (default: everyone)
   /change [CYPHER]  change the working copy of the data (no argument: the prepared change)
   /tour           the suggested steps        /cost   what this session has spent and its budget
   /mcp            how to use this same memory from Claude Code or another MCP client
@@ -67,6 +70,7 @@ class Shell:
         working_copy: bool = False,
         who: str = "agent-a",
         today: dt.date | None = None,
+        team: str = "",
     ):
         self.toolbox, self.client, self.tour, self.out = toolbox, client, tour, out
         # the agent is told the date the session started (system clock), so "current" and
@@ -76,7 +80,10 @@ class Shell:
         self.budget_usd = budget_usd
         self.working_copy = working_copy
         self.who = tour.steps[0].who if tour and tour.steps and tour.steps[0].who else who
+        if team:
+            self.join(self.who, team)
         self.exchanges: list[Exchange] = []
+        self.corrections: set[int] = set()  # the exchanges that made a scoped correction
         self.spent_usd = 0.0
         self.next_step = 0
         self.steps: list[Step] = []  # of the last answer or command, for /relate
@@ -151,6 +158,7 @@ class Shell:
             self.who = step.who or self.who
             self.ask(self.who, step.text)
         elif step.kind == "correct":
+            self.who = step.who if step.who and step.who != "you" else self.who
             self.do_correct(step.text, when=step.when)
         else:
             getattr(self, f"do_{step.kind}")(step.text)
@@ -288,8 +296,18 @@ class Shell:
         if not name:
             self.out(f"asking as {self.who}; /as NAME changes it")
             return
-        self.who = name.split()[0]
-        self.out(f"asking as {self.who}: a new conversation; it shares only the memory")
+        who, _, team = name.split()[0].partition("@")
+        self.who = who or self.who
+        said = f"asking as {self.who}: a new conversation; it shares only the memory"
+        if team:
+            self.join(self.who, team)
+            said += f" (and team {team}'s readings)"
+        self.out(said)
+
+    def join(self, who: str, team: str) -> None:
+        """Record in the memory that an agent belongs to a team: the team's readings of a
+        wording are then served to it after its own."""
+        held_readings.join_team(self.toolbox.ledger.conn, who, team)
 
     def do_tour(self, _: str = "") -> None:
         steps = self.tour.steps if self.tour else ()
@@ -389,7 +407,15 @@ class Shell:
                     self.out(line)
         self.out("  The memory was not told. Ask again and see what it does with what it stored.")
 
-    def do_correct(self, wrong: str = "", when: tuple[tuple[str, str], ...] = ()) -> None:
+    def do_correct(
+        self, wrong: str = "", when: tuple[tuple[str, str], ...] = (), scope: str = ""
+    ) -> None:
+        try:
+            given, team, wrong = readings.scope_of(wrong)
+        except ValueError as error:
+            self.out(f"shuttle: {error}")
+            return
+        scope = scope or given
         last = self._last_answered(stored=True)
         if last is None:
             self.out(
@@ -404,17 +430,49 @@ class Shell:
             self.out("Say what is wrong with it: /correct TEXT")
             return
         self.out("")
+        if scope == readings.EVERYONE:
+            for line in narrate.wrap(
+                f'the stored query for "{question}" is said to be wrong: {wrong}',
+                narrate.WIDTH,
+                "  ",
+            ):
+                self.out(line)
+            self.ask(
+                "you",
+                f"Correct the stored query: {wrong}",
+                message=CORRECTION.format(
+                    template_id=last.template_id, question=question, query=query, wrong=wrong
+                ),
+            )
+            return
+        # a reading for one asker (or their team): the asker makes it, so it is theirs
+        whose = self.who if scope == "me" else f"team {team or 'of ' + self.who}"
         for line in narrate.wrap(
-            f'the stored query for "{question}" is said to be wrong: {wrong}', narrate.WIDTH, "  "
+            f'{self.who} reads "{question}" differently: {wrong}. The stored query stays '
+            f"everyone else's; this reading is kept for {whose} only.",
+            narrate.WIDTH,
+            "  ",
         ):
             self.out(line)
-        self.ask(
-            "you",
-            f"Correct the stored query: {wrong}",
-            message=CORRECTION.format(
-                template_id=last.template_id, question=question, query=query, wrong=wrong
-            ),
-        )
+        pinned = {"scope": scope, **({"team": team} if team else {})}
+        self.toolbox.pinned["recall"] = pinned
+        try:
+            self.ask(
+                self.who,
+                f"For {whose}: {wrong}",
+                message=CORRECTION_SCOPED.format(
+                    template_id=last.template_id,
+                    question=question,
+                    query=query,
+                    wrong=wrong,
+                    scope=scope,
+                    whose=whose,
+                ),  # fmt: skip
+            )
+        finally:
+            self.toolbox.pinned.pop("recall", None)
+        if self.exchanges:
+            self.corrections.add(id(self.exchanges[-1]))
 
     def do_mcp(self, _: str = "") -> None:
         root = Path.cwd()
@@ -431,6 +489,8 @@ class Shell:
 
     def _last_answered(self, stored: bool = False) -> Exchange | None:
         for exchange in reversed(self.exchanges):
+            if id(exchange) in self.corrections:  # a correction is not an answer to correct
+                continue
             if stored and exchange.template_id and exchange.who != "you":
                 return exchange
             if not stored and exchange.answer_id:

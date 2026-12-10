@@ -14,6 +14,7 @@ import textwrap
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
+from shuttle import readings
 from shuttle.graph.trace import Statement, headline
 from shuttle.session.model import (
     FROM_FINDING,
@@ -368,6 +369,8 @@ def _ask(data: Mapping[str, Any]) -> tuple[str, str, list[str]]:
                     "an agent teaches it again"
                 )
             detail += wrap(f"trust {data.get('trust', '')}: {why}")
+        if data.get("reading_for"):  # the words have several readings: whose this is
+            detail += wrap(readings.said(data))
         detail += query_lines(data.get("query", ""), data.get("params"))
         columns, notes = served_columns(data)
         detail += notes + table(columns, data.get("rows") or [])
@@ -415,7 +418,11 @@ def _recall(data: Mapping[str, Any], corrected: bool) -> tuple[str, str, list[st
     marked = (data.get("corrected") or {}).get("answers", len(served))
     outcome = f"{_count(int(marked), 'answer')} marked, {len(done)} recomputed, none deleted"
     correction = data.get("corrected") or {}
-    if correction.get("served"):  # approved by whoever corrected, whatever a check said before
+    scoped = (correction.get("scope") or "everyone") != "everyone"
+    if correction.get("served") and scoped:
+        whose = correction.get("by") if correction.get("scope") == "me" else "the team"
+        detail += wrap(f"from now on these words are served to {whose} with this query")
+    elif correction.get("served"):  # approved by whoever corrected, whatever a check said before
         detail += wrap(
             f"the correcting query is served from now on: {correction.get('by') or 'a person'} "
             "approved it by making the correction"
@@ -444,6 +451,14 @@ def _recall(data: Mapping[str, Any], corrected: bool) -> tuple[str, str, list[st
             f'a stored conclusion rests on it: "{finding.get("title", "")}"'
             + (f" ({FRESHNESS.get(fresh, fresh)})" if fresh else "")
         )
+    scope = correction.get("scope") or "everyone"
+    if scope != "everyone":
+        whose = correction.get("by") if scope == "me" else f"team {correction.get('team')}"
+        outcome = (
+            f"{_count(int(marked), 'answer')} of {whose} marked, {len(done)} recomputed; "
+            "the stored query stays everyone else's"
+        )
+        return (f"kept a reading of these words for {whose} only", outcome, detail)
     return ("corrected the stored query once, for every agent", outcome, detail)
 
 
@@ -459,6 +474,9 @@ def closing(exchange: Exchange, worked_out_s: float | None = None) -> str:
             "answered from memory"
             + (f" (working it out took {worked_out_s:.1f} s)" if worked_out_s else "")
         )
+        served = exchange.last("ask", "answered")
+        if served and (served.data or {}).get("reading_for"):
+            parts.append(_whose_reading(served.data or {}))
     elif source == FROM_FINDING:
         parts.append("answered from a stored conclusion")
     elif source == REFUSED:
@@ -468,6 +486,11 @@ def closing(exchange: Exchange, worked_out_s: float | None = None) -> str:
     parts.append(f"{exchange.seconds:.1f} s")
     parts.append(f"agent ${exchange.agent_usd:.4f} + memory judgments ${exchange.judgment_usd:.4f}")
     return " · ".join(parts)
+
+
+def _whose_reading(data: Mapping[str, Any]) -> str:
+    """ "your reading: segment", "team ops's reading: ...", "everyone's reading: plan tier"."""
+    return readings.said({k: v for k, v in data.items() if k != "other_readings"})
 
 
 def why_lines(data: Mapping[str, Any]) -> list[str]:

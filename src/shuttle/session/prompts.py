@@ -66,6 +66,21 @@ Do this, in order:
 3. Call `recall` with template_id "{template_id}", correct_with set to the template_id that `remember` returned, recompute true, and a one-line note saying what was wrong.
 Then say in at most three sentences what changed in the query and how many earlier answers were marked and recomputed. Do not call `ask` or `find` for this."""
 
+# The same, when the person says the stored query reads the words wrongly only for them (or
+# their team): the stored query stays everyone else's.
+CORRECTION_SCOPED = """You read a stored query's words differently from everyone else, and want your own reading kept for {whose}.
+
+Stored query id: {template_id}
+It was stored for the question: {question}
+Its text: {query}
+How {whose} reads it, in the person's words: {wrong}
+
+Do this, in order:
+1. Write the query for this reading and call `run` with it, passing the question above as `question`.
+2. Call `remember` with that run's answer_id.
+3. Call `recall` with template_id "{template_id}", correct_with set to the template_id that `remember` returned, scope "{scope}", recompute true, and a one-line note saying how this reading differs.
+Then say in at most three sentences what this reading changes and how many of your earlier answers were recomputed. The stored query stays everyone else's. Never quote an id. Do not call `ask` or `find` for this."""
+
 EARLIER = """Earlier in this session (for follow-ups only):
 You were asked: {question}
 You answered: {answer}

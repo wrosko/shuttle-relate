@@ -58,7 +58,11 @@ def ask(args: argparse.Namespace) -> None:
     from shuttle import cli
 
     _settings, graph, ledger, provider, ask_settings = _open(args, write=True)
-    outcome = teach.ask(args.question, graph, ledger, provider, ask_settings)
+    outcome = teach.ask(
+        args.question, graph, ledger, provider, ask_settings,
+        asker=getattr(args, "asker", ""),
+    )  # fmt: skip
+    cli.asked_by(ledger, outcome, getattr(args, "asker", ""))
     if isinstance(outcome, teach.Miss):
         from shuttle import findings
 

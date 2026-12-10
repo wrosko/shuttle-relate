@@ -20,14 +20,16 @@ from typing import Any
 
 import relate
 
-from shuttle import blindspot
+from shuttle import blindspot, readings
 from shuttle.contracts import EVIDENCE_CORRECTION, Answer, TemplateRecord
 from shuttle.errors import ShuttleError
 from shuttle.graph import blindspots, weave
+from shuttle.graph import readings as held
 from shuttle.graph.ledger import Ledger
 from shuttle.graph.registry import TemplateStore
 from shuttle.graph.store import Connection
 from shuttle.pipeline import AskSettings, Graph, serve_template
+from shuttle.readings import carry_values
 from shuttle.registry.match import RegistrySettings, template_trust
 from shuttle.registry.register import register_template
 from shuttle.trust import at_least
@@ -320,17 +322,42 @@ def correct(
     question: str = "",
     note: str = "",
     dry_run: bool = False,
+    scope: str = readings.EVERYONE,
+    team: str = "",
 ) -> dict[str, Any]:
     """Correct a stored query: with another stored query (`new_id`, for example its second
     opinion) or with a query a person wrote (`cypher`, checked read-only and run once). `by`
     names who corrects; their name is the approval of the correcting query, as for any
-    approval. The old query is kept, gets "correction" evidence and is no longer served.
+    approval.
+
+    `scope` says whose reading changes. "everyone": the old query is kept, gets "correction"
+    evidence and is no longer served; when it was one asker's reading (an alternative), the
+    family's default is what is corrected. "me" (the asker `by`) or "team" (`team`, else the
+    team `by` joined last): the old query stays everyone else's and nothing is retired; the
+    correcting query is recorded as another reading of the same words (`ALTERNATIVE_TO`) and
+    `by` (or the team) as reading them that way (`READS_AS`). `readers` lists whose earlier
+    answers a recompute re-runs (None: everyone's).
     Dry run: says what would happen and writes nothing."""
     if not by:
         raise ShuttleError("a correction must say who makes it (--by)")
     if bool(new_id) == bool(cypher):
         raise ShuttleError("give the correcting stored query's id or a query text, not both")
+    if scope not in readings.SCOPES:
+        raise ShuttleError(f"scope is one of {', '.join(readings.SCOPES)}, not {scope!r}")
     old = find_template(ledger.conn, old_id)
+    if scope == readings.EVERYONE and old.id in held.alternatives(ledger.conn):
+        # one asker's reading was served: "everyone" replaces everyone's reading
+        heads = held.lookup(ledger.conn, old.id, "")["everyone"]
+        if heads:
+            old = find_template(ledger.conn, heads[0])
+    readers: list[str] | None = None
+    if scope == "me":
+        readers = [by]
+    elif scope == "team":
+        team = team or next(iter(held.teams_of(ledger.conn, by)), "")
+        if not team:
+            raise ShuttleError(f"{by} belongs to no team: name one (--team) or use --for me")
+        readers = sorted(set(held.members(ledger.conn, team)) | {by})
     store = TemplateStore(ledger.conn, read_only=dry_run)
     if new_id:
         new = find_template(ledger.conn, new_id)
@@ -345,77 +372,31 @@ def correct(
             reading=f'Corrects the stored query for "{old.canonical_question}"',
         )  # fmt: skip
     reach = weave.recall(ledger.conn, old.id)
+    if readers is not None:
+        reach = [row for row in reach if set(row["agents"]) & set(readers)]
     out = {"old": old.id, "new": new.id, "by": by, "answers": len(reach), "dry_run": dry_run,
-           "agents": sorted({n for row in reach for n in row["agents"]})}  # fmt: skip
+           "agents": sorted({n for row in reach for n in row["agents"]}), "scope": scope,
+           "team": team if scope == "team" else "", "readers": readers}  # fmt: skip
     if dry_run:
         return out
     if new_id and not any(e.kind == "approval" and e.by == by for e in new.evidence):
         store.approve(new.id, by=by, note=f"chosen to correct {old.id}")
-    store.add_evidence(
-        old.id, EVIDENCE_CORRECTION, by=by,
-        note=f"{CORRECTED_NOTE} {new.id}" + (f": {note}" if note else ""),
-    )  # fmt: skip
-    weave.link_correction(ledger.conn, new.id, old.id, by=by, note=note)
+    if scope == readings.EVERYONE:
+        store.add_evidence(
+            old.id, EVIDENCE_CORRECTION, by=by,
+            note=f"{CORRECTED_NOTE} {new.id}" + (f": {note}" if note else ""),
+        )  # fmt: skip
+        weave.link_correction(ledger.conn, new.id, old.id, by=by, note=note)
+    else:
+        held.link_alternative(ledger.conn, new.id, old.id, by=by, note=note, scope=scope)
+        held.prefer(ledger.conn, new.id, by=by, note=note,
+                    **({"agent": by} if scope == "me" else {"team": team}))  # fmt: skip
     if graph.schema.target.kind == "relate":
         blindspots.record(ledger.conn, graph.handle, graph.name, template_id=new.id)
     settings = RegistrySettings()  # is the correcting query served now? (the narration says)
     trust = template_trust(store.get(new.id), graph.schema, settings)
     out["served"] = at_least(trust.level, settings.min_trust)
     return out
-
-
-def carry_values(
-    old: TemplateRecord,
-    new: TemplateRecord,
-    params: Mapping[str, Any],
-    present: Mapping[str, Sequence[str]] | None = None,
-) -> tuple[dict[str, Any] | None, str]:
-    """The values for `new` from the values an answer of `old` was asked with: each parameter
-    of `new` takes the value of the one parameter of `old` compared with the same field (the
-    same name wins when several are); failing that, the one old value that is a value of the
-    new parameter's field (`present`: field name to its values), for a correction that moves
-    a word to another field. A fixed parameter keeps its own value. Returns (values,
-    note): the note says where `new` compares with another operator than `old` did. (None,
-    why) when a value is missing: then nothing is recomputed without asking again. Pure."""
-    out: dict[str, Any] = {}
-    notes = []
-    for spec in new.parameters:
-        if spec.fixed:
-            out[spec.name] = spec.example
-            continue
-        twins = [
-            p
-            for p in old.parameters
-            if spec.owner and (p.owner, p.property) == (spec.owner, spec.property)
-        ]
-        named = [p for p in twins if p.name == spec.name]
-        twin = named[0] if named else twins[0] if len(twins) == 1 else None
-        if twin is None and spec.owner:
-            # the same word on another field: the one old value that is a value of this field
-            there = {
-                str(v).casefold(): v
-                for v in (present or {}).get(f"{spec.owner}.{spec.property}", ())
-            }
-            moved = [
-                p for p in old.parameters
-                if p.name in params and str(params[p.name]).casefold() in there
-                and not any((n.owner, n.property) == (p.owner, p.property)
-                            for n in new.parameters)
-            ]  # fmt: skip
-            if len(moved) == 1:
-                out[spec.name] = there[str(params[moved[0].name]).casefold()]
-                notes.append(
-                    f'"{params[moved[0].name]}" read as {spec.owner}.{spec.property}, not '
-                    f"{moved[0].owner}.{moved[0].property}"
-                )
-                continue
-        if twin is None or twin.name not in params:
-            where = f"{spec.owner}.{spec.property}" if spec.owner else "not a comparison"
-            return None, f"no stored value for ${spec.name} ({where})"
-        out[spec.name] = params[twin.name]
-        if twin.operator != spec.operator:
-            notes.append(f"{spec.owner}.{spec.property} {twin.operator} became {spec.operator}")
-    return out, "; ".join(notes)
 
 
 def recompute(
@@ -425,22 +406,34 @@ def recompute(
     settings: AskSettings | None = None,
     *,
     dry_run: bool = False,
+    new_id: str = "",
+    agents: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Re-run the correcting query for every answer that rested on a corrected stored query
     and has not been recomputed, with the values that answer was asked with. Each new answer
     is recorded and linked to the old one (`RECOMPILED_FROM`). No model call: an answer whose
-    values cannot be carried over is listed as skipped, with why. Dry run writes nothing."""
+    values cannot be carried over is listed as skipped, with why. Dry run writes nothing.
+
+    For a correction scoped to one asker or team, `new_id` names their reading and `agents`
+    whose answers are re-run; the others' answers are left as they are."""
     old = find_template(ledger.conn, template_id)
-    links = weave.corrections(ledger.conn, old.id)["corrected_by"]
-    if not links:
-        raise ShuttleError(f"stored query {old.id} has not been corrected: nothing to recompute")
-    new = find_template(ledger.conn, links[-1]["id"])
+    if new_id:
+        new = find_template(ledger.conn, new_id)
+    else:
+        links = weave.corrections(ledger.conn, old.id)["corrected_by"]
+        if not links:
+            raise ShuttleError(
+                f"stored query {old.id} has not been corrected: nothing to recompute"
+            )
+        new = find_template(ledger.conn, links[-1]["id"])
     done, skipped, already = [], [], 0
     present = {
         row["name"]: row["present"] or ()
         for row in blindspots._run(ledger.conn, blindspots.FILTERS, id=new.id)
     }
     for row in weave.recall(ledger.conn, old.id):
+        if agents is not None and not set(row["agents"]) & set(agents):
+            continue
         if row["recomputed_as"]:
             already += 1
             continue

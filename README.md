@@ -91,6 +91,32 @@ fourteen of them, to paste into a Relate shell: [docs/memory-queries.md](docs/me
 | 9 | The largest debtor pays, in the session's working copy. The memory is not told. | "The data changes", "Changed", and who paid. |
 | 10 | support-agent asks the question from step 8. | "Conclusion out of date" in amber with what differed; the agent runs the steps again and stores a new conclusion. |
 
+## The same words, read two ways
+
+A correction can be for everyone (step 6) or for one asker. `/correct --for me TEXT` (or
+`recall` with `scope: "me"`) keeps the stored query for everyone else and adds the asker's own
+reading beside it: the new stored query points at the old one with `ALTERNATIVE_TO`, and the
+asker's `Agent` node points at the new one with `READS_AS`. Only that asker's earlier answers
+are run again. `--for team` does the same for a `Team` (`/as NAME@TEAM`). On `ask`, after the
+matcher picks a stored query, one statement walks from the asker to the reading they hold,
+then their team's, then everyone's (`LOOKUP` in `src/shuttle/graph/readings.py`, quoted in
+[docs/reference.md](docs/reference.md)). `uv run shuttle try --tour readings` runs it; two of
+its steps in the terminal:
+
+```text
+[ops-agent] What is the overdue balance for enterprise accounts?
+         your reading: plan tier; everyone else gets segment
+         2          4         11,950.40
+[finance-agent] What is the overdue balance for enterprise accounts?
+         everyone's reading: segment; 1 other (ops-agent) reads it as plan tier
+         1          1         8,624.00
+```
+
+The rows are accounts, overdue invoices and the overdue balance; both answers came from
+memory, with no query written. Which reading is everyone's depends on what the first agent
+picked (the segment, in all three of our runs). Rewordings by ops-agent reached its own
+reading in 6 of 6 tries; how it was run: [docs/live-demo.md](docs/live-demo.md).
+
 ## How shuttle uses Relate
 
 | Relate feature | What it does here | Where |
@@ -99,6 +125,7 @@ fourteen of them, to paste into a Relate shell: [docs/memory-queries.md](docs/me
 | Full-text, vector and graph search in one statement | `HYBRID`: a reworded question finds its stored query. In the default install the vector is a hashed bag of words; learned embeddings are an optional extra (`embed`). | `graph/retrieval.py` |
 | Quantified path patterns, `SHORTEST` | "Why this answer" is a path from an answer to its query, evidence and fields. Join routes in a miss brief are shortest paths over the schema. | `graph/provenance.py`, `graph/teach.py` |
 | Recall and correction along relationships | From a stored query to every answer and agent that used it. A correction adds a `CORRECTS` relationship in place of a delete; rerun answers point back by `RECOMPILED_FROM`; a refreshed conclusion `SUPERSEDES` the old one. | `graph/weave.py`, `graph/findings.py` |
+| Readings per asker | From the asker to their own reading, their team's, or everyone's, over the stored queries joined by `ALTERNATIVE_TO` and `CORRECTS`: one statement with variable-length paths and `COLLECT {}` subqueries. | `graph/readings.py` |
 | `COLLECT {}`, `COUNT {}`, `EXISTS {}` | The whole memory (agent, question, answer, stored query) as one statement; overlap between stored queries; what may be served. | `graph/weave.py`, `graph/teach.py`, `graph/retrieval.py` |
 | Schema procedures | `db.schema.*` loads the data's schema into the memory as nodes; snapshots are diffed to find a renamed field, and stored queries that read the old name stop being served. | `graph/schema.py`, `graph/drift.py` |
 | `classify` | Every statement an agent or model writes is classified before it runs; anything not read-only is refused. | `graph/store.py` |
@@ -130,7 +157,7 @@ embedders. Claude Code wrote the code, tests and documentation, and ran the meas
 
 ## Tests, licence, data
 
-`uv run pytest` prints "811 passed, 4 skipped" on a fresh clone, with no key and no network
+`uv run pytest` prints "830 passed, 4 skipped" on a fresh clone, with no key and no network
 (the 4 download weights or call models and are opt-in). The agent benchmark is in
 [bench/](bench/README.md). Every command and file: [docs/reference.md](docs/reference.md).
 

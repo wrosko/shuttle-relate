@@ -86,7 +86,19 @@ def register(commands: Any) -> None:
         "after that, so only the call running when it is reached can pass it",
     )
     command.add_argument("--as", dest="who", default="", help="the first agent's name")
-    command.add_argument("--tour", action="store_true", help="run every suggested step, then exit")
+    command.add_argument(
+        "--tour",
+        nargs="?",
+        const=True,
+        default=False,
+        metavar="NAME",
+        help="run every suggested step, then exit; with NAME, the steps of that tour instead "
+        "of the data set's own (readings: two askers, the same words, two readings; company "
+        "data)",
+    )
+    command.add_argument(
+        "--team", default="", help="the first agent's team (its team's readings are served to it)"
+    )
     command.add_argument(
         "--no-check", action="store_true", help="skip the two free key checks at the start"
     )
@@ -206,12 +218,17 @@ def _try(
     from shuttle.providers import build_provider
     from shuttle.session.shell import Shell, usd
     from shuttle.session.toolbox import Toolbox
-    from shuttle.session.tours import TOURS
+    from shuttle.session.tours import NAMED, TOURS
 
     settings = load_settings()
     store, memory, dump, name = _paths(args)
     store, memory = cli._relative(store), cli._relative(memory)
     tour = TOURS.get(name) if dump is not None else None
+    if isinstance(args.tour, str):
+        tour = NAMED.get(args.tour)
+        if tour is None or dump is None or tour.data != name:
+            known = ", ".join(f"{k} (--data {t.data})" for k, t in NAMED.items())
+            raise ConfigError(f"no tour {args.tour!r} for this data; tours: {known}")
     live_run = client is None
     if args.web and not args.dry_run:
         _web(args, settings, store, memory, dump, tour, client, provider_for, serve, out)
@@ -270,6 +287,7 @@ def _try(
             budget_usd=args.budget,
             working_copy=dump is not None,
             **({"who": args.who} if args.who else {}),
+            **({"team": args.team} if getattr(args, "team", "") else {}),
         )
         held = live.summary(toolbox.ledger.conn)
         stored = len(held["queries"]) + len(held["findings"])
@@ -369,6 +387,7 @@ def _web(
                 budget_usd=args.budget,
                 working_copy=dump is not None,
                 **({"who": args.who} if args.who else {}),
+                **({"team": args.team} if getattr(args, "team", "") else {}),
             )
 
         session.open(build)

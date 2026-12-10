@@ -25,13 +25,13 @@ the MCP client's own name from `initialize` is used when it gave one; otherwise 
 
 | Tool | Arguments | Returns | Use it when |
 | --- | --- | --- | --- |
-| `ask` | `question` (verbatim, as the user asked it), `caller` (optional id) | `answered` (rows, `reading`, `trust`, `path`, `reused`, `query`, `params`, `answer_id`, and `blind_spots` when there is a note, see below), `ambiguous` (`candidates`) or `refused` (`reason`, `detail`, `missing`) | You have a question about the data. Pass it exactly as asked: do not rephrase, add columns or split it; shuttle resolves names and readings itself. Check that `reading` is what the user meant. |
+| `ask` | `question` (verbatim, as the user asked it), `caller` (optional id) | `answered` (rows, `reading`, `trust`, `path`, `reused`, `query`, `params`, `answer_id`, `blind_spots` when there is a note, see below, and `reading_for`, `reading_label`, `readings`, `other_readings` when the words have more than one stored reading, see "Readings"), `ambiguous` (`candidates`) or `refused` (`reason`, `detail`, `missing`) | You have a question about the data. Pass it exactly as asked: do not rephrase, add columns or split it; shuttle resolves names and readings itself. Check that `reading` is what the user meant. |
 | `ask_compound` | `question`, `synthesize` (default false), `caller` (optional id) | `plan_id`, `steps` (each answered like `ask`), `complete`, `trust`, `model_calls`, `cost_usd` | The question has several parts: a comparison, an "and" question, or a second lookup about what the first found. Also verbatim. |
 | `resolve` | `answer_id`, `choice` ("1", "2" or "none"), `note`, `caller` (optional id) | The same object as `ask` | `ask` returned `ambiguous`: pick the candidate that matches your intent. |
 | `explain` | `answer_id` | Question, status, path, trust, reading, query, template, and every decision in order | An answer looks wrong, or you need a decision id. |
 | `why` | `answer_id` | Decisions with corrections, template, evidence, schema elements used, plans, `replaces` / `replaced_by` | You need everything an answer rests on. |
 | `correct` | `decision_id`, `choice`, `note`, `caller` (optional id) | New decision id, affected answer ids, `dependants` (templates reached, answers served from them, plans using those answers) and each recompiled answer | A decision from `explain` was wrong. Nothing is deleted; answers resting on it are recomputed. |
-| `recall` | `template_id` (an id or a unique start), `correct_with` (another stored query's id), `recompute`, `note`, `caller`, `dry_run` | Every answer that rested on one stored query, who got it, notes and second opinions; with `correct_with` and `recompute` also `corrected` and `recompute` (see below) | A stored query turns out wrong, or `ask` returned a `blind_spots` note you want to follow up. Correct it once and every agent's answers that rested on it are marked. |
+| `recall` | `template_id` (an id or a unique start), `correct_with` (another stored query's id), `recompute`, `note`, `caller`, `dry_run`, `scope` (`everyone` default, `me`, `team`), `team` | Every answer that rested on one stored query, who got it, notes and second opinions; with `correct_with` and `recompute` also `corrected` and `recompute` (see below) | A stored query turns out wrong, or `ask` returned a `blind_spots` note you want to follow up. Correct it once and every agent's answers that rested on it are marked. |
 | `schema` | none | Graph name, schema text, labels, relationship types | Browsing only: you do not need it before `ask`. |
 | `templates` | `element` (optional) | Stored templates, or, with a label, relationship type or `Owner.property`, the templates and answers that depend on it | You want the stored queries, or what a rename would break. |
 | `impact` | `element` | `element`, `templates`, `answers`, `plans`, `detail` reached by renaming or removing it | You are about to change the graph, or want the full reach including plans. |
@@ -84,6 +84,36 @@ query" by following the graph. With `recompute`, those answers are run again wit
 correcting query from the values already stored; an answer whose values cannot be carried over
 is listed under `skipped` with why. Nothing is deleted. `dry_run=true` reports what would
 happen and writes nothing.
+
+## Readings: one asker's, a team's, everyone's
+
+`scope` on `recall` says whose reading a correction changes. With `"me"` the old stored query
+stays everyone else's: the correcting one is kept as another reading of the same words
+(`ALTERNATIVE_TO`) and `caller` as reading them that way (`(:Agent)-[:READS_AS]->(:Template)`).
+`"team"` does the same for `team`, or for the team `caller` joined last. With `recompute`, only
+that asker's (or team's) earlier answers are run again.
+
+```json
+{"template_id": "3f9c2a", "correct_with": "b71e04", "scope": "me", "recompute": true,
+ "note": "for me, enterprise is the customer segment", "caller": "ops-agent"}
+```
+
+`corrected` then also has `scope`, `team` and `readers` (whose answers a recompute re-runs).
+After that, `ask` with `caller: "ops-agent"` serves ops-agent's reading, and any other caller
+gets the original, both from memory. One statement in the memory graph decides which: from the
+asker, to their own reading, to their team's, to everyone's, over the family of stored queries
+joined by `ALTERNATIVE_TO` or `CORRECTS` (quoted in [reference.md](reference.md), "Readings for
+one asker or one team"). Such an answer carries:
+
+| Key | Holds |
+| --- | --- |
+| `reading_for` | `"you"`, `"team:NAME"` or `"everyone"`: whose reading was served |
+| `reading_label` | a short label for it, such as `"segment"` or `"plan tier"` |
+| `readings` | every live reading of the words: `template_id`, `reading`, `held_by`, `everyone`, `served` |
+| `other_readings` | readings other askers or teams hold that differ from the one served: `template_id`, `reading`, `held_by` |
+| `reading_note` | only when the asker's own reading was passed over, and why |
+
+Words with one reading carry none of these keys.
 
 ## Teach mode: the calling agent writes the query
 

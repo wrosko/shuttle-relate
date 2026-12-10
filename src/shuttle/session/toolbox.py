@@ -63,6 +63,9 @@ class Toolbox:
         # data finishes
         self.on_data: Callable[[Statement, str], None] | None = None
         self.on_call: Callable[[str, dict[str, Any]], None] | None = None  # a tool call starts
+        # arguments the session sets on a tool whatever the agent passes ({tool: {arg: value}}):
+        # a correction for one asker pins `recall`'s scope
+        self.pinned: dict[str, dict[str, Any]] = {}
         self._tool = ""
         try:
             self.provider = provider_for(self.ledger)
@@ -122,6 +125,7 @@ class Toolbox:
         args = dict(args)
         if who and name in self._takes_caller:
             args["caller"] = who
+        args.update(self.pinned.get(name, {}))
         before = self.spend()
         self._traced.take()
         self._data.take()

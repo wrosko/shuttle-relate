@@ -65,11 +65,12 @@ next step, and there are commands for the rest. A correction in your own words
 | In the terminal session | Does |
 | --- | --- |
 | Enter | on an empty line: the next suggested step (`/tour` lists them); a line of only spaces does nothing |
-| `/as NAME` | ask as another agent: a new conversation that shares only the memory |
+| `/as NAME[@TEAM]` | ask as another agent: a new conversation that shares only the memory (with `@TEAM`, it also gets that team's readings) |
 | `/why` | the path from the last answer to its stored query, its checks and its fields |
 | `/relate [N]` | the Relate statements the memory ran for step N of the last answer, to read or paste into a Relate shell |
 | `/memory` | what the memory holds now: stored queries, who used them, stored conclusions |
 | `/correct TEXT` | say what is wrong with the stored query behind the last answer |
+| `/correct --for me TEXT` | keep your own reading of the words; everyone else keeps the stored query (`--for team`, `--for everyone`; see the README, "The same words, read two ways") |
 | `/change [CYPHER]` | change the working copy of the data (no argument: the largest debtor pays) |
 | `/cost`, `/mcp`, `/quit` | spend so far; how to use this memory from Claude Code; end |
 

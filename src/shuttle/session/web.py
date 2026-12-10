@@ -24,6 +24,7 @@ from importlib import resources
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from shuttle import readings
 from shuttle.errors import ShuttleError
 from shuttle.graph import live, records
 from shuttle.session import graphview, narrate
@@ -48,6 +49,9 @@ SHORT = {
     "A word with two readings, and one correction": "Correction",
     "An investigation kept as a conclusion": "Investigation",
     "The data changes under a stored conclusion": "Data changes",
+    "A word with two readings": "Two readings",
+    "A reading for one asker": "Your reading",
+    "Same words, two answers": "Same words",
 }
 LOCAL = ("127.0.0.1", "localhost")
 
@@ -179,9 +183,20 @@ def step_event(n: int, step: Step) -> dict[str, Any]:
         event["row_count"] = int(data.get("row_count", len(data["rows"])))
     event["lines"] = detail
     event["relate"] = relate_event(step)
+    if step.tool == "ask" and data.get("reading_for"):  # the words have several readings
+        event["readings"] = reading_event(data)
     if data.get("answer_id"):
         event["answer_id"] = str(data["answer_id"])
     return event
+
+
+def reading_event(data: dict[str, Any]) -> dict[str, Any]:
+    """Whose reading of the words an answer was served, for the page: `reading_for` ("you",
+    "team:NAME" or "everyone"), `reading_label` (its short label), `said` (the line the terminal
+    shows), `readings` (every live reading: template_id, reading, held_by, everyone, served)
+    and `other_readings` (reading, template_id, held_by: other askers' readings)."""
+    keys = ("reading_for", "reading_label", "readings", "other_readings", "reading_note")
+    return {k: data[k] for k in keys if k in data} | {"said": readings.said(data)}
 
 
 def figures(exchange: Exchange) -> dict[str, Any]:
@@ -287,6 +302,13 @@ def path_event(data: dict[str, Any]) -> dict[str, Any]:
         "relationships": [e["name"] for e in elements if e.get("kind") == "relationship"],
         "findings": [f.get("title", "") for f in data.get("findings") or []],
     }
+
+
+def _served_reading(exchange: Exchange) -> dict[str, Any] | None:
+    """`reading_event` of the answer an exchange was served from memory, or None."""
+    served = exchange.last("ask", "answered")
+    data = (served.data or {}) if served else {}
+    return reading_event(data) if data.get("reading_for") else None
 
 
 class WebShell(Shell):
@@ -514,6 +536,7 @@ class WebShell(Shell):
                 "shelf": self.shelf,
                 "rows_changed": self._rows_changed(exchange),
                 "answer_id": exchange.answer_id,
+                "readings": _served_reading(exchange),
             }
         )
 

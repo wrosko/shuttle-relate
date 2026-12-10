@@ -22,6 +22,7 @@ from shuttle import (
     cli_templates,
     cli_try,
     cli_ui,
+    readings,
     recall,
 )
 from shuttle.config import Settings, load_settings
@@ -108,6 +109,9 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--json", action="store_true", help="print the outcome as JSON")
     command.add_argument("--miss", choices=("teach", "writers"),
                          help="what a miss does (default: writers)")  # fmt: skip
+    command.add_argument("--as", dest="asker", default="",
+                         help="who asks: their own reading of the words, if they hold one, is "
+                         "served, and the answer is recorded as theirs")  # fmt: skip
     cli_targets.add_sql(command, target=True)
 
     command = add(commands, "resolve", _resolve, "choose a reading of an ambiguous question",
@@ -310,8 +314,19 @@ def _provider(settings: Settings, ledger: Ledger) -> Any:
 
 
 def _print_notes(data: Mapping[str, Any]) -> None:
+    if data.get("reading_for"):
+        print(readings.said(data))
     for note in data.get("blind_spots", ()):
         print(f"note: the stored query {note['note']}")
+
+
+def asked_by(ledger: Ledger, outcome: Any, asker: str) -> None:
+    """Record who an answer went to (`--as`), as the MCP server does with `caller`."""
+    answer_id = getattr(outcome, "answer_id", "")
+    if asker and answer_id and not ledger.read_only:
+        from shuttle.graph.teach import link_asker
+
+        link_asker(ledger.conn, answer_id, asker)
 
 
 def _print_outcome(outcome: Answer | Refusal | Ambiguous) -> None:
@@ -377,7 +392,11 @@ def _ask(args: argparse.Namespace) -> None:
         for record in shortlist:
             print(f"  {record.id}  {record.canonical_question}")
         return
-    outcome = ask(args.question, graph, ledger, _provider(settings, ledger), ask_settings)
+    outcome = ask(
+        args.question, graph, ledger, _provider(settings, ledger), ask_settings,
+        asker=args.asker,
+    )  # fmt: skip
+    asked_by(ledger, outcome, args.asker)
     noted = recall.annotate(ledger, graph, outcome_dict(outcome))
     if args.json:
         print(json.dumps(noted, ensure_ascii=False, default=str))

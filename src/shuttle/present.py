@@ -39,7 +39,7 @@ def outcome_dict(outcome: Answer | Refusal | Ambiguous) -> dict[str, Any]:
             ],
             "cost_usd": outcome.cost_usd,
         }
-    return {
+    out = {
         "status": "answered",
         "answer_id": outcome.answer_id,
         "path": outcome.path or str(outcome.query.source),
@@ -56,6 +56,9 @@ def outcome_dict(outcome: Answer | Refusal | Ambiguous) -> dict[str, Any]:
         "truncated": outcome.rows.truncated,
         "cost_usd": outcome.cost_usd,
     }
+    if outcome.served_reading:  # the stored query has other readings: whose was served
+        out.update(outcome.served_reading)
+    return out
 
 
 def template_dict(record: TemplateRecord) -> dict[str, Any]:

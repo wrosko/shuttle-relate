@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from shuttle import readings
 from shuttle.compare import rows_digest
 from shuttle.contracts import (
     EVIDENCE_CHECK_FAILED,
@@ -80,6 +81,7 @@ from shuttle.errors import (
 )
 from shuttle.grammar import GrammarSettings, compile_question
 from shuttle.graph import provenance
+from shuttle.graph import readings as held_readings
 from shuttle.graph.ledger import Ledger, timestamp
 from shuttle.graph.meanings import CHOSEN_STEP, NOT_CHOSEN_STEP, MeaningStore
 from shuttle.graph.registry import TemplateStore, caller_approver
@@ -311,8 +313,13 @@ def ask(
     recompiled_from: str | None = None,
     as_of: str = "",
     prior_decisions: tuple[str, ...] = (),
+    asker: str = "",
 ) -> Answer | Refusal | Ambiguous:
     """Answer a question of a graph, refuse with a reason, or return the readings to choose from.
+
+    `asker` names who asks. When the stored query the registry matched has other readings
+    (`shuttle.readings`), the asker's own reading is served, then their team's, then
+    everyone's; the answer says whose (`Answer.served_reading`).
 
     `prior_decisions` are ledger decisions made before this call that the outcome also rests on
     (the choice of this store among several: `shuttle.targets.router`).
@@ -345,6 +352,12 @@ def ask(
         settings_id = ledger.record_settings(settings_json(settings))
     declined: list[tuple[str, Declined]] = []
     templates = TemplateStore(ledger.conn, read_only=True).list(graph.name, as_of=as_of)
+    # another reading of a wording is served only through the asker's preference (below)
+    alternatives = held_readings.alternatives(ledger.conn)
+    by_id = {t.id: t for t in templates}
+    if alternatives:
+        templates = tuple(t for t in templates if t.id not in alternatives)
+    served_reading: dict[str, Any] | None = None
     repeats = settings.registry.exact_repeats and recompiled_from is None  # re-derive on recompile
     uses = ledger.template_uses(graph.name, as_of) if repeats else ()
     every = templates
@@ -396,6 +409,12 @@ def ask(
                 )  # fmt: skip
                 answerable = result.answerable
                 matched = result if isinstance(result, Matched) else None
+                if matched is not None and alternatives:
+                    matched, served_reading = readings.choose(
+                        ledger.conn, matched, asker, question, by_id, graph.schema,
+                        registry_settings, recorder.decide, ground,
+                    )  # fmt: skip
+                    result = matched
                 if matched is not None and matched.repeat:  # rests on what the earlier did
                     recorder.decision_ids.extend(matched.decision_ids)
                 outcome = result.query if isinstance(result, Matched) else result
@@ -479,6 +498,7 @@ def ask(
                 cost_usd=recorder.cost_usd,
                 latency_s=elapsed(),
                 **_standing(rung, matched, written),
+                served_reading=served_reading if matched is not None else None,
             )
             if not record:
                 return answer

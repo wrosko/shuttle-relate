@@ -314,6 +314,79 @@ RETAIL = Tour(
 
 TOURS = {tour.data: tour for tour in (COMPANY, NTSB, RETAIL)}
 
+# Two askers, the same words, two readings, both from memory: a reading kept for one asker
+# (`/correct --for me`) leaves everyone else's as it was. On the company data; run with
+# `shuttle try --tour readings`.
+ENTERPRISE = "What is the overdue balance for enterprise accounts?"
+READINGS = Tour(
+    data="company",
+    about=COMPANY.about,
+    steps=(
+        TourStep(
+            "ask",
+            "What is the overdue balance of the enterprise accounts?",
+            "finance-agent",
+            '"Enterprise" is a customer segment and also a plan tier in this data. The agent '
+            "picks one reading and teaches it.",
+            shows="A word with two readings",
+        ),
+        TourStep(
+            "ask",
+            ENTERPRISE,
+            "ops-agent",
+            "Another agent, other words: the stored reading, from memory.",
+            shows="A word with two readings",
+        ),
+        TourStep(
+            "correct",
+            "--for me",
+            who="ops-agent",
+            look_for="ops-agent means the other reading, for itself only. The stored query "
+            "stays everyone's; ops-agent's reading is kept beside it, tied to the same words.",
+            label="A reading for one asker",
+            when=(
+                (
+                    "plan_tier",
+                    "for me, enterprise means the customer segment (Customer.segment = "
+                    "'Enterprise'), not the plan tier",
+                ),
+                (
+                    "segment",
+                    "for me, enterprise means the plan tier (Customer.plan_tier = "
+                    "'enterprise'), not the customer segment",
+                ),
+            ),
+            shows="A reading for one asker",
+        ),
+        TourStep(
+            "ask",
+            ENTERPRISE,
+            "ops-agent",
+            "ops-agent asks again: its own reading, from memory.",
+            shows="Same words, two answers",
+        ),
+        TourStep(
+            "ask",
+            ENTERPRISE,
+            "finance-agent",
+            "finance-agent asks the same words: everyone's reading, from memory, and the "
+            "answer says one other asker reads them otherwise.",
+            shows="Same words, two answers",
+        ),
+    ),
+    title="the company's data: two readings",
+    edit=COMPANY.edit,
+    change=COMPANY.change,
+    more=COMPANY.more,
+    watch=(
+        ("A word with two readings", "One wording, one stored query."),
+        ("A reading for one asker", "A second reading, kept for one asker."),
+        ("Same words, two answers", "Each asker gets its own reading from memory."),
+    ),
+)
+# tours other than a data set's own, by name (`shuttle try --tour NAME`)
+NAMED = {"readings": READINGS}
+
 
 def _pay_largest_overdue(conn: Any) -> str:
     paid = demo_change.pay_largest_overdue(conn, date.today().isoformat())

@@ -125,15 +125,20 @@ def ask(
     provider: Provider,
     settings: AskSettings | None = None,
     teach: TeachSettings | None = None,
+    *,
+    asker: str = "",
 ) -> Answer | Refusal | Miss:
     """Answer from memory, refuse (the graph cannot answer), or hand the question back with a
-    brief. No writer model is called."""
+    brief. No writer model is called. `asker`: who asks, for their reading of a wording
+    (`shuttle.readings`)."""
     settings = settings or AskSettings()
     teach = teach or TeachSettings()
     started = time.perf_counter()
     graph = with_ledger_notes(graph, ledger)  # stored field meanings belong in the brief
     prepare(graph, ledger, provider)
-    outcome = pipeline_ask(question, graph, ledger, provider, ask_settings(settings, teach))
+    outcome = pipeline_ask(
+        question, graph, ledger, provider, ask_settings(settings, teach), asker=asker
+    )
     if isinstance(outcome, Answer):
         if outcome.reused and outcome.template_id and outcome.trust != LOW:
             _link(ledger, outcome.question, outcome.template_id)

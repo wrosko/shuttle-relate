@@ -107,7 +107,10 @@ ASK = (
     "several parts use `ask_compound`. On `ambiguous`, pick the candidate whose reading matches "
     "the intent and call `resolve` with its `choice`. Keep `answer_id` for `explain`. "
     + TRUST
-    + " Optional `caller`: your id."
+    + " Optional `caller`: your id. Some words have several stored readings (one asker's or "
+    "team's, and everyone's): then `reading_for` says whose was served (\"you\", "
+    '"team:NAME" or "everyone"), `reading_label` its short label, and `other_readings` who '
+    "reads the same words otherwise."
 )
 RESOLVE = (
     "Choose between the candidate readings of an ambiguous `ask`. `choice` is the candidate "
@@ -172,8 +175,12 @@ RECALL = (
     "when a stored query turns out wrong. With `correct_with` (another stored query's id, for "
     "example an opinion's) the query is corrected once for every agent: it stops being served, "
     "the other one is approved in your name (`caller`), and every answer that rested on it is "
-    "marked. With `recompute`, those answers are run again with the correcting query from the "
-    "values already stored: no model call. `dry_run` reports what would happen and writes "
+    'marked. `scope` says whose reading changes: "everyone" (the default, as above), "me" '
+    "(only `caller`: the old query stays everyone else's, the other one is kept as `caller`'s "
+    'reading of the same words) or "team" (`team`, or `caller`\'s team). With `recompute`, '
+    "those answers are run again with the correcting query from the values already stored "
+    '(for "me" or "team", only that asker\'s or team\'s answers): no model call. `dry_run` '
+    "reports what would happen and writes "
     "nothing. Nothing is deleted. `findings` lists the stored findings that rest on an answer "
     "of this query (`changed` says the query was corrected under them); after `recompute` "
     "each has `freshness`: whether its supporting rows are the same with the correcting query. "
@@ -409,17 +416,19 @@ def build_server(
     async def ask(
         question: str, target: str = "", caller: str = "", ctx: Context | None = None
     ) -> dict[str, Any]:
-        result = await _ask(question, target)
+        result = await _ask(question, target, caller.strip() or _client_name(ctx).strip())
         asked_as(caller, ctx, result)
         if result.get("store", graph.name) == graph.name:
             result = recall.annotate(ledger, graph, result)
         return result
 
-    async def _ask(question: str, target: str) -> dict[str, Any]:
+    async def _ask(question: str, target: str, asker: str = "") -> dict[str, Any]:
         if teaches and (target == graph.name or not (target or others)):
 
             def taught() -> dict[str, Any]:
-                outcome = teaching.ask(question, graph, ledger, provider, settings, teach)
+                outcome = teaching.ask(
+                    question, graph, ledger, provider, settings, teach, asker=asker
+                )
                 related = teaching.related(ledger, getattr(outcome, "template_id", ""), teach)
                 data = teaching.ask_dict(outcome, related)
                 if isinstance(outcome, teaching.Miss):  # conclusions stored on this subject
@@ -430,7 +439,9 @@ def build_server(
             return guarded(taught)
         if not others and not target:
             return guarded(
-                lambda: outcome_dict(pipeline_ask(question, graph, ledger, provider, settings))
+                lambda: outcome_dict(
+                    pipeline_ask(question, graph, ledger, provider, settings, asker=asker)
+                )
             )
 
         def run() -> dict[str, Any]:
@@ -585,19 +596,28 @@ def build_server(
         note: str = "",
         caller: str = "",
         dry_run: bool = False,
+        scope: str = "everyone",
+        team: str = "",
     ) -> dict[str, Any]:
         def run() -> dict[str, Any]:
             out: dict[str, Any] = {}
+            subject = template_id
             if correct_with:
                 out["corrected"] = recall.correct(
                     ledger, graph, template_id, by=caller or "anonymous", new_id=correct_with,
-                    note=note, dry_run=dry_run,
+                    note=note, dry_run=dry_run, scope=scope, team=team,
                 )  # fmt: skip
+                subject = out["corrected"]["old"]  # "everyone" corrects the family's default
+            elif scope != "everyone":
+                raise ShuttleError("a correction for one asker or team needs `correct_with`")
             if recompute and not (dry_run and correct_with):
+                scoped = out.get("corrected", {}).get("scope", "everyone") != "everyone"
                 out["recompute"] = recall.recompute(
-                    ledger, graph, template_id, settings, dry_run=dry_run
-                )
-            report = recall.report(ledger.conn, template_id)
+                    ledger, graph, subject, settings, dry_run=dry_run,
+                    new_id=out["corrected"]["new"] if scoped else "",
+                    agents=out["corrected"]["readers"] if scoped else None,
+                )  # fmt: skip
+            report = recall.report(ledger.conn, subject)
             # findings that rest on an answer of this stored query, by path; after a
             # recompute their queries are run again to say whose supporting rows changed
             checked = graph if recompute and not dry_run else None

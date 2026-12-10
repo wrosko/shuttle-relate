@@ -33,6 +33,15 @@ def register(commands: Any, add: Any) -> None:
     command.add_argument("--by", default="", help="who corrects (required to correct)")
     command.add_argument("--note", default="", help="why, kept with the correction")
     command.add_argument(
+        "--for",
+        dest="scope",
+        choices=("everyone", "me", "team"),
+        default="everyone",
+        help="whose reading changes: everyone (default: the old query is retired), me (only "
+        "--by: the old query stays everyone else's) or team (--team, or --by's team)",
+    )
+    command.add_argument("--team", default="", help="with --for team: the team")
+    command.add_argument(
         "--recompute",
         action="store_true",
         help="re-run the correcting query for every answer that rested on this one",
@@ -56,18 +65,24 @@ def _recall(args: argparse.Namespace) -> None:
     out: dict[str, Any] = {}
     try:
         graph = cli._graph(args) if writes else None
+        subject = args.template_id
         if args.correct_with or args.cypher:
             out["corrected"] = recall.correct(
                 ledger, graph, args.template_id, by=args.by, new_id=args.correct_with or "",
                 cypher=args.cypher or "", params=json.loads(args.params), note=args.note,
-                dry_run=args.dry_run,
+                dry_run=args.dry_run, scope=args.scope, team=args.team,
             )  # fmt: skip
+            subject = out["corrected"]["old"]
+        elif args.scope != "everyone":
+            raise ConfigError("--for me or --for team needs --correct-with or --cypher")
+        scoped = out.get("corrected", {}).get("readers")
         if args.recompute and not (args.dry_run and "corrected" in out):
             out["recompute"] = recall.recompute(
-                ledger, graph, args.template_id, cli._ask_settings(args, settings),
-                dry_run=args.dry_run,
+                ledger, graph, subject, cli._ask_settings(args, settings),
+                dry_run=args.dry_run, new_id=out["corrected"]["new"] if scoped else "",
+                agents=scoped,
             )  # fmt: skip
-        out["report"] = recall.report(ledger.conn, args.template_id)
+        out["report"] = recall.report(ledger.conn, subject)
         checked = graph if args.recompute and not args.dry_run else None
         resting = findings.resting_on_template(ledger, checked, out["report"]["id"])
         if resting:
@@ -82,8 +97,12 @@ def _recall(args: argparse.Namespace) -> None:
     if "corrected" in out:
         done = out["corrected"]
         verb = "would be corrected" if done["dry_run"] else "corrected"
-        print(f"{verb} by {done['by']} with stored query {done['new']}: "
-              f"{done['answers']} answers rested on it")  # fmt: skip
+        whose = {"me": f" for {done['by']} only", "team": f" for team {done['team']} only"}
+        print(f"{verb}{whose.get(done['scope'], '')} by {done['by']} with stored query "
+              f"{done['new']}: {done['answers']} answers rested on it")  # fmt: skip
+        if done["scope"] != "everyone":
+            print("  the old query stays everyone else's reading; the new one is kept as "
+                  "another reading of the same words")  # fmt: skip
     if "recompute" in out:
         for line in recompute_lines(out["recompute"]):
             print(line)
