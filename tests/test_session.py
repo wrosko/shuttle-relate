@@ -944,3 +944,236 @@ def test_agent_api_errors_become_one_line_that_says_what_to_do():
     assert "could not reach" in str(raised(anthropic.APIConnectionError(request=request)))
     with pytest.raises(ProviderError, match="rejected the key"):
         AnthropicAgent("u", client=_Sdk(status(anthropic.AuthenticationError, 401, "no"))).check()
+
+
+# ------------------------------------------------------------------------------- the page
+
+
+def web_session(commits_path, tmp_path, agent, tour=None):
+    from shuttle.session import web
+
+    session = web.WebSession(facts={"model": "scripted", "memory_path": "m.rl"})
+    session.open(
+        lambda emit: web.WebShell(
+            Toolbox(commits_path, tmp_path / "web.rl", lambda ledger: FakeProvider(decide)),
+            agent,
+            tour=tour,
+            emit=emit,
+        )
+    )
+    return session
+
+
+def wait(session):
+    import time
+
+    for _ in range(400):
+        if not session.state()["busy"]:
+            return session.state()
+        time.sleep(0.01)
+    raise AssertionError("the session stayed busy")
+
+
+def test_the_page_session_sends_the_same_steps_as_events(commits_path, tmp_path):
+    tour = Tour(
+        "commits",
+        "a test",
+        (
+            TourStep("ask", FILES, "agent-a", "worked out and taught", shows="First"),
+            TourStep("ask", PARAPHRASE, "agent-b", "from memory", shows="Again"),
+            TourStep("why", look_for="the path", shows="Again"),
+        ),
+        more=("How many commits?",),
+    )
+    agent = Agent(
+        *teach_files(),
+        [use("ask", question=PARAPHRASE), use("find", question=PARAPHRASE)],
+        [say("Two files.")],
+    )
+    session = web_session(commits_path, tmp_path, agent, tour)
+    try:
+        start = session.state()
+        assert start["error"] == "" and start["next_step"] == 0 and not start["busy"]
+        assert [s["shows"] for s in start["steps"]] == ["First", "Again", "Again"]
+        assert start["more"] == ["How many commits?"] and start["memory"]["queries"] == 0
+        assert start["memory_path"] == "m.rl" and not start["can_why"]
+        things = {t["name"]: t for t in start["shape"]["things"]}
+        assert "path" in things["File"]["fields"] and things["Commit"]["count"] > 0
+        assert {"from": "Author", "type": "AUTHORED", "to": "Commit"}.items() <= (
+            next(link for link in start["shape"]["links"] if link["type"] == "AUTHORED").items()
+        )
+
+        assert session.do("next") == ""
+        first = wait(session)
+        kinds = [e["t"] for e in first["events"]]
+        assert kinds == ["intro", "question", "step", "step", "step", "step", "answer", "closing"]
+        ran = first["events"][4]
+        assert ran["did"] == "wrote a query and ran it on the data" and ran["outcome"] == "2 rows"
+        assert ran["query"].startswith("MATCH (a:Author") and ran["rows"] == [
+            ["src/app.py"],
+            ["src/db.py"],
+        ]
+        assert ran["columns"] == ["path"] and ran["lines"] == []  # the query and rows are data
+        miss = first["events"][2]
+        assert "shortest path" in miss["relate"]["note"] and miss["relate"]["count"] > 0
+        assert any("SHORTEST" in line for line in miss["relate"]["lines"])
+        closing = first["events"][-1]
+        assert closing["source"] == WORKED_OUT and closing["can_why"] and closing["can_correct"]
+        assert first["memory"]["queries"] == 1 and first["memory"]["stored"][0]["state"] == "served"
+        assert [p["label"] for p in first["memory"]["grown"]] == ["", f"agent-a: {FILES}"]
+
+        # only what is new is sent again
+        assert session.state(after=first["next"])["events"] == []
+        session.do("next")
+        second = wait(session)
+        new = session.state(after=first["next"])["events"]
+        assert new[-1]["source"] == FROM_MEMORY and new[-1]["before"] is not None
+        served = next(e for e in new if e["t"] == "step" and e["tool"] == "ask")
+        assert served["row_count"] == 2 and served["lines"][0].startswith("The stored query for")
+        assert second["memory"]["stored"][0]["agents"] == ["agent-b"]
+
+        session.do("next")
+        third = wait(session)
+        why = session.state(after=second["next"])["events"][-1]
+        assert why["t"] == "why" and why["path"]["question"] == PARAPHRASE
+        assert why["path"]["stored"] and why["path"]["written_for"] == FILES
+        assert why["path"]["written_by"] == "agent-a" and "File.path" in why["path"]["fields"]
+        assert any("verified" in e for e in why["path"]["evidence"])
+        assert third["next_step"] == 3 and third["spent"] == pytest.approx(0.006)
+
+        # refusals are said, not queued
+        assert session.do("ask", "x", "  ") == "type a question first"
+        assert session.do("drop") == "unknown action 'drop'"
+    finally:
+        session.close()
+
+
+def test_the_page_server_is_local_json_only_and_reports_a_failed_start(commits_path, tmp_path):
+    import threading
+    import urllib.error
+    import urllib.request
+
+    from shuttle.session import web
+
+    def call(server, path, body=None, headers=None):
+        url = f"http://127.0.0.1:{server.server_address[1]}{path}"
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(url, data=data, headers=headers or {})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as reply:
+                return reply.status, reply.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read()
+
+    agent = Agent([say("I cannot tell.")], [{"type": "stop", "reason": "refusal"}])
+    session = web_session(commits_path, tmp_path, agent)
+    server = web.make_server(session, 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, body = call(server, "/")
+        assert status == 200 and b"shuttle: live session" in body and b"Things to try" in body
+        assert call(server, "/api/state", headers={"Host": "evil.example"})[0] == 403
+        assert call(server, "/api/do", {"action": "ask"}, {"Content-Type": "text/plain"})[0] == 403
+        json_type = {"Content-Type": "application/json"}
+        status, body = call(server, "/api/do", {"action": "ask", "text": ""}, json_type)
+        assert status == 409 and json.loads(body)["error"] == "type a question first"
+        assert (
+            call(server, "/api/do", {"action": "ask", "who": "me", "text": FILES}, json_type)[0]
+            == 202
+        )
+        state = wait(session)
+        assert state["who"] == "me" and state["events"][0] == {
+            "t": "question",
+            "who": "me",
+            "text": FILES,
+        }
+        assert state["events"][-1]["t"] == "closing"
+        # a model that declines is said on the page; the session goes on
+        session.do("ask", "me", FILES)
+        assert wait(session)["events"][-1]["failure"] == "the model declined to answer"
+        assert call(server, "/nothing")[0] == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+        session.close()
+
+    failed = web.WebSession(error="ANTHROPIC_API_KEY is not set. Copy .env.example to .env")
+    assert failed.state()["error"].startswith("ANTHROPIC_API_KEY is not set")
+    assert failed.do("next").startswith("ANTHROPIC_API_KEY is not set")
+    failed.close()
+    busy = web.WebSession()  # a store that cannot be opened is a failed start, said on the page
+    busy.open(lambda emit: connect(tmp_path / "absent.rl"))
+    assert "Relate store not found" in busy.state()["error"]
+    busy.close()
+
+
+def test_try_web_starts_the_page_or_says_on_it_why_not(commits_path, tmp_path, monkeypatch):
+    monkeypatch.setenv("SHUTTLE_ENV_FILE", "/dev/null")
+    for name in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    seen, printed = {}, []
+
+    def serve(server):
+        import urllib.request
+
+        url = f"http://127.0.0.1:{server.server_address[1]}/api/state"
+        import threading
+
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        with urllib.request.urlopen(url, timeout=5) as reply:
+            seen.update(json.loads(reply.read()))
+        server.shutdown()
+
+    argv = args_for(tmp_path, "--web", "--port", "0")
+    cli_try._try(
+        cli_try_args(argv),
+        client=Agent(),
+        provider_for=lambda ledger: FakeProvider(decide),
+        serve=serve,
+        out=printed.append,
+    )
+    assert seen["error"] == "" and seen["model"] == "claude-haiku-5-5" and not seen["working_copy"]
+    assert seen["memory"]["queries"] == 0 and seen["shape"]["things"]
+    assert printed[0].startswith("shuttle try: the live session is at http://127.0.0.1:")
+    # without keys the page is served and says what the terminal says
+    seen.clear(), printed.clear()
+    cli_try._try(cli_try_args(argv), serve=serve, out=printed.append)
+    assert seen["error"].startswith("ANTHROPIC_API_KEY is not set. Copy .env.example to .env")
+    assert printed[0] == f"shuttle: {seen['error']}" and "steps" not in seen
+
+
+def test_the_page_hears_a_failure_mid_question_and_the_session_goes_on(commits_path, tmp_path):
+    import threading
+
+    from shuttle.errors import ProviderError
+
+    gate = threading.Event()
+
+    def out_of_credit(messages):
+        gate.wait(5)
+        raise ProviderError("ANTHROPIC_API_KEY: the account is out of credit.")
+
+    agent = Agent(out_of_credit, *teach_files())
+    session = web_session(commits_path, tmp_path, agent)
+    try:
+        assert session.do("ask", "agent-a", FILES) == ""
+        # one question at a time: a second click while the agent works is refused, not queued
+        assert "still working" in session.do("ask", "agent-b", PARAPHRASE)
+        gate.set()
+        failed = wait(session)
+        errors = [e for e in failed["events"] if e["t"] == "error"]
+        assert [e["text"] for e in errors] == ["ANTHROPIC_API_KEY: the account is out of credit."]
+        assert failed["memory"]["queries"] == 0
+
+        assert session.do("ask", "agent-a", FILES) == ""  # the server and the memory go on
+        after = wait(session)
+        assert after["events"][-1]["t"] == "closing" and after["memory"]["queries"] == 1
+        assert session.do("change") == ""  # no working copy here: said in the stream, no write
+        said = wait(session)["events"][-1]
+        assert said["t"] == "text" and "only runs on the session's own copy" in " ".join(
+            said["lines"]
+        )
+    finally:
+        session.close()

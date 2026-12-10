@@ -120,8 +120,7 @@ class Shell:
         earlier = self.exchanges[-1] if self.exchanges else None
         if follow_up and not message and earlier and earlier.who == who and earlier.answer:
             message = EARLIER.format(question=earlier.question, answer=earlier.answer, now=question)
-        self.out("")
-        self.out(f"[{who}] {question}")
+        self.show_question(who, question)
         self.steps = []
         try:
             exchange = run_exchange(
@@ -144,15 +143,25 @@ class Shell:
         before = None
         if exchange.source == FROM_MEMORY:
             before = self.worked_out.get(exchange.template_id)
+        self.show_closing(exchange, before)
+
+    # ------------------------------------------------------------------ showing
+    # What a session prints. `shuttle try --web` overrides these to send the same things to a
+    # page as data.
+
+    def show_question(self, who: str, question: str) -> None:
+        self.out("")
+        self.out(f"[{who}] {question}")
+
+    def show_closing(self, exchange: Exchange, before: float | None) -> None:
         if exchange.failure:
             self.out(f"         no answer: {exchange.failure}")
-        found = exchange.last("find", "found")
-        findings = (found.data or {}).get("findings") or [] if found else []
-        if exchange.source == FROM_FINDING and not any(map(narrate.close_finding, findings)):
+        loose = self.loose_finding(exchange)
+        if loose:
             # shown in one line when it came back; the agent answered from it, so show it whole
             self.out("")
             self.out(f"{narrate.INDENT}the stored conclusion it answered from:")
-            for line in narrate.finding_lines(findings[0]) if findings else ():
+            for line in narrate.finding_lines(loose):
                 self.out(f"{narrate.INDENT}{line}")
         self.out("")
         self.out(f"   {narrate.closing(exchange, before)}")
@@ -163,6 +172,23 @@ class Shell:
                 f"   the memory graph ran {len(statements)} Relate statements for this, "
                 f"{ms:.0f} ms in all"
             )
+
+    @staticmethod
+    def loose_finding(exchange: Exchange) -> dict[str, Any] | None:
+        """The stored conclusion an answer came from when `find` matched it only loosely."""
+        found = exchange.last("find", "found")
+        findings = (found.data or {}).get("findings") or [] if found else []
+        if exchange.source != FROM_FINDING or any(map(narrate.close_finding, findings)):
+            return None
+        return findings[0] if findings else None
+
+    def show_why(self, step: Step) -> None:
+        self.out("")
+        self.out("why this answer: a path in the memory graph (no model call)")
+        for line in narrate.why_lines(step.data or {}):
+            self.out(f"  {line}")
+        for line in narrate.wrap(f"({narrate.relate_note(step.statements)}. /relate shows it.)"):
+            self.out(f"  {line}")
 
     def _show(self, event: tuple[str, Any]) -> None:
         kind, payload = event
@@ -237,12 +263,7 @@ class Shell:
         if step.error or step.data is None:
             self.out(f"shuttle: {step.text}")
             return
-        self.out("")
-        self.out("why this answer: a path in the memory graph (no model call)")
-        for line in narrate.why_lines(step.data):
-            self.out(f"  {line}")
-        for line in narrate.wrap(f"({narrate.relate_note(step.statements)}. /relate shows it.)"):
-            self.out(f"  {line}")
+        self.show_why(step)
 
     def do_relate(self, which: str = "") -> None:
         if not self.steps:

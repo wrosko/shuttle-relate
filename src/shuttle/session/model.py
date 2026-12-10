@@ -102,6 +102,7 @@ class TourStep:
     look_for: str = ""  # one line on what this step shows
     # for "correct": (a word in the stored query, what to say) pairs; the first match is used
     when: tuple[tuple[str, str], ...] = ()
+    shows: str = ""  # the heading this step is listed under on the page
 
 
 @dataclass(frozen=True)
@@ -118,3 +119,4 @@ class Tour:
     about: str  # one line on the data
     steps: tuple[TourStep, ...]
     change: Change | None = None
+    more: tuple[str, ...] = ()  # other questions that work on this data, offered on the page

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import logging
+import signal
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -72,6 +73,16 @@ def register(commands: Any) -> None:
     command.add_argument("--tour", action="store_true", help="run every suggested step, then exit")
     command.add_argument(
         "--no-check", action="store_true", help="skip the two free key checks at the start"
+    )
+    command.add_argument(
+        "--web",
+        action="store_true",
+        help="the same session as a page in the browser, with questions to click "
+        "(http://127.0.0.1:8766/)",
+    )
+    command.add_argument("--port", type=int, default=8766, help="the port for --web")
+    command.add_argument(
+        "--no-open", action="store_true", help="with --web: do not open the browser"
     )
     command.add_argument("--data-dir", help="folder with the shipped data (default: ./data)")
     command.add_argument(
@@ -153,6 +164,7 @@ def _try(
     provider_for: Callable[[Any], Any] | None = None,
     read: Callable[[str], str] | None = None,
     out: Callable[[str], None] = print,
+    serve: Callable[[Any], None] | None = None,
 ) -> None:
     """`client`, `provider_for` and `read` are for tests: a scripted agent, a scripted decision
     provider and scripted input. With none given, the real ones are used."""
@@ -168,6 +180,9 @@ def _try(
     store, memory = cli._relative(store), cli._relative(memory)
     tour = TOURS.get(name) if dump is not None else None
     live_run = client is None
+    if args.web and not args.dry_run:
+        _web(args, settings, store, memory, dump, tour, client, provider_for, serve, out)
+        return
     if live_run and not args.dry_run:
         _need_keys(settings)  # before anything is printed or built
     out(f"shuttle try: a live session on {tour.about if tour else store}")
@@ -250,6 +265,104 @@ def _try(
         out(f"The memory is in {memory}. /mcp in a session prints how to use it from Claude Code.")
     finally:
         toolbox.close()
+        logging.disable(logging.NOTSET)
+
+
+def _interrupt(*_: Any) -> None:
+    raise KeyboardInterrupt
+
+
+def _web(
+    args: argparse.Namespace,
+    settings: Any,
+    store: Path,
+    memory: Path,
+    dump: Path | None,
+    tour: Any,
+    client: AgentClient | None,
+    provider_for: Callable[[Any], Any] | None,
+    serve: Callable[[Any], None] | None,
+    out: Callable[[str], None],
+) -> None:
+    """The session as a local page. A problem that stops the session from starting (a key, a
+    busy file) is printed here and shown on the page, which then offers nothing else."""
+    import webbrowser
+
+    from shuttle import cli
+    from shuttle.providers import build_provider
+    from shuttle.session import web
+    from shuttle.session.toolbox import Toolbox
+
+    facts = {
+        "model": args.model,
+        "decide_model": settings.decide_model,
+        "about": tour.about if tour else str(store),
+        "store_path": str(store),
+        "memory_path": str(memory),
+        "working_copy": dump is not None,
+        "tour_cost": TOUR_COST,
+    }
+    session = web.WebSession(facts=facts)
+    server = web.make_server(session, args.port)  # first: a port in use is said before any work
+    try:
+        if client is None:
+            _need_keys(settings)
+            from shuttle.providers.agent import AnthropicAgent
+
+            client = AnthropicAgent(settings.key("anthropic"), args.model)
+            if not args.no_check:
+                _check_keys(settings, client, lambda line: None)
+        _prepare(store, memory, dump, args.fresh)
+        provider_for = provider_for or (
+            lambda ledger: build_provider(settings, ledger.iter_decisions(), lazy_generate=True)
+        )
+        agent = client
+
+        def build(emit: Callable[[dict[str, Any]], None]) -> web.WebShell:
+            toolbox = Toolbox(
+                store,
+                memory,
+                provider_for,
+                cli._ask_settings(argparse.Namespace(order=None), settings),
+            )
+            return web.WebShell(
+                toolbox,
+                agent,
+                tour=tour,
+                emit=emit,
+                budget_usd=args.budget,
+                working_copy=dump is not None,
+                **({"who": args.who} if args.who else {}),
+            )
+
+        session.open(build)
+    except ShuttleError as error:
+        session.error = str(error)
+    logging.disable(logging.INFO)  # see _try: the MCP library turns request logging on
+    address = f"http://{web.HOST}:{server.server_address[1]}/"
+    try:
+        if session.error:
+            out(f"shuttle: {session.error}")
+            out(f"The page says the same: {address}  (Ctrl-C stops it; fix that, then run again)")
+        else:
+            out(f"shuttle try: the live session is at {address}  (Ctrl-C stops it)")
+            out(f"agent {args.model}; data {store}; memory {memory}")
+        sys.stdout.flush()
+        if serve is not None:
+            serve(server)
+        else:
+            if not args.no_open:
+                webbrowser.open(address)
+            signal.signal(signal.SIGTERM, _interrupt)  # stop like Ctrl-C: close the files
+            with contextlib.suppress(KeyboardInterrupt):
+                server.serve_forever()
+        if session.shell is not None:
+            out("")
+            session.shell.out = out
+            session.shell.do_cost()
+    finally:
+        server.server_close()
+        session.close()
         logging.disable(logging.NOTSET)
 
 

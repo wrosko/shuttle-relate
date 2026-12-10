@@ -75,7 +75,7 @@ def _parser() -> argparse.ArgumentParser:
         description="Plain-language questions over a Relate graph, for AI agents: answered from "
         "stored query templates or freshly written queries, or refused. Every judgment is kept "
         "in one Relate memory store and reused.",
-        epilog="Start here (two keys in .env):  shuttle try\n"
+        epilog="Start here (two keys in .env):  shuttle try --web\n"
         "Without keys, a recording:      shuttle demo setup  &&  shuttle demo run\n"
         "Check your setup:               shuttle doctor\n"
         "Serve the tools to an agent:    shuttle mcp --store data/company.rl --ledger LEDGER.rl\n"
@@ -555,7 +555,7 @@ def _demo_setup(args: argparse.Namespace) -> None:
             f"relationships, {state} -> {loaded['store']}"
         )
         _demo_findings(data, Path(loaded["store"]), result.store)
-    print("\nNext, live (two keys in .env):  uv run shuttle try")
+    print("\nNext, live (two keys in .env):  uv run shuttle try --web")
     print("Next, a recording (no key):    uv run shuttle demo run   or   uv run shuttle ui --demo")
     question = result.question or "How many customers are active?"
     store = _relative(result.store)

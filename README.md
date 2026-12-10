@@ -17,33 +17,49 @@ You need [`uv`](https://docs.astral.sh/uv/) and two API keys: an Anthropic key (
 git clone https://github.com/wrosko/shuttle && cd shuttle
 uv sync                                  # installs Relate and the rest
 cp .env.example .env                     # put the two keys in it
-uv run shuttle try
+uv run shuttle try --web                 # opens http://127.0.0.1:8766/
 ```
 
-`shuttle try` is a session in the terminal. You type a question about the data; a real agent
-answers it through shuttle's tools, and every step is printed as it happens: what the agent
-asked the memory, what came back, the query it wrote, the rows, what the memory kept. Nothing
-is recorded or scripted: the models are called each time, so wording and timings differ from
-run to run.
+`shuttle try --web` serves one page on your machine and opens it. The page says what is in
+the data (the kinds of things and how they connect) and lists ten suggested steps as buttons,
+so you do not have to know what to ask. Click a step and a real agent answers it through
+shuttle's tools. Each thing the agent does appears as it happens: what it asked the memory,
+what came back, the query it wrote, the rows, what the memory kept, with the time each took.
+The Relate statement behind a step is one click away. Nothing is recorded or scripted: the
+models are called each time, so wording and timings differ from run to run.
 
-Press Enter instead of typing and the session runs the next of ten suggested steps. They
-follow one subject, overdue invoices, through everything shuttle does:
+![The page before the first click: what is in the data, the suggested steps, the empty memory](docs/img/live-start.jpg)
+
+Every answer ends with a line that says whether it was worked out now or came from memory,
+how long it took, and what it cost. Under it are the next things to click: the next
+suggested step, "Why this answer" (the path in the memory graph from the answer to its stored
+query, its checks and its fields), the same question as another agent, and a box to say that
+the stored query is wrong. A panel on the right lists what the memory holds and how it grew
+with each question. You can type your own question at any time.
+
+![Another agent asks the same question and is answered from memory](docs/img/live-from-memory.jpg)
+
+`uv run shuttle try` (without `--web`) is the same session in the terminal: Enter runs the
+next step, and the buttons are commands (`/why`, `/correct`, `/change`, `/memory`).
+
+The ten suggested steps follow one subject, overdue invoices, through everything shuttle
+does:
 
 | Step | What happens | What to look for |
 | --- | --- | --- |
 | 1 | support-agent asks which customers have overdue invoices | The memory is empty. The agent writes a query, runs it, and teaches it to the memory. |
 | 2 | finance-agent asks the same in other words | Answered from memory: no query written, and faster. |
-| 3 | `/why` | The path from that answer to the stored query, who wrote it, what checked it, the fields it reads. |
+| 3 | Why this answer | The path from that answer to the stored query, who wrote it, what checked it, the fields it reads. |
 | 4, 5 | Two agents ask about "enterprise accounts" | "Enterprise" is a customer segment and also a plan tier in this data. The first agent picks a reading; the second is served it. |
-| 6 | `/correct` | A person says the other reading was meant. The stored query is replaced once; both earlier answers are listed and run again. |
+| 6 | A correction | A person says the other reading was meant. The stored query is replaced once; both earlier answers are listed and run again. |
 | 7 | finance-agent investigates what the overdue invoices have in common | Several queries. The conclusion is kept with its steps. |
 | 8 | ops-agent asks where the overdue money is concentrated | It gets that conclusion, with its steps, after shuttle has run them again to check. |
-| 9 | `/change` | The largest debtor pays, in the session's working copy of the data. The memory is not told. |
+| 9 | The data changes | The largest debtor pays, in the session's working copy of the data. The memory is not told. |
 | 10 | support-agent asks the question from step 8 | The stored conclusion is flagged as changed, not repeated. The agent runs its steps again and stores the new one. |
 
 Each agent is a separate model conversation. The only thing they share is the memory.
 
-Step 2 of one run, as printed:
+Step 2 of one run, as the terminal session prints it (the page shows the same lines):
 
 ```text
 [finance-agent] Who owes us money on overdue invoices?
@@ -72,15 +88,16 @@ Step 2 of one run, as printed:
 
 A longer transcript, and how the session was checked: [docs/live-demo.md](docs/live-demo.md).
 
-**Your own questions.** Type anything about the data at the prompt. Two that work on the demo
-company: `Which services had the most incidents?` and `How many customers are on each plan
-tier?`. After step 1 or 2, the follow-up `and which of them are in EMEA?` continues the same
-agent's conversation. Then `/as another-agent` and ask one of them again in your own words
+**Your own questions.** Type anything about the data in the box (or at the terminal prompt).
+Two that work on the demo company are offered as buttons: `Which services had the most
+incidents?` and `How many customers are on each plan tier?`. After step 1 or 2, the follow-up
+`and which of them are in EMEA?` continues the same agent's conversation. Then pick another
+agent (`/as another-agent` in the terminal) and ask one of them again in your own words
 (`How many customers do we have per plan tier?` came from memory when we tried it). Not every
 question ends in a stored query: when the check of the rows does not pass, the session says
 the query was kept as an unverified example and will not be served.
 
-| In the session | Does |
+| In the terminal session | Does |
 | --- | --- |
 | Enter | the next suggested step (`/tour` lists them) |
 | `/as NAME` | ask as another agent: a new conversation that shares only the memory |
@@ -91,21 +108,23 @@ the query was kept as an unverified example and will not be served.
 | `/change [CYPHER]` | change the working copy of the data (no argument: the largest debtor pays) |
 | `/cost`, `/mcp`, `/quit` | spend so far; how to use this memory from Claude Code; end |
 
-**Cost.** All ten steps cost $0.012 to $0.014 in every full run made (59 to 66 seconds);
+**Cost.** All ten steps cost $0.012 to $0.014 in every full run made, in the terminal and on
+the page (59 to 66 seconds of waiting);
 one question is $0.001 to $0.004. The session stops at $1.00 (`--budget`). The agent pays for
 its own tokens on the Anthropic key; each judgment by the memory costs about $0.0001 on the
 OpenRouter key.
 
-**When something is wrong** you get one line that says what to do: a key that is missing or
+**When something is wrong** you get one line that says what to do, in the terminal and on the
+page: a key that is missing or
 rejected (checked before the first question, at no cost), a key that is out of credit or over
 its limit (at the first call that needs it), or a file that is open in another process (a Relate file admits one connection, so stop `shuttle ui` or an MCP
-server that uses the same file). `uv run shuttle doctor` says which keys are set, never their
+server that uses the same file), or a port that is taken (`--port`). `uv run shuttle doctor` says which keys are set, never their
 values. `uv run shuttle try --dry-run` prints what would be used and calls nothing.
 
-**Other data.** `uv run shuttle try --data ntsb` runs the same session on real public data:
+**Other data.** `uv run shuttle try --web --data ntsb` runs the same session on real public data:
 one year (2022) of the US NTSB aviation accident database, as published, with its coded
 column names (`ev_highest_injury`, `far_part`). It has five suggested steps and no
-`/correct` or `/change` step. `uv run shuttle try --store yours.rl --memory memory.rl` runs it
+correction or data-change step. `uv run shuttle try --web --store yours.rl --memory memory.rl` runs it
 on your own Relate store, opened read-only; only `memory.rl` is written. `--fresh` starts
 again from an empty memory.
 
@@ -116,7 +135,7 @@ working copy can be changed without falsifying anything real.
 ## From Claude Code or another MCP client
 
 `shuttle try` runs its own agent so that nothing has to be wired up. The same tools are an MCP
-server. After a session, quit it and give Claude Code the memory it built:
+server. After a session, stop it (Ctrl-C) and give Claude Code the memory it built:
 
 ```sh
 claude mcp add shuttle -- uv run --directory "$PWD" shuttle mcp \
@@ -159,7 +178,7 @@ MATCH (t:Template {id: $id})<-[:INSTANCE_OF]-(:Query)<-[:FROM_QUERY]-(a:Answer)<
 RETURN q.text, a.at, COLLECT { MATCH (a)-[:ASKED_BY]->(g:Agent) RETURN g.name } AS agents
 ```
 
-Step 6 of the session runs that statement (`/relate 3` after it prints the full one). The same graph holds the data's own schema
+Step 6 of the session runs that statement. The same graph holds the data's own schema
 as nodes, so a stored query links to the fields it reads. "Why this answer?" is a path of no
 fixed length from an answer to those fields, and a join route is a `SHORTEST` path over the
 schema. In tables these are recursive queries over a model that has to be designed up front;
@@ -238,7 +257,7 @@ note is a prompt to look, not a verdict. A correction puts another agent's readi
 it is not ground truth. Only 28 to 43% of reworded questions were answered from memory. All of this is
 one synthetic company plus one public dataset; no real users' questions were tested, and most rows are a single run.
 
-**Reproduce.** `uv run pytest` runs 720 tests with no key and no network. The agent benchmark
+**Reproduce.** `uv run pytest` runs 724 tests with no key and no network. The agent benchmark
 is in [bench/](bench/README.md); every command takes `--dry-run`, which prints the expected cost.
 
 ## What we learned

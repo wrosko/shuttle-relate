@@ -1,0 +1,461 @@
+"""`shuttle try --web`: the live session as a local page.
+
+The same session as the terminal one (`shell.Shell`): the same agent loop, toolbox, suggested
+steps and commands. What the terminal prints as lines is sent to the page as events, and the
+page polls for them. One worker thread owns the toolbox, because a Relate connection belongs
+to the thread that opened it and a file admits one connection; HTTP threads only read the
+event log and queue work.
+
+Bound to 127.0.0.1 only. POSTs must be JSON from a local page. The page can ask questions and
+run the session's prepared commands; it cannot send Cypher.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from shuttle.errors import ShuttleError
+from shuttle.graph import live
+from shuttle.session import narrate
+from shuttle.session.model import Exchange, Step
+from shuttle.session.shell import Shell
+
+HOST = "127.0.0.1"
+PORT = 8766
+PAGE = "page.html"
+ROWS_SHOWN = 8
+SAID = {"why": "why this answer", "correct": "a correction", "change": "a change to the data"}
+ACTIONS = ("next", "ask", "why", "correct", "change")
+LOCAL = ("127.0.0.1", "localhost")
+
+
+def step_event(n: int, step: Step) -> dict[str, Any]:
+    """One tool call of the agent, for the page: what it did, the outcome, the query and rows
+    as data, the rest of the terminal's lines as they are, and the Relate statement behind it."""
+    did, outcome, detail = narrate.step_lines(step)
+    data = step.data or {}
+    query, params = "", None
+    if step.tool == "run":
+        query, params = str(step.args.get("query", "")), step.args.get("params")
+    elif step.tool == "ask" and data.get("status") == "answered":
+        query, params = str(data.get("query", "")), data.get("params")
+    event: dict[str, Any] = {"t": "step", "n": n, "at": round(step.at, 1), "tool": step.tool}
+    event |= {"did": did, "outcome": outcome, "status": step.status}
+    if query:
+        detail = _without(detail, narrate.query_lines(query, params))
+        event["query"] = " ".join(query.split())
+        event["params"] = {k: narrate.value(v) for k, v in (params or {}).items()}
+    if data.get("columns") and data.get("rows") is not None:
+        detail = _without(detail, narrate.table(data["columns"], data["rows"]))
+        event["columns"] = list(data["columns"])
+        event["rows"] = [[narrate.value(v) for v in row] for row in data["rows"][:ROWS_SHOWN]]
+        event["row_count"] = int(data.get("row_count", len(data["rows"])))
+    event["lines"] = detail
+    event["relate"] = relate_event(step)
+    return event
+
+
+def relate_event(step: Step) -> dict[str, Any]:
+    return {
+        "note": narrate.relate_note(step.statements),
+        "count": len(step.statements),
+        "lines": narrate.relate_lines(step.statements, limit=1),
+    }
+
+
+def _without(lines: list[str], part: list[str]) -> list[str]:
+    """`lines` with the first run of `part` taken out."""
+    if not part:
+        return lines
+    for i in range(len(lines) - len(part) + 1):
+        if lines[i : i + len(part)] == part:
+            return lines[:i] + lines[i + len(part) :]
+    return lines
+
+
+def path_event(data: dict[str, Any]) -> dict[str, Any]:
+    """`why` as the nodes of a path in the memory graph, in the order the path runs."""
+    elements = data.get("schema_elements") or []
+    checks = []
+    for decision in data.get("decisions") or []:
+        slot = str(decision.get("slot", ""))
+        p = decision.get("probability")
+        chance = f" (p={p:.2f})" if isinstance(p, (int, float)) else ""
+        if slot == "template":
+            checks.append(f"judged to fit this question{chance}")
+        elif slot.startswith("param-"):
+            picked = f"${slot.removeprefix('param-')} = {narrate.value(decision.get('choice'))}"
+            checks.append(f"value {picked}{chance}")
+    evidence = [
+        f"{e.get('kind', '')}, by {str(e.get('by', '')).replace('agent:', '')}"
+        for e in data.get("evidence") or []
+    ]
+    return {
+        "question": data.get("question", ""),
+        "rows": int(data.get("row_count") or 0),
+        "stored": data.get("path") == "registry",
+        "query": " ".join(str(data.get("query", "")).split()),
+        "written_for": data.get("template_question", "") if data.get("template") else "",
+        "written_by": str(data.get("template_written_by", "")).removeprefix("agent:"),
+        "judgments": checks,
+        "evidence": evidence,
+        "fields": [e["name"] for e in elements if e.get("kind") == "property"],
+        "relationships": [e["name"] for e in elements if e.get("kind") == "relationship"],
+        "findings": [f.get("title", "") for f in data.get("findings") or []],
+    }
+
+
+class WebShell(Shell):
+    """The session, sending events to `emit` where the terminal session prints lines."""
+
+    def __init__(self, *args: Any, emit: Callable[[dict[str, Any]], None], **kwargs: Any):
+        self.emit = emit
+        self._lines: list[str] = []
+        kwargs["out"] = self._lines.append
+        super().__init__(*args, **kwargs)
+
+    def flush(self) -> None:
+        """Send what the session printed as plain lines since the last event."""
+        lines = self._lines[:]
+        del self._lines[:]
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        while lines and not lines[-1].strip():
+            lines.pop()
+        if lines:
+            self.emit({"t": "text", "lines": lines})
+
+    def advance(self) -> bool:
+        steps = self.tour.steps if self.tour else ()
+        if self.next_step >= len(steps):
+            self.emit({"t": "text", "lines": ["No suggested step left."]})
+            return True
+        step = steps[self.next_step]
+        self.next_step += 1
+        self.emit({"t": "intro", "n": self.next_step, "of": len(steps), "text": step.look_for})
+        self.run_step(step)
+        return True
+
+    def show_question(self, who: str, question: str) -> None:
+        self.flush()
+        self.emit({"t": "question", "who": who, "text": question})
+
+    def _show(self, event: tuple[str, Any]) -> None:
+        kind, payload = event
+        if kind == "step":
+            self.steps.append(payload)
+            self.emit(step_event(len(self.steps), payload))
+        elif kind == "says":
+            self.emit({"t": "says", "text": payload})
+        elif kind == "reminded":
+            what = (
+                "store its conclusion, not only the single queries"
+                if payload == "note"
+                else "teach the memory what it worked out"
+            )
+            self.emit({"t": "reminded", "text": f"the session reminded the agent to {what}"})
+        elif kind == "answer":
+            self.emit({"t": "answer", "text": payload})
+
+    def show_closing(self, exchange: Exchange, before: float | None) -> None:
+        statements = [s for step in exchange.steps for s in step.statements]
+        loose = self.loose_finding(exchange)
+        self.emit(
+            {
+                "t": "closing",
+                "who": exchange.who,
+                "question": exchange.question,
+                "source": exchange.source,
+                "seconds": round(exchange.seconds, 1),
+                "before": None if before is None else round(before, 1),
+                "agent_usd": exchange.agent_usd,
+                "judgment_usd": exchange.judgment_usd,
+                "statements": len(statements),
+                "ms": round(sum(s.ms for s in statements)),
+                "failure": exchange.failure,
+                "can_why": bool(exchange.answer_id),
+                "can_correct": bool(exchange.template_id) and exchange.who != "you",
+                "conclusion": narrate.finding_lines(loose) if loose else [],
+            }
+        )
+
+    def show_why(self, step: Step) -> None:
+        self.emit(
+            {
+                "t": "why",
+                "path": path_event(step.data or {}),
+                "lines": narrate.why_lines(step.data or {}),
+                "relate": relate_event(step),
+            }
+        )
+
+
+class WebSession:
+    """One live session behind the page: an event log, and one worker thread that owns the
+    toolbox. `error` is set when the session could not start; the page then shows only that."""
+
+    def __init__(self, *, error: str = "", facts: dict[str, Any] | None = None):
+        self.error = error
+        self.facts = facts or {}  # what the page shows about the setup: models, data, paths
+        self.shell: WebShell | None = None
+        self.events: list[dict[str, Any]] = []
+        self.busy = False
+        self.memory: dict[str, Any] = {}
+        self._lock = threading.Lock()
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="shuttle-try")
+
+    def open(self, build: Callable[[Callable[[dict[str, Any]], None]], WebShell]) -> None:
+        """Build the session on the worker thread. `build(emit)` returns its `WebShell`."""
+
+        def job() -> None:
+            self.shell = build(self.emit)
+            self.facts["shape"] = shape(self.shell.toolbox.graph.schema)
+            self._snapshot("")
+
+        try:
+            self._pool.submit(job).result()
+        except ShuttleError as error:
+            self.error = str(error)
+
+    def emit(self, event: dict[str, Any]) -> None:
+        with self._lock:
+            self.events.append(event)
+
+    def do(self, action: str, who: str = "", text: str = "") -> str:
+        """Queue one action. Returns "" when queued, or why not."""
+        if self.error or self.shell is None:
+            return self.error or "the session is not running"
+        if action not in ACTIONS:
+            return f"unknown action {action!r}"
+        if action == "ask" and not text.strip():
+            return "type a question first"
+        with self._lock:
+            if self.busy:
+                return "the agent is still working on the last request"
+            self.busy = True
+        self._pool.submit(self._run, action, who.strip(), text.strip())
+        return ""
+
+    def _run(self, action: str, who: str, text: str) -> None:
+        shell = self.shell
+        assert shell is not None
+        label = text
+        try:
+            if action == "next":
+                steps = shell.tour.steps if shell.tour else ()
+                if shell.next_step < len(steps):
+                    step = steps[shell.next_step]
+                    label = f"{step.who}: {step.text}" if step.kind == "ask" else SAID[step.kind]
+                shell.advance()
+            elif action == "ask":
+                shell.who = who.split()[0] if who else shell.who
+                label = f"{shell.who}: {text}"
+                shell.ask(shell.who, text, follow_up=True)
+            elif action == "why":
+                label = SAID["why"]
+                shell.do_why()
+            elif action == "correct":
+                label = SAID["correct"]
+                shell.do_correct(text)
+            elif action == "change":
+                label = SAID["change"]
+                shell.do_change("")
+        except ShuttleError as error:
+            self.emit({"t": "error", "text": str(error)})
+        except Exception as error:  # the page must hear about it; the server goes on
+            self.emit({"t": "error", "text": f"the session failed: {' '.join(str(error).split())}"})
+        finally:
+            shell.flush()
+            try:
+                self._snapshot(label)
+            except ShuttleError as error:
+                self.emit({"t": "error", "text": str(error)})
+            with self._lock:
+                self.busy = False
+
+    def _snapshot(self, label: str) -> None:
+        """What the memory holds now, kept so the page can show how it grew."""
+        assert self.shell is not None
+        held = live.summary(self.shell.toolbox.ledger.conn)
+        queries = [
+            {
+                "question": q.get("question", ""),
+                "by": str(q.get("written_by", "")).removeprefix("agent:"),
+                "state": "corrected"
+                if q.get("corrected_by")
+                else "served"
+                if q.get("served")
+                else "rows differed"
+                if q.get("contradictions")
+                else "unverified",
+                "answers": int(q.get("answers") or 0),
+                "agents": list(q.get("agents") or []),
+            }
+            for q in held["queries"]
+        ]
+        findings = [
+            {
+                "title": f.get("title", ""),
+                "by": ", ".join(f.get("by") or []),
+                "rests_on": int(f.get("rests_on") or 0),
+                "state": "replaced" if f.get("superseded_by") else "current",
+            }
+            for f in held["findings"]
+        ]
+        point = {
+            "label": label,
+            "nodes": held["nodes"],
+            "relationships": held["relationships"],
+            "queries": len(queries),
+            "findings": len(findings),
+        }
+        with self._lock:
+            grown = list(self.memory.get("grown", []))
+            if label or not grown:
+                grown.append(point)
+            self.memory = point | {"stored": queries, "conclusions": findings, "grown": grown}
+
+    def state(self, after: int = 0) -> dict[str, Any]:
+        shell = self.shell
+        with self._lock:
+            events = self.events[max(after, 0) :]
+            state: dict[str, Any] = {
+                "error": self.error,
+                "busy": self.busy,
+                "events": events,
+                "next": max(after, 0) + len(events),
+                "memory": self.memory,
+            }
+        state |= self.facts
+        if shell is not None:
+            steps = shell.tour.steps if shell.tour else ()
+            last = shell._last_answered()
+            state |= {
+                "who": shell.who,
+                "spent": shell.spent_usd,
+                "budget": shell.budget_usd,
+                "questions": len(shell.exchanges),
+                "next_step": shell.next_step,
+                "steps": [
+                    {
+                        "kind": s.kind,
+                        "who": s.who,
+                        "text": s.text,
+                        "look_for": s.look_for,
+                        "shows": s.shows,
+                    }
+                    for s in steps
+                ],
+                "more": list(shell.tour.more) if shell.tour else [],
+                "can_why": last is not None,
+                "can_correct": shell._last_answered(stored=True) is not None,
+                "can_change": shell.working_copy and bool(shell.tour and shell.tour.change),
+            }
+        return state
+
+    def close(self) -> None:
+        def job() -> None:
+            if self.shell is not None:
+                self.shell.toolbox.close()
+
+        self._pool.submit(job).result()
+        self._pool.shutdown()
+
+
+def shape(schema: Any, limit: int = 14) -> dict[str, Any]:
+    """The data in plain terms, from the schema read off the graph: the kinds of things with
+    how many there are and a few of their fields, and how they connect."""
+    things = sorted(schema.nodes, key=lambda n: -n.count)
+    links = sorted(schema.relationships, key=lambda r: -r.count)
+    return {
+        "things": [
+            {"name": n.label, "count": n.count, "fields": [p.name for p in n.properties][:6]}
+            for n in things[:limit]
+        ],
+        "links": [
+            {"from": a, "type": r.type, "to": b, "count": r.count}
+            for r in links
+            for a, b in r.endpoints[:1]
+        ][:limit],
+        "more_things": max(len(things) - limit, 0),
+        "more_links": max(len(links) - limit, 0),
+    }
+
+
+def page() -> bytes:
+    return resources.files("shuttle.session").joinpath(PAGE).read_bytes()
+
+
+def _handler(session: WebSession) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "shuttle-try"
+
+        def log_message(self, *args: Any) -> None:  # the terminal stays quiet
+            return
+
+        def _send(self, code: int, body: bytes, kind: str = "application/json") -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", f"{kind}; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, code: int, data: Any) -> None:
+            self._send(code, json.dumps(data, default=str).encode())
+
+        def _local(self) -> bool:
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+            return host in LOCAL
+
+        def do_GET(self) -> None:
+            url = urlparse(self.path)
+            if not self._local():
+                self._json(403, {"error": "this page is served to this machine only"})
+            elif url.path in ("/", "/index.html"):
+                self._send(200, page(), "text/html")
+            elif url.path == "/api/state":
+                after = parse_qs(url.query).get("after", ["0"])[0]
+                self._json(200, session.state(int(after) if after.isdigit() else 0))
+            else:
+                self._json(404, {"error": "not found"})
+
+        def do_POST(self) -> None:
+            kind = (self.headers.get("Content-Type") or "").split(";")[0].strip()
+            if not self._local() or kind != "application/json":
+                self._json(403, {"error": "JSON from the local page only"})
+                return
+            if urlparse(self.path).path != "/api/do":
+                self._json(404, {"error": "not found"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(min(length, 20_000)) or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError
+            except ValueError:
+                self._json(400, {"error": "the body must be a JSON object"})
+                return
+            refused = session.do(
+                str(body.get("action", "")), str(body.get("who", "")), str(body.get("text", ""))
+            )
+            self._json(409 if refused else 202, {"error": refused})
+
+    return Handler
+
+
+def make_server(session: WebSession, port: int = PORT) -> ThreadingHTTPServer:
+    try:
+        return ThreadingHTTPServer((HOST, port), _handler(session))
+    except OSError as error:
+        raise ShuttleError(
+            f"port {port} on {HOST} is in use ({error.strerror}). Stop what is using it, or "
+            "pass --port."
+        ) from None

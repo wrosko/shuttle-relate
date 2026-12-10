@@ -1,9 +1,54 @@
 # The live session: `shuttle try`
 
-`uv run shuttle try` is the demo: a session in the terminal where a real agent answers
-questions through shuttle's tools and every step is printed. This page says how it is built,
-shows parts of one run, and records how it was checked and where it falls short. The commands
-and what you need are in the [README](../README.md#run-it).
+`uv run shuttle try --web` is the demo: a page on your own machine where a real agent answers
+questions through shuttle's tools and every step is shown as it happens. `uv run shuttle try`
+is the same session in the terminal. This document says how it is built, shows parts of one
+run, and records how it was checked and where it falls short. The commands and what you need
+are in the [README](../README.md#run-it).
+
+## The page
+
+One command starts a local server (`127.0.0.1` only, port 8766) and opens the page. From top
+to bottom it has:
+
+- **What is in the data.** One sentence, the kinds of things with their counts, and, folded
+  away, how they connect. This is read from the store's schema when the session starts.
+- **Things to try, in order.** The suggested steps as buttons, grouped by what they show: a
+  question worked out for the first time; the same question in other words by another agent;
+  a word with two readings and one correction; an investigation kept as a conclusion; the
+  data changing under a stored conclusion. Only the next step can be clicked, because each
+  step uses what the earlier ones put in the memory.
+- **The answers.** One card per question. Each thing the agent does is a numbered line with
+  its time: what it asked the memory, the query, the first rows, what the memory kept. A step
+  that searched an index or followed a path in the memory graph says so, and its Relate
+  statement unfolds under it. The card ends with a coloured line: worked out now (amber),
+  answered from memory or from a stored conclusion (green), with the seconds it took, the
+  seconds the same question took when it was worked out, and the cost.
+- **What to click next**, under each answer: the next suggested step, "Why this answer", the
+  same question as another agent, and a box to say what is wrong with the stored query.
+- **Your own question**: pick an agent, type, Ask.
+- **The memory**, in a panel that stays on the right: how many stored queries and conclusions
+  there are, each stored query with its state (served; corrected, not served; unverified, not
+  served) and who was answered from it, each conclusion (current, or replaced by a newer
+  one), and a list of what each question added.
+
+"Why this answer" draws the path in the memory graph behind the last answer: the question,
+the answer, the stored query and who first wrote it, the judgments made for this answer, the
+evidence that lets the query be served, and the fields it reads. It is one Relate statement
+and no model call.
+
+![A stored conclusion, flagged because the data changed after it was written](img/live-changed.jpg)
+
+The page is one HTML file with no build step (`src/shuttle/session/page.html`) served by
+`src/shuttle/session/web.py` from the standard library's HTTP server. It runs the same
+`Shell` as the terminal session, so the steps, the narration lines and the cost figures are
+the same ones. A Relate connection belongs to one thread and a Relate file admits one
+connection, so one worker thread owns the store and the memory and does the work; the HTTP
+threads only read a log of events, which the page polls. The browser sends five actions
+(next step, ask, why, correct, change the data) as JSON and never sends a statement. One
+question runs at a time. A failed start (no key, a rejected key, the memory file open
+elsewhere) is shown on the page as the same one line the terminal prints, and a failure in
+the middle of a question appears in the answers and leaves the session running.
 
 ## What runs
 
@@ -251,7 +296,35 @@ path is covered by `tests/test_session.py` and by the 402 and 403 handling in
 No test calls a model or the network: `tests/test_session.py` drives the same loop, toolbox,
 narration and commands with a scripted agent and a scripted decision provider.
 
+### The page
+
+The page was driven in Chrome on 2026-12-09 with real keys, during development (the runs from
+a fresh clone are in the table that follows):
+
+| Run | What was clicked | Result | Cost |
+| --- | --- | --- | --- |
+| 1 | The ten steps; then the button `How many customers are on each plan tier?`; then the same in other words, typed, as `another-agent` | Done. The typed rewording came from memory (3.7 s against 6.5 s). | not recorded |
+| 2 | The ten steps, from a fresh memory | Done. No reminder. Steps 2 and 5 from memory (3.8 s and 4.7 s against 7.3 s and 6.9 s); step 8 from the stored conclusion (4.3 s against 13.4 s). | $0.0124 |
+| 3 | Step 1; "Ask the same as finance-agent"; "Why this answer"; the other nine steps; `Which services had the most incidents?` typed as `ops-agent`; then a correction typed into the box under that answer | Done. The correction (`count only incidents of the highest severity`) replaced the stored query and recomputed the one answer that used it; the check of the new rows against the original question did not pass (p=0.09), so the page shows the new query as "unverified, not served". | $0.0164 (11 questions) |
+| 4 | `--data ntsb`: the five steps | Done. Step 2 from memory (3.8 s against 7.0 s); step 5 from the stored conclusion (4.9 s; the investigation took 26.2 s). | $0.0088 |
+
+Failed starts were checked on the page as well: no key, a rejected key, and the memory file
+open in another `shuttle try`. Each shows one line and nothing else. A port already in use is
+one line in the terminal before anything else is done.
+
+Three things were found and changed in these runs. The buttons were rebuilt on every poll, so
+a click could land on a button that had just been replaced and do nothing; they are now
+rebuilt only when the state changes. The correction was asked for in a browser dialog; it is
+now a box under the answer. The path behind an answer was drawn twice, in the answer and in
+the side panel; it is now drawn once.
+
 ## Where it falls short
+
+- **A typed correction that changes what the question means ends up unverified.** The check
+  compares the corrected query's rows with the original question. In run 3 of the page the
+  correction narrowed "most incidents" to the highest severity; the check put p=0.09 on it,
+  and the memory kept the corrected query but will not serve it. The prepared correction in
+  step 6 picks between two readings of the same question and passed in every run.
 
 - **A reworded question is not always answered from memory.** The decision model has to judge
   that the stored query fits. It declined "Number of fatal accidents?" for a stored "How many
@@ -276,5 +349,5 @@ narration and commands with a scripted agent and a scripted decision provider.
 - **The answer paragraph is the model's.** It sometimes writes 8624.0 for 8,624.00. The rows
   above it are printed by the session from the query result.
 - **The correction replaces one reading with another.** It is not ground truth.
-- **`/change` is a demonstration on a synthetic working copy.** On your own store the session
+- **Changing the data is a demonstration on a synthetic working copy.** On your own store the session
   opens the data read-only; a stored conclusion is still checked against it on every `find`.

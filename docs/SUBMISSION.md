@@ -23,10 +23,12 @@ answers used this query?" and "what reads this field?" are path queries.
 Agents can also keep a finding: a conclusion, the answers it rests on and the steps that led to
 it. Before a finding is repeated, its queries are run again; if the rows changed, it is flagged.
 
-The demo is live. `uv run shuttle try` opens a session in the terminal where a real agent
-(`claude-haiku-5-5`) answers your questions through shuttle's tools, and every step is printed:
-what it asked the memory, the query it wrote, the rows, what the memory kept. Ten suggested
-steps follow overdue invoices through reuse by a second agent, the path to why, one correction
+The demo is live. `uv run shuttle try --web` opens a page on your machine where a real agent
+(`claude-haiku-5-5`) answers questions through shuttle's tools, and every step is shown as it
+happens: what it asked the memory, the query it wrote, the rows, what the memory kept. The
+page says what is in the data and offers ten suggested steps as buttons, so nobody has to
+know what to ask; a box takes your own questions. `uv run shuttle try` is the same session in
+the terminal. The ten steps follow overdue invoices through reuse by a second agent, the path to why, one correction
 of an ambiguous word, a multi-step conclusion found by a later agent, and a change in the data
 that the memory catches. All ten cost about $0.013. A recorded replay remains for use without
 keys.
@@ -38,7 +40,7 @@ Working demo, run by the judge with their own keys (Anthropic and OpenRouter):
 ```sh
 git clone https://github.com/wrosko/shuttle && cd shuttle
 uv sync && cp .env.example .env          # put the two keys in .env
-uv run shuttle try                       # Enter runs the next suggested step
+uv run shuttle try --web                 # a local page: click the suggested steps, or ask your own
 ```
 
 The video, if one is submitted, follows [demo-script.md](demo-script.md) and shows the same
@@ -124,9 +126,10 @@ real users' questions.
 ```sh
 git clone https://github.com/wrosko/shuttle && cd shuttle
 uv sync && cp .env.example .env          # the two keys
-uv run shuttle try                       # the live session; all ten steps cost about $0.013
-uv run shuttle try --data ntsb           # the same on real public data (NTSB, 2022)
-uv run pytest                            # 720 tests, no key, no network
+uv run shuttle try --web                 # the live session; all ten steps cost about $0.013
+uv run shuttle try --web --data ntsb     # the same on real public data (NTSB, 2022)
+uv run shuttle try                       # the same session in the terminal
+uv run pytest                            # 724 tests, no key, no network
 ```
 
 Without keys, a recording: `uv run shuttle demo setup && uv run shuttle demo run`, or
@@ -156,7 +159,7 @@ Only the owner can do these:
    branch names after the branches are gone.
 3. Check the OpenRouter and Anthropic credit before judging starts.
 4. Record the two-minute video by following [demo-script.md](demo-script.md): the live session
-   in a terminal, with your own keys in `.env` (keep that file off screen).
+   on its page, with your own keys in `.env` (keep that file off screen).
 5. Make the repository public and add the GitHub topic `relate`. Keep it public through
    2026-12-17.
 6. Open the README on github.com once it is public and check that the screenshot shows.

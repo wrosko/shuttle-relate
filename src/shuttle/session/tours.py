@@ -25,17 +25,20 @@ COMPANY = Tour(
             "Which customers have overdue invoices, and how much does each owe?",
             "support-agent",
             "The memory is empty, so the agent works the query out and teaches it to the memory.",
+            shows="A question worked out for the first time",
         ),
         TourStep(
             "ask",
             "Who owes us money on overdue invoices?",
             "finance-agent",
             "Another agent, other words. It should come from memory, without writing a query.",
+            shows="The same question in other words, by another agent",
         ),
         TourStep(
             "why",
             look_for="The path in the memory graph from that answer to the stored query, the "
             "checks that let it be served and the fields it reads.",
+            shows="The same question in other words, by another agent",
         ),
         TourStep(
             "ask",
@@ -43,12 +46,14 @@ COMPANY = Tour(
             "finance-agent",
             '"Enterprise" is a customer segment and also a plan tier in this data. The agent '
             "picks one reading and teaches it.",
+            shows="A word with two readings, and one correction",
         ),
         TourStep(
             "ask",
             "How much overdue money do enterprise accounts owe us?",
             "ops-agent",
             "A third agent gets the stored reading from memory, right or wrong.",
+            shows="A word with two readings, and one correction",
         ),
         TourStep(
             "correct",
@@ -68,6 +73,7 @@ COMPANY = Tour(
                     "the customer segment",
                 ),
             ),
+            shows="A word with two readings, and one correction",
         ),
         TourStep(
             "ask",
@@ -76,17 +82,20 @@ COMPANY = Tour(
             "balance.",
             "finance-agent",
             "This takes several queries. The conclusion is kept with the steps that led to it.",
+            shows="An investigation kept as a conclusion",
         ),
         TourStep(
             "ask",
             "Where is the overdue money concentrated?",
             "ops-agent",
             "A later agent finds that conclusion, with its steps, checked against the data now.",
+            shows="An investigation kept as a conclusion",
         ),
         TourStep(
             "change",
             look_for="The data changes under the memory: the largest debtor pays. The memory "
             "is not told.",
+            shows="The data changes under a stored conclusion",
         ),
         TourStep(
             "ask",
@@ -94,11 +103,16 @@ COMPANY = Tour(
             "support-agent",
             "The stored conclusion is flagged as changed instead of being repeated; the agent "
             "runs its steps again and stores the new one.",
+            shows="The data changes under a stored conclusion",
         ),
     ),
     change=Change(
         "pay_largest_overdue",
         "the customer with the largest overdue balance pays all of its overdue invoices",
+    ),
+    more=(
+        "Which services had the most incidents?",
+        "How many customers are on each plan tier?",
     ),
 )
 
@@ -113,6 +127,7 @@ NTSB = Tour(
             "analyst-a",
             "The memory is empty. The agent has to find which coded columns mean this "
             "(ev_type, ev_highest_injury), then teaches the query to the memory.",
+            shows="A question worked out for the first time",
         ),
         TourStep(
             "ask",
@@ -120,11 +135,13 @@ NTSB = Tour(
             "analyst-b",
             "Another agent, other words. It should come from memory, without reading the "
             "schema again.",
+            shows="The same question in other words, by another agent",
         ),
         TourStep(
             "why",
             look_for="The path in the memory graph from that answer to the stored query, the "
             "checks that let it be served and the columns it reads.",
+            shows="The same question in other words, by another agent",
         ),
         TourStep(
             "ask",
@@ -132,12 +149,14 @@ NTSB = Tour(
             "did those happen? Look at the top three makes.",
             "analyst-b",
             "This takes several queries. The conclusion is kept with the steps that led to it.",
+            shows="An investigation kept as a conclusion",
         ),
         TourStep(
             "ask",
             "Which makes are behind most fatal accidents?",
             "analyst-c",
             "A later agent finds that conclusion, with its steps, checked against the data now.",
+            shows="An investigation kept as a conclusion",
         ),
     ),
 )
