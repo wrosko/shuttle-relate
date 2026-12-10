@@ -702,6 +702,30 @@ the re-run in the table above. Nothing was changed between repetitions.
 - The per-question records of repetitions 2 and 3 are not in the repository, and
   `bench/summary/bench-runs.csv` holds repetition 1 only. The misses were not checked by hand.
 
+### Teach mode, three more repetitions
+
+Three further repetitions of the same two commands at a later commit (`90b7a0e`), again with the Haiku
+agent and a new, empty memory per repetition. Nothing was changed between repetitions. All
+six runs had no failed decision calls.
+
+| | n | Repetition 4 | Repetition 5 | Repetition 6 | Plain agent |
+| --- | --- | --- | --- | --- | --- |
+| First asks (`single`), right | 70 | 61 | 60 | 60 | 62 |
+| Later asks (`single2`), right | 68 | 61 | 60 | 61 | 58 |
+| First asks from memory | 70 | 6 | 6 | 10 | |
+| Later asks from memory | 68 | 26 | 29 | 26 | |
+
+- These agree with the first three: over all six, 59 to 61 of 70 on first asks against 62,
+  and 56 to 61 of 68 on later asks against 58. The reading stays **level with a plain agent,
+  within a few questions either way**.
+- Served from memory: 9 to 14% of first asks and 38 to 43% of later asks here; 28 to 43% of
+  later asks over all six.
+- Cost per question: $0.0019 to $0.0020 on first asks and $0.0016 on later asks, against
+  $0.0016 to $0.0017 for the plain agent. Median 7.9 s on first asks, 6.4 to 7.1 s on later
+  asks. Teach mode did not cost less than the plain agent.
+- The per-question records of these repetitions are not in the repository. The misses were
+  not checked by hand.
+
 ## Teach mode
 
 An agent in the loop, measured with the agent benchmark in `bench/` ([bench/README.md](../bench/README.md)): a

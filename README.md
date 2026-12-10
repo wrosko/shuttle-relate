@@ -135,7 +135,7 @@ comparing rows with a reference query's rows. Everything else: [docs/measurement
 | What was measured | n | Result |
 | --- | --- | --- |
 | Against Relate's stock MCP server, first asks | 70 | stock server 54 right, shuttle 59 to 61. The cause is one rare relationship missing from the stock server's sampled schema. |
-| Against a well-built plain agent (full schema, its own queries): first asks, then later asks in other words | 70, 68 | plain 62 and 58; shuttle 59 to 61 and 56 to 60 in three repetitions. Level within a few questions: 1 to 3 below on first asks, 2 below to 2 above on later asks. 28 to 40% of later asks came from memory. |
+| Against a well-built plain agent (full schema, its own queries): first asks, then later asks in other words | 70, 68 | plain 62 and 58; shuttle 59 to 61 and 56 to 61 in six repetitions. Level within a few questions: 1 to 3 below on first asks, 2 below to 3 above on later asks. 28 to 43% of later asks came from memory. |
 | Badly named schema (terse names, coded values) | 100 | plain agent 60 right, shuttle with field meanings drafted once ($0.37) 77, asked again 80. shuttle ran with its writer models, at $0.0094 per question against $0.0017. |
 | One question in five wordings, 16 kinds of question | 80 | shuttle 70 right, one answer for all five wordings in 11 of 16 kinds; plain agent 61 to 63 right, 9 or 10 kinds. shuttle ran with its writer models, at about five times the cost. |
 
@@ -151,7 +151,7 @@ something notices. That is why recall and blind-spot notes exist. In the recorde
 wrong answers were served from memory; notes flagged the stored query behind 4 of them and
 missed the other 3. Of the 7 stored queries with a note, 3 had answers scored right, so a
 note is a prompt to look, not a verdict. A correction puts another agent's reading in place;
-it is not ground truth. Only 28 to 40% of reworded questions were answered from memory. All of this is
+it is not ground truth. Only 28 to 43% of reworded questions were answered from memory. All of this is
 one synthetic company plus one public dataset; no real users' questions were tested, and most rows are a single run.
 
 **Reproduce.** `uv run pytest` runs 673 tests with no key and no network. The agent benchmark
