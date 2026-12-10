@@ -17,6 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
 
+from shuttle import matchlog
 from shuttle.errors import ProviderError, ShuttleError
 from shuttle.graph import Ledger, connect
 from shuttle.graph.registry import TemplateStore
@@ -44,6 +45,14 @@ def account_problem(text: str) -> bool:
 
 QUIET = "records"  # the tool name of a read that is not reported
 
+# Teach mode as the session runs it: the match search runs from the second stored query on
+# (the library's default waits for more than `TeachSettings.shortlist_above`, 15), so the page
+# can show the real search behind every match. At or below `shortlist_top` servable stored
+# queries the search returns every one of them (the vector arm ranks every servable template,
+# k=30), so the decision model is shown the same set as without it, in fused-score order
+# (`tests/test_matchview.py`).
+SESSION_TEACH = TeachSettings(shortlist_above=1)
+
 
 class Toolbox:
     def __init__(
@@ -53,9 +62,11 @@ class Toolbox:
         provider_for: Callable[[Ledger], Any],
         settings: AskSettings | None = None,
         tools: tuple[str, ...] = AGENT_TOOLS,
+        teach: TeachSettings | None = None,
     ):
         self.store, self.memory = Path(store), Path(memory)
         self._settings = settings
+        self._teach = teach or SESSION_TEACH
         self._names = tools
         self._traced = Traced(connect(self.memory, read_only=False, create=True))
         self.ledger = Ledger(self._traced)
@@ -93,7 +104,7 @@ class Toolbox:
 
     def _build(self) -> None:
         self._server = build_server(
-            self.graph, self.ledger, self.provider, self._settings, teach=TeachSettings()
+            self.graph, self.ledger, self.provider, self._settings, teach=self._teach
         )
         listed = {t.name: t for t in self._loop.run_until_complete(self._server.list_tools())}
         self.tools = [
@@ -134,15 +145,19 @@ class Toolbox:
             self.on_call(name, args)
         started = time.perf_counter()
         data: dict[str, Any] | None = None
-        try:
-            result = self._loop.run_until_complete(self._server.call_tool(name, args))
-            text = "\n".join(c.text for c in result.content if getattr(c, "text", None))
-            error = bool(getattr(result, "is_error", False))
-        except Exception as exc:  # the agent's to handle, not a crash
-            text, error = f"Error: {' '.join(str(exc).split())}", True
-        finally:
-            self._tool = ""
+        with matchlog.recording() as observed:
+            try:
+                result = self._loop.run_until_complete(self._server.call_tool(name, args))
+                text = "\n".join(c.text for c in result.content if getattr(c, "text", None))
+                error = bool(getattr(result, "is_error", False))
+            except Exception as exc:  # the agent's to handle, not a crash
+                text, error = f"Error: {' '.join(str(exc).split())}", True
+            finally:
+                self._tool = ""
         finished = time.perf_counter()
+        # what the tool ran, before the session's own reads (`spend`) add to the trace
+        statements = tuple(self._traced.take())
+        data_statements = tuple(self._data.take())
         if error and account_problem(text):
             line = text.removeprefix("Error: ").removeprefix(f"Error executing tool {name}: ")
             raise ProviderError(line)
@@ -169,10 +184,11 @@ class Toolbox:
             error=error,
             seconds=finished - started,
             at=finished - since if since else 0.0,
-            statements=tuple(self._traced.take()),
-            data_statements=tuple(self._data.take()),
+            statements=statements,
+            data_statements=data_statements,
             judgment_usd=after[0] - before[0],
             judgments=after[1] - before[1],
+            observed=tuple(observed),
         )
 
     def _stored_for(self, data: dict[str, Any]) -> dict[str, Any]:

@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from shuttle import matchlog
 from shuttle.contracts import NEGATIVE_EVIDENCE, POSITIVE_EVIDENCE, TemplateRecord
 from shuttle.errors import ConfigError, ProviderError, RegistryError
 from shuttle.graph import TemplateStore, retrieval
@@ -92,8 +93,16 @@ def shortlist_templates(
     """The templates most relevant to the question, in fused-score order, or all of them."""
     templates = tuple(templates)
     above = shortlist_above(settings, provider)
-    if settings is None or above <= 0 or len(templates) <= above:
+
+    def skipped(reason: str) -> tuple[TemplateRecord, ...]:
+        matchlog.event(matchlog.SHORTLIST, ran=False, reason=reason, templates=len(templates),
+                       above=above)  # fmt: skip
         return templates
+
+    if settings is None or above <= 0:
+        return skipped("off")
+    if len(templates) <= above:
+        return skipped("few")
     try:
         model = provider.embedding_model
         if writable:
@@ -102,7 +111,7 @@ def shortlist_templates(
             retrieval.refresh_servable(conn, POSITIVE_EVIDENCE, NEGATIVE_EVIDENCE)
         state = retrieval.index_state(conn)
         if not (state["fulltext"] and state["indexed"]):
-            return templates
+            return skipped("no index")
         qvec = None
         if state["vector"] and state["embedding_model"] == model:
             qvec = embed_question(provider, question)
@@ -114,14 +123,17 @@ def shortlist_templates(
                 conn, graph, question, qvec,
                 k=settings.k, ke=settings.ke, c=settings.c, top=settings.top,
                 w_bm25=settings.w_bm25, w_vec=settings.w_vec, w_graph=settings.w_graph,
+                purpose=matchlog.MATCH_SHORTLIST,
             )  # fmt: skip
     except (RegistryError, ProviderError, AttributeError):  # a wrapper without `embed`
-        return templates
+        return skipped("the search failed")
     by_id = {t.id: t for t in templates}
     chosen = tuple(by_id[i] for i, _ in ranked if i in by_id)
     if settings.registry_order:  # the decision state lists them as the registry does
         keep = {t.id for t in chosen}
         chosen = tuple(t for t in templates if t.id in keep)
+    matchlog.event(matchlog.SHORTLIST, ran=True, templates=len(templates), above=above,
+                   kept=len(chosen or templates), top=settings.top)  # fmt: skip
     return chosen or templates
 
 
@@ -220,6 +232,7 @@ def _with_phrasings(
             conn, graph, question, qvec,
             k=settings.k, ke=settings.ke, c=settings.c, top=settings.top,
             w_bm25=settings.w_bm25, w_vec=settings.w_vec, w_graph=settings.w_graph,
+            purpose=matchlog.MATCH_SHORTLIST,
         )  # fmt: skip
     if not state["vector"] or state["embedding_model"] not in (None, model):
         qvec = None  # vectors from another embedder: text arms only
@@ -227,7 +240,7 @@ def _with_phrasings(
         conn, graph, question, qvec,
         k=settings.k, ke=settings.ke, c=settings.c, top=settings.top,
         w_bm25=settings.w_bm25, w_vec=settings.w_vec, w_graph=settings.w_graph,
-        w_phrasing=settings.w_phrasing,
+        w_phrasing=settings.w_phrasing, purpose=matchlog.MATCH_SHORTLIST,
     )  # fmt: skip
 
 

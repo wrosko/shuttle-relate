@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from shuttle import readings
+from shuttle import matchlog, readings
 from shuttle.compare import rows_digest
 from shuttle.contracts import (
     EVIDENCE_CHECK_FAILED,
@@ -255,11 +255,26 @@ class Recorder:
         for asked_question in questions:
             if asked_question.id in new:
                 self.decision_ids.append(new[asked_question.id])
+                self._observed(asked_question, new[asked_question.id], result)
                 continue
             existing = self._existing().get(asked_question.key(state))
             if existing is not None:
                 self.decision_ids.append(existing.id)
+                self._observed(asked_question, existing.id, result)
         return result
+
+    @staticmethod
+    def _observed(asked: DecisionQuestion, decision_id: str, result: DecisionResult) -> None:
+        """Tell an open `shuttle.matchlog` recording which decision this call rests on, and
+        whether the model was asked now or the ledger's earlier record was replayed."""
+        if not matchlog.active():
+            return
+        answer = result.answer(asked.id)
+        matchlog.event(
+            matchlog.DECISION, slot=asked.id, decision_id=decision_id,
+            method=str(answer.method) if answer is not None else "",
+            options=len(asked.options),
+        )  # fmt: skip
 
     def generate(self, prompt: Prompt, schema: Mapping[str, Any]) -> GenerationResult:
         # A writer is paid once per prompt: the same prompt asked again (a question whose
@@ -417,6 +432,8 @@ def ask(
                     result = matched
                 if matched is not None and matched.repeat:  # rests on what the earlier did
                     recorder.decision_ids.extend(matched.decision_ids)
+                    matchlog.event(matchlog.REPEAT, template_id=matched.template.id,
+                                   of=matched.repeat_of)  # fmt: skip
                 outcome = result.query if isinstance(result, Matched) else result
             elif rung == GRAMMAR:
                 compiled = compile_question(
@@ -469,12 +486,18 @@ def ask(
                 declined.append((rung, Declined(RefusalReason.INVALID_QUERY, str(exc))))
                 continue
             checked = False
+            if matched is not None:
+                _observe_check(matched, rows, settings.registry)
             if (
                 matched is not None
                 and rows.rows
                 and matched.probability < (settings.registry.verify_below)
             ):
                 p = verify_result(question, outcome, rows, recorder.decide, settings.registry)
+                floor = settings.registry.verify_min
+                matchlog.event(matchlog.CHECK, ran=True, p=p, min=floor,
+                               below=settings.registry.verify_below,
+                               passed=p is not None and p >= floor)  # fmt: skip
                 if p is None or p < settings.registry.verify_min:
                     detail = (
                         "the closest template's result did not pass the cross-check "
@@ -534,6 +557,21 @@ def ask(
         refusal, recompiled_from=recompiled_from, settings_id=settings_id, asked_at=asked_at
     )
     return dataclasses.replace(refusal, answer_id=stored.id)
+
+
+def _observe_check(matched: Matched, rows: Any, registry: Any) -> None:
+    """Tell an open `shuttle.matchlog` recording why the result check is skipped, when it is
+    (the same conditions as the check itself in `ask`)."""
+    if matched.repeat:
+        reason = "repeat"
+    elif not rows.rows:
+        reason = "no rows"
+    elif matched.probability >= registry.verify_below:
+        reason = "certain"
+    else:
+        return
+    matchlog.event(matchlog.CHECK, ran=False, reason=reason, p=matched.probability,
+                   below=registry.verify_below)  # fmt: skip
 
 
 def _fallback(

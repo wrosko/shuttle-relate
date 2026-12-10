@@ -32,6 +32,9 @@ class Step:
     data_statements: tuple[Statement, ...] = ()  # run on the data during the call
     judgment_usd: float = 0.0  # what shuttle's decision model cost during the call
     judgments: int = 0
+    # what the match did during the call, as it happened (`shuttle.matchlog`): the search
+    # statements with their hits, whether the shortlist ran, the decisions, a repeat, the check
+    observed: tuple[Any, ...] = ()
 
     @property
     def status(self) -> str:
@@ -112,6 +115,7 @@ class TourStep:
     when: tuple[tuple[str, str], ...] = ()
     shows: str = ""  # the heading this step is listed under on the page
     label: str = ""  # for a command step, the page's short label ("The largest debtor pays")
+    caption: str = ""  # the page's line under the question: at most eight words
 
 
 @dataclass(frozen=True)

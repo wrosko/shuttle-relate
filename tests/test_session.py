@@ -29,7 +29,7 @@ from shuttle.session.model import (
 from shuttle.session.prompts import NOTE_REMINDER, REMINDER
 from shuttle.session.shell import Shell
 from shuttle.session.toolbox import Toolbox, account_problem
-from shuttle.session.tours import CHANGES, COMPANY, RETAIL, TOURS
+from shuttle.session.tours import CHANGES, COMPANY, READINGS, RETAIL, TOURS
 
 FILES = "Which files did ada touch?"
 FILES_QUERY = (
@@ -2600,3 +2600,11 @@ def test_the_page_server_serves_records_and_the_records_behind_a_row(commits_pat
         server.shutdown()
         server.server_close()
         session.close()
+
+
+def test_every_tour_caption_is_at_most_eight_words():
+    # the page shows the caption under each question; page copy is labels, not paragraphs
+    for tour in (*TOURS.values(), READINGS):
+        for step in tour.steps:
+            assert step.caption, step.text
+            assert len(step.caption.split()) <= 8, step.caption

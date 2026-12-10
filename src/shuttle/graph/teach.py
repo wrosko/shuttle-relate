@@ -20,11 +20,13 @@ parameter.
 from __future__ import annotations
 
 import datetime as dt
+import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
 import relate
 
+from shuttle import matchlog
 from shuttle.contracts import SchemaSummary, _digest
 from shuttle.errors import RegistryError
 from shuttle.graph.registry import LABEL, PROPERTY, RELATIONSHIP, element_key
@@ -112,7 +114,7 @@ _ARM_TEMPLATE_TEXT = """
   WITH t ORDER BY s DESC
   WITH collect(t) AS ts
   UNWIND range(0, size(ts) - 1) AS r
-  RETURN ts[r] AS t, $w_bm25 / ($c + r + 1) AS part
+  RETURN ts[r] AS t, $w_bm25 / ($c + r + 1) AS part, 'text' AS arm, [] AS via
 """
 _ARM_TEMPLATE_VECTOR = """
   MATCH (t:Template) SEARCH t IN (VECTOR INDEX tpl_vec FOR $qvec LIMIT $k) SCORE AS s
@@ -120,16 +122,16 @@ _ARM_TEMPLATE_VECTOR = """
   WITH t ORDER BY s DESC
   WITH collect(t) AS ts
   UNWIND range(0, size(ts) - 1) AS r
-  RETURN ts[r] AS t, $w_vec / ($c + r + 1) AS part
+  RETURN ts[r] AS t, $w_vec / ($c + r + 1) AS part, 'vector' AS arm, [] AS via
 """
 _ARM_ELEMENTS = """
   MATCH (e:SchemaElement) SEARCH e IN (FULLTEXT INDEX el_text FOR $qtext LIMIT $ke) SCORE AS es
   MATCH (t:Template)-[:USES]->(e)
   WHERE t.graph = $graph AND ($all OR t:Servable)
-  WITH t, sum(es) AS g ORDER BY g DESC LIMIT $k
-  WITH collect(t) AS ts
+  WITH t, sum(es) AS g, collect(e.name) AS names ORDER BY g DESC LIMIT $k
+  WITH collect(t) AS ts, collect(names) AS found
   UNWIND range(0, size(ts) - 1) AS r
-  RETURN ts[r] AS t, $w_graph / ($c + r + 1) AS part
+  RETURN ts[r] AS t, $w_graph / ($c + r + 1) AS part, 'graph' AS arm, found[r] AS via
 """
 _ARM_PHRASING_TEXT = """
   MATCH (q:Question) SEARCH q IN (FULLTEXT INDEX question_text FOR $qtext LIMIT $kq) SCORE AS s
@@ -139,7 +141,7 @@ _ARM_PHRASING_TEXT = """
   WITH t, max(s) AS best ORDER BY best DESC LIMIT $k
   WITH collect(t) AS ts
   UNWIND range(0, size(ts) - 1) AS r
-  RETURN ts[r] AS t, $w_phrasing / ($c + r + 1) AS part
+  RETURN ts[r] AS t, $w_phrasing / ($c + r + 1) AS part, 'wording text' AS arm, [] AS via
 """
 _ARM_PHRASING_VECTOR = """
   MATCH (q:Question) SEARCH q IN (VECTOR INDEX question_vec FOR $qvec LIMIT $kq) SCORE AS s
@@ -149,11 +151,11 @@ _ARM_PHRASING_VECTOR = """
   WITH t, max(s) AS best ORDER BY best DESC LIMIT $k
   WITH collect(t) AS ts
   UNWIND range(0, size(ts) - 1) AS r
-  RETURN ts[r] AS t, $w_phrasing / ($c + r + 1) AS part
+  RETURN ts[r] AS t, $w_phrasing / ($c + r + 1) AS part, 'wording vector' AS arm, [] AS via
 """
 _FUSE = """
-WITH t, sum(part) AS score
-RETURN t.id AS id, score
+WITH t, sum(part) AS score, collect(arm) AS arms, collect(via) AS vias
+RETURN t.id AS id, score, arms, vias
 ORDER BY score DESC, id
 LIMIT $top
 """
@@ -375,10 +377,12 @@ def search_templates(
     w_vec: float = 1.0,
     w_graph: float = 0.5,
     w_phrasing: float = 1.0,
+    purpose: str = "",
 ) -> tuple[tuple[str, float], ...]:
     """(template id, fused score), best first, from one statement: full-text and vector search
     over the templates and over every wording that led to one, plus the schema-element route.
-    With `qvec` None the vector arms are left out."""
+    With `qvec` None the vector arms are left out. `purpose` names the search for an open
+    `shuttle.matchlog` recording, which also gets the arms that found each template."""
     params: dict[str, Any] = {
         "graph": graph, "qtext": lucene_text(question), "all": not servable_only,
         "k": k, "kq": kq, "ke": ke, "c": c, "top": top,
@@ -387,7 +391,14 @@ def search_templates(
     if qvec is not None:
         params["qvec"] = [float(x) for x in qvec]
         params["w_vec"] = w_vec
-    rows = _run(conn, SEARCH if qvec is not None else SEARCH_NO_VECTOR, params)
+    statement = SEARCH if qvec is not None else SEARCH_NO_VECTOR
+    started = time.perf_counter()
+    rows = _run(conn, statement, params)
+    elapsed = (time.perf_counter() - started) * 1000
+    arms = ("text", "graph", "wording text")
+    if qvec is not None:
+        arms += ("vector", "wording vector")
+    matchlog.search(purpose, statement, params, rows, elapsed, arms)
     return tuple((row["id"], float(row["score"])) for row in rows)
 
 

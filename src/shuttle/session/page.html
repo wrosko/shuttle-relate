@@ -175,7 +175,7 @@ svg .hit { cursor: pointer; }
 .st .fact { margin-top: 4px; font: 500 14px/18px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 18px; }
 .st.active .fact { color: var(--tone); }
 .t-worked { --tone: var(--worked); } .t-memory { --tone: var(--memory); } .t-changed { --tone: var(--changed-mark); }
-.t-corrected { --tone: var(--corrected); } .t-error { --tone: var(--error); } .t-quiet { --tone: var(--mid); }
+.t-corrected { --tone: var(--corrected); } .t-error { --tone: var(--error); } .t-quiet { --tone: var(--mid); } .t-ink { --tone: var(--ink); }
 
 /* a hit: the question, the stored one it matched, what was skipped */
 .match { display: flex; flex-direction: column; }
@@ -236,22 +236,80 @@ svg .hit { cursor: pointer; }
 .key .mk.c { width: 8px; height: 8px; margin: 0 1px; }
 .key .mk.used { box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px var(--memory); margin: 0 3px; }
 .mem .key { margin-top: 6px; }
-#msvg { display: block; width: 100%; height: 100%; }
-.mn rect { fill: var(--surface); stroke: var(--ink); stroke-width: 1.5; }
-.mn.soft rect { stroke: var(--line-strong); stroke-dasharray: 4 3; }
-.mn.memory rect { stroke: var(--memory); stroke-width: 2.5; fill: var(--memory-tint); }
-.mn.corrected rect { stroke: var(--corrected); stroke-width: 2.5; fill: var(--corrected-tint); }
-.mn.old rect { stroke: var(--line-strong); fill: var(--sunken); }
-.mn.old text.tx { text-decoration: line-through; fill: var(--soft); }
-.mn text.kd { font: 600 10px var(--mono); letter-spacing: .08em; fill: var(--soft); text-transform: uppercase; }
-.mn text.tx { font: 600 13px var(--sans); fill: var(--ink); }
-.mn text.sb { font: 11px var(--mono); fill: var(--soft); }
-.mn.corrected text.kd, .mn.corrected text.sb { fill: var(--corrected); } .mn.memory text.kd { fill: var(--memory); }
-.ml line { stroke: var(--ink); stroke-width: 1.5; }
-.ml text { font: 600 10px var(--mono); fill: var(--ink-2); text-anchor: middle; paint-order: stroke; stroke: var(--bg); stroke-width: 5px; stroke-linejoin: round; }
-.ml.corrected line { stroke: var(--corrected); stroke-width: 2.5; } .ml.corrected text { fill: var(--corrected); }
-.mn, .ml { animation: appear 320ms both; }
-@keyframes appear { from { opacity: 0; } to { opacity: 1; } }
+/* the memory, as a graph: the same hairlines and halos as the data */
+#gsvg { display: block; width: 100%; height: 100%; }
+#views { display: flex; align-items: baseline; gap: 0; flex: none; white-space: nowrap; }
+#dcount { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#views button { border: 0; background: none; padding: 0 0 2px; font: 800 12px/16px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--mute); border-bottom: 2px solid transparent; }
+#views button[aria-pressed="true"] { color: var(--ink); border-bottom-color: var(--ink); }
+#views button:hover { color: var(--ink); }
+#views .bar { width: 1px; height: 12px; background: var(--line-strong); margin: 0 12px; align-self: center; }
+.ge line { stroke: var(--edge); stroke-width: 1; }
+.ge text { display: none; font: 600 10px var(--mono); fill: var(--soft); text-anchor: middle; }
+.ge.lit text, .ge.hov text { display: block; }
+.ge.lit line { stroke-width: 2.5; } .ge.hov line { stroke: var(--ink-2); stroke-width: 1.5; }
+.ge.memory line { stroke: var(--memory); } .ge.memory text { fill: var(--memory); }
+.ge.worked line { stroke: var(--worked); } .ge.worked text { fill: var(--worked); }
+.ge.corrected line { stroke: var(--corrected); } .ge.corrected text { fill: var(--corrected); }
+.ge.changed line { stroke: var(--changed-mark); } .ge.changed text { fill: var(--changed); }
+.ge.quiet line { stroke: var(--ink-2); } .ge.quiet text { fill: var(--ink-2); }
+.gn .s { fill: var(--node); stroke: var(--line-strong); stroke-width: 1.5; transition: fill 200ms, stroke 200ms; }
+.gn.k-question .s { fill: var(--mid); stroke: none; }
+.gn.k-field .s { fill: var(--bg); stroke: var(--mid); stroke-width: 1.5; }
+.gn.k-asker .s { fill: var(--ink-2); stroke: none; }
+.gn.k-asker text.nm { fill: var(--bg); stroke: none; font: 600 10px var(--mono); text-anchor: middle; }
+.gn text.nm { font: 600 11px var(--sans); fill: var(--ink-2); paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; }
+.gn.k-field text.nm { font: 10px var(--mono); fill: var(--soft); font-weight: 400; }
+.gn.k-question text.nm { display: none; font-weight: 500; }
+.gn.k-question.lit text.nm, .gn.k-question.hov text.nm { display: block; }
+.gn text.nm.off { display: none; } .gn.lit text.nm.off, .gn.hov text.nm.off { display: block; }
+.gn text.bd { font: 600 9px var(--mono); fill: var(--soft); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
+.gn.st-unverified .s { stroke-dasharray: 3 2; }
+.gn.old .s { fill: var(--bg); stroke: var(--line-strong); stroke-dasharray: 2 2; }
+.gn.old text.nm { fill: var(--mute); }
+.gn.k-query.fixed .s, .gn.k-conclusion.fixed .s { stroke: var(--corrected); }
+.gn.k-conclusion.stale .s { stroke: var(--changed-mark); stroke-width: 2; }
+.gn.lit text.nm { fill: var(--ink); font-weight: 800; }
+.gn.lit.memory .s { fill: var(--memory-tint); stroke: var(--memory); stroke-width: 2.5; } .gn.lit.memory.k-question .s, .gn.lit.memory.k-asker .s { fill: var(--memory); }
+.gn.lit.worked .s { fill: var(--worked-tint); stroke: var(--worked); stroke-width: 2.5; } .gn.lit.worked.k-question .s, .gn.lit.worked.k-asker .s { fill: var(--worked); }
+.gn.lit.corrected .s { fill: var(--corrected-tint); stroke: var(--corrected); stroke-width: 2.5; } .gn.lit.corrected.k-question .s, .gn.lit.corrected.k-asker .s { fill: var(--corrected); }
+.gn.lit.changed .s { fill: var(--changed-tint); stroke: var(--changed-mark); stroke-width: 2.5; }
+.gn.lit.old .s { fill: var(--bg); stroke: var(--soft); stroke-width: 2; }
+.gn.lit.changed.old .s { fill: var(--changed-tint); stroke: var(--changed-mark); stroke-dasharray: none; }
+.gn.lit.k-field .s { fill: var(--bg); stroke-width: 2.5; }
+#gsvg.lit .gn:not(.lit):not(.hov) { opacity: .55; } #gsvg.lit .ge:not(.lit):not(.hov) { opacity: .45; }
+.gn, .ge { transition: opacity 250ms; }
+.gn.fresh { animation: drop 520ms cubic-bezier(.2, 1.4, .4, 1) both; }
+@keyframes drop { from { opacity: 0; } to { opacity: 1; } }
+.gn .hitr { fill: transparent; stroke: none; }
+#dkey .g { display: inline-block; flex: none; }
+.stages { display: flex; flex-direction: column; border-top: 1px solid var(--ink); }
+.stage { border-bottom: 1px solid var(--line); }
+.stage > button { display: flex; align-items: baseline; gap: 12px; width: 100%; border: 0; background: none; padding: 7px 4px; text-align: left; }
+.stage > button:hover { background: var(--sunken); }
+.stage .no { width: 14px; flex: none; font: 11px var(--mono); color: var(--soft); }
+.stage .lb { width: 64px; flex: none; font: 800 11px/18px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--soft); }
+.stage .ft { flex: 1; min-width: 0; font: 13px/18px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage .ft b { font-weight: 600; color: var(--memory); }
+.stage > button svg { flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; transition: transform 150ms; align-self: center; }
+.stage > button[aria-expanded="true"] svg { transform: rotate(180deg); }
+.stage .more { padding: 0 4px 10px 30px; display: flex; flex-direction: column; gap: 6px; }
+.stage .cand { display: flex; flex-wrap: wrap; gap: 0 10px; margin-bottom: 4px; align-items: baseline; font: 12px/17px var(--mono); }
+.stage .cand .r { width: 18px; flex: none; color: var(--soft); }
+.stage .cand .q { flex: 1; min-width: 0; font: 600 13px/17px var(--sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage .cand .a { flex: 1 1 100%; padding-left: 28px; color: var(--soft); white-space: normal; }
+.stage .cand.won .q { color: var(--memory); }
+.stage pre { margin: 0; font: 11.5px/16px var(--mono); background: var(--sunken); padding: 8px 10px; white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow-y: auto; }
+.stage .cp { align-self: flex-start; }
+.howm { align-self: flex-start; }
+.rtag { display: inline-flex; align-items: center; gap: 8px; font: 12px/18px var(--mono); }
+.rtag .t { font: 600 11px/20px var(--mono); padding: 0 7px; border: 1px solid var(--memory); color: var(--memory); }
+.rtag .t.you { border-color: var(--corrected); color: var(--corrected); }
+.rtag .o { color: var(--soft); }
+.meant .for { display: flex; flex: none; border: 1px solid var(--line-strong); }
+.meant .for button { height: 30px; padding: 0 8px; border: 0; background: none; color: var(--soft); font: 600 11px var(--mono); }
+.meant .for button[aria-pressed="true"] { background: var(--corrected-tint); color: var(--corrected); }
+.qfull { border: 0; background: none; padding: 0; font: 12px var(--mono); color: var(--soft); text-decoration: underline; text-underline-offset: 2px; align-self: flex-start; }
 .cap { font: 13px/19px var(--sans); color: var(--soft); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .readas { font: 12px/18px var(--mono); color: var(--corrected); }
 .stale { font: 12px/18px var(--mono); color: var(--changed); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; white-space: pre-line; }
@@ -260,7 +318,8 @@ svg .hit { cursor: pointer; }
 .kept .s { padding-left: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #drawer .rel { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--mid); }
 #drawer .rel .note { font: 12px/18px var(--mono); color: var(--band-soft); margin-top: 4px; }
-#dkey { flex: none; padding: 0 32px 20px; }
+#dkey, #gkey { flex: none; padding: 0 32px 20px; }
+#gkey .gn .s { stroke-dasharray: none; }
 #dkey i { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--line-strong); background: var(--node); }
 #dkey i.big { width: 14px; height: 14px; margin-left: -3px; }
 #dkey b { width: 14px; height: 14px; border-radius: 50%; background: var(--worked); color: #FFFFFF; font: 600 9px/14px var(--mono); text-align: center; }
@@ -409,9 +468,10 @@ svg .hit { cursor: pointer; }
 <div id="fatal"></div>
 <main id="graphs">
   <section id="dp">
-    <div id="dhead"><span class="caps" id="dtitle">Data</span><span id="dcount"></span></div>
-    <div id="dbox"><svg id="dsvg" role="img" aria-label="The data at schema level"></svg><svg id="msvg" role="img" aria-label="A path in the memory graph" hidden></svg></div>
+    <div id="dhead"><div id="views" role="group" aria-label="Left panel shows"><button type="button" id="vdata" aria-pressed="true">Data</button><span class="bar"></span><button type="button" id="vmem" aria-pressed="false">Memory</button></div><span id="dcount"></span></div>
+    <div id="dbox"><svg id="dsvg" role="img" aria-label="The data at schema level"></svg><svg id="gsvg" role="img" aria-label="shuttle's memory graph, in Relate" hidden></svg></div>
     <div class="key" id="dkey" aria-label="Key to the data graph"><span><i></i><i class="big"></i>a kind of record, sized by count</span><span><b>1</b><u></u><b>2</b>what this query touched</span></div>
+    <div class="key" id="gkey" aria-label="Key to the memory graph" hidden></div>
   </section>
   <section id="qp">
     <div id="q"></div>
@@ -569,7 +629,7 @@ function buildData() {
   const eg = sv("g"), ng = sv("g");
   svg.appendChild(eg); svg.appendChild(ng);
   D.nodes = new Map(); D.links = [];
-  const pairs = {};
+  const pairs = {}, placedNames = [];
   schema.links.forEach((k) => {
     const a = at.get(k.start), b = at.get(k.end);
     if (!a || !b) return;
@@ -589,6 +649,18 @@ function buildData() {
       d = "M" + sx + "," + sy + " Q" + mx + "," + my + " " + ex + "," + ey;
       lx = (sx + ex) / 2 - uy * bend * .5; ly = (sy + ey) / 2 + ux * bend * .5 - 3;
     }
+    // the relationship's name is moved off any circle and off the names already placed
+    const w = k.type.length * 6.7 + 6;
+    for (let round = 0; round < 6; round++) {
+      let moved = false;
+      at.forEach((p) => {
+        const nx = Math.max(lx - w / 2, Math.min(lx + w / 2, p.x)), ny = Math.max(ly - 11, Math.min(ly + 2, p.y));
+        if (Math.hypot(nx - p.x, ny - p.y) < p.r + 4) { ly += (ly - 4 >= p.y ? 1 : -1) * 7; moved = true; }
+      });
+      placedNames.forEach((o) => { if (Math.abs(o[0] - lx) < (o[2] + w) / 2 && Math.abs(o[1] - ly) < 13) { ly = o[1] + (ly >= o[1] ? 13 : -13); moved = true; } });
+      if (!moved) break;
+    }
+    placedNames.push([lx, ly, w]);
     const path = sv("path", {d, "marker-end": "url(#da-n)"});
     g.appendChild(sv("path", {d, style: "stroke:transparent;stroke-width:12"}));
     g.appendChild(path);
@@ -616,6 +688,7 @@ function buildData() {
     ng.appendChild(g);
     D.nodes.set(l.name, {l, g, num});
   });
+  D.total = total;
   $("dcount").textContent = total.toLocaleString() + " records";
 }
 
@@ -632,6 +705,7 @@ function rebuildData() {
   nodes.forEach(([classes, num], name) => { const n = D.nodes.get(name); if (n) { n.g.classList.add(...classes); n.num.textContent = num; } });
   links.forEach(([key, classes, marker]) => D.links.filter((k) => k.k.type + "|" + k.k.start + "|" + k.k.end === key).forEach((k) => { k.g.classList.add(...classes); if (classes.length && marker) k.path.setAttribute("marker-end", marker); }));
   if (lit) $("dsvg").classList.add("lit");
+  if (V.mode === "memory") $("dcount").textContent = memCount();
 }
 function clearData(all) {
   D.nodes.forEach((n) => n.g.classList.remove(...TONES, "on", "trail"));
@@ -680,11 +754,12 @@ async function lightData(e) {
 }
 
 /* ================= what the memory keeps ================= */
-const M = {all: new Map(), shelf: [], kept: false, open: false, fresh: new Set()};
+const M = {all: new Map(), edges: [], seen: new Set(), shelf: [], kept: false, open: false, fresh: new Set()};
 
 function keepMemory(e) {
-  if (e.start) { M.all = new Map(); M.kept = (e.shelf || []).length > 0; }
+  if (e.start) { M.all = new Map(); M.edges = []; M.seen = new Set(); M.kept = (e.shelf || []).length > 0; }
   (e.add_nodes || []).forEach((d) => M.all.set(d.id, d));
+  (e.add_edges || []).forEach((k) => { const key = k.start + "|" + k.type + "|" + k.end; if (!M.seen.has(key)) { M.seen.add(key); M.edges.push(k); } });
   (e.change || []).forEach((d) => M.all.set(d.id, d));
   if (e.shelf) M.shelf = e.shelf;
 }
@@ -695,89 +770,465 @@ function stateOf(item) {
   if (item.kind === "query") { if (item.state === "corrected") return "replaced"; if (item.replaces) return "corrected"; }
   return item.state;
 }
-/* ================= a path in the memory graph ================= */
-// A handful of nodes of shuttle's memory with the real relationship names between them:
-// for "why" the path behind an answer, for a correction the two stored queries and the answers.
-function showChain(chain) {
-  const svg = $("msvg"), on = !!chain;
-  if (on) svg.removeAttribute("hidden"); else svg.setAttribute("hidden", "");
-  $("dsvg").style.display = on ? "none" : ""; $("dkey").style.visibility = on ? "hidden" : "";
-  $("dtitle").textContent = on ? "shuttle's memory, in Relate" : dataTitle;
-  $("dcount").style.visibility = on ? "hidden" : "";
-  svg.replaceChildren();
-  if (!on) return;
-  const box = $("dbox").getBoundingClientRect(), W = Math.max(480, box.width), H = Math.max(360, box.height);
-  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
-  const cols = Math.max(...chain.nodes.map((n) => n.col)) + 1, rows = Math.max(...chain.nodes.map((n) => n.row)) + 1;
-  const bw = Math.min(300, (W - 64) / cols - (chain.gap || 44)), bh = 66;
-  const cx = (n) => 32 + (W - 64) * (n.col + 0.5) / cols, cy = (n) => H * (0.5 + (n.row - (rows - 1) / 2) * Math.min(0.22, 0.86 / rows));
-  const defs = sv("defs"), mark = sv("marker", {id: "ma", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse"});
-  mark.appendChild(sv("path", {d: "M0 0 L10 5 L0 10 z", fill: "context-stroke"}));
-  defs.appendChild(mark); svg.appendChild(defs);
-  const byId = new Map(chain.nodes.map((n) => [n.id, n]));
-  const edge = (n, tx, ty) => {  // where the line from the node's centre towards (tx, ty) leaves its box
-    const dx = tx - cx(n), dy = ty - cy(n), k = Math.min(dx ? (bw / 2 + 4) / Math.abs(dx) : 9, dy ? (bh / 2 + 4) / Math.abs(dy) : 9);
-    return [cx(n) + dx * k, cy(n) + dy * k];
-  };
-  chain.links.forEach((l, i) => {
-    const a = byId.get(l.from), b = byId.get(l.to);
-    if (!a || !b) return;
-    const [x1, y1] = edge(a, cx(b), cy(b)), [x2, y2] = edge(b, cx(a), cy(a));
-    const g = sv("g", {class: "ml " + (l.tone || "")});
-    g.style.animationDelay = (160 + i * 140) + "ms";
-    g.appendChild(sv("line", {x1, y1, x2, y2, "marker-end": "url(#ma)"}));
-    const t = sv("text", {x: (x1 + x2) / 2, y: (y1 + y2) / 2 + 3}); t.textContent = l.name;
-    g.appendChild(t); svg.appendChild(g);
+/* ================= the memory, as a graph ================= */
+// Drawn with the data graph's language: hairlines, halos, a force layout. One node per stored
+// query (square), stored conclusion (diamond), question (dot), asker (tag) and data field a
+// stored query reads (ring, shared). Answers, evidence, judgments and steps are counted on the
+// node they belong to. A line between two nodes is a relationship of the memory, or a run of them
+// through a folded node (its name then lists each one: GOT › ASKED_BY).
+const G = {pos: new Map(), shown: new Map(), els: new Map(), edgeEls: [], frame: 0, size: "", model: null, lit: null, hover: ""};
+const V = {mode: "data", manual: false};
+const FOLD_QUESTIONS = 6;
+const GKIND = {Template: "query", Finding: "conclusion", Question: "question", Agent: "asker"};
+
+function memIndex() {
+  const out = new Map(), inn = new Map();
+  M.edges.forEach((e) => {
+    const a = e.start + "|" + e.type, b = e.end + "|" + e.type;
+    if (!out.has(a)) out.set(a, []); out.get(a).push(e.end);
+    if (!inn.has(b)) inn.set(b, []); inn.get(b).push(e.start);
   });
-  const fit = (text, max) => { const t = String(text || ""); return t.length > max ? t.slice(0, max - 1) + "\u2026" : t; };
-  chain.nodes.forEach((n, i) => {
-    const g = sv("g", {class: "mn " + (n.tone || "")}), x = cx(n) - bw / 2, y = cy(n) - bh / 2, max = Math.floor(bw / 7.2);
-    g.style.animationDelay = (i * 140) + "ms";
-    g.appendChild(sv("rect", {x, y, width: bw, height: bh}));
-    const kd = sv("text", {class: "kd", x: x + 10, y: y + 17}); kd.textContent = n.kind;
-    const tx = sv("text", {class: "tx", x: x + 10, y: y + 37}); tx.textContent = fit(n.text, max);
-    const sb = sv("text", {class: "sb", x: x + 10, y: y + 54}); sb.textContent = fit(n.sub, max + 4);
-    const title = sv("title"); title.textContent = [n.kind, n.text, n.sub].filter(Boolean).join(" \u00B7 ");
-    g.appendChild(title); g.appendChild(kd); g.appendChild(tx); g.appendChild(sb); svg.appendChild(g);
+  return {from: (id, type) => out.get(id + "|" + type) || [], to: (id, type) => inn.get(id + "|" + type) || []};
+}
+
+function memModel() {
+  // the nodes and lines to draw, from every node and relationship the memory sent
+  const ix = memIndex(), nodes = new Map(), links = new Map();
+  const node = (id, kind, label, extra) => { if (!nodes.has(id)) nodes.set(id, {id, kind, label, ...extra}); return nodes.get(id); };
+  const link = (a, b, names, extra) => {
+    if (!nodes.has(a) || !nodes.has(b) || a === b) return;
+    const key = a + ">" + b, back = b + ">" + a;
+    if (links.has(back) && !extra) return;
+    const had = links.get(key);
+    if (had && had.names.length <= names.length) return;  // the direct relationship wins over a run
+    links.set(key, {key, a, b, names, ...(extra || {})});
+  };
+  const all = [...M.all.values()];
+  const kept = new Map(M.shelf.map((item) => [item.id, item]));
+  all.filter((d) => d.label === "Agent").forEach((d) => node(d.id, "asker", d.name || d.id.replace(/^agent:/, "")));
+  all.filter((d) => d.label === "Template").forEach((d) => {
+    const item = kept.get(d.id) || {};
+    const answers = ix.to(d.id, "INSTANCE_OF").reduce((n, q) => n + ix.to(q, "FROM_QUERY").length, 0);
+    node(d.id, "query", d.question || "", {d, state: stateOf(item.state ? item : {kind: "query", state: d.served ? "verified" : "unverified"}),
+      answers, evidence: ix.to(d.id, "ABOUT").length, uses: (d.uses || []).filter((u) => u.includes("."))});
+  });
+  all.filter((d) => d.label === "Finding").forEach((d) => {
+    const item = kept.get(d.id) || {};
+    node(d.id, "conclusion", d.title || "", {d, state: item.state || (Number(d.superseded) ? "replaced" : "current"), steps: (d.steps || []).length, rests: ix.from(d.id, "RESTS_ON").length});
+  });
+  all.filter((d) => d.label === "Question").forEach((d) => node(d.id, "question", d.text || "", {d, answers: ix.from(d.id, "GOT").length}));
+  // fields read: the schema elements a stored query USES, one ring each, shared
+  [...nodes.values()].filter((n) => n.kind === "query").forEach((n) => n.uses.forEach((f) => { node("f:" + f, "field", f); link(n.id, "f:" + f, ["USES"]); }));
+  // the stored query an answer came from, and the one a taught answer became
+  const templatesOf = (answer) => [
+    ...ix.from(answer, "FROM_QUERY").flatMap((q) => ix.from(q, "INSTANCE_OF")).map((t) => [t, ["FROM_QUERY", "INSTANCE_OF"]]),
+    ...ix.to(answer, "APPROVED_FROM").map((t) => [t, ["APPROVED_FROM"]])];
+  [...nodes.values()].filter((n) => n.kind === "question").forEach((q) => {
+    ix.from(q.id, "PHRASING_OF").forEach((t) => link(q.id, t, ["PHRASING_OF"]));
+    ix.from(q.id, "GOT").forEach((a) => {
+      templatesOf(a).forEach(([t, names]) => link(q.id, t, ["GOT", ...names]));
+      ix.from(a, "ASKED_BY").forEach((g) => link(g, q.id, ["GOT", "ASKED_BY"], {flip: true}));
+    });
+  });
+  [...nodes.values()].filter((n) => n.kind === "conclusion").forEach((f) => {
+    ix.from(f.id, "ANSWERS").forEach((q) => link(f.id, q, ["ANSWERS"]));
+    ix.from(f.id, "WRITTEN_BY").forEach((g) => link(f.id, g, ["WRITTEN_BY"]));
+    ix.from(f.id, "SUPERSEDES").forEach((o) => link(f.id, o, ["SUPERSEDES"]));
+    ix.from(f.id, "RESTS_ON").forEach((a) => templatesOf(a).forEach(([t, names]) => link(f.id, t, ["RESTS_ON", ...names])));
+  });
+  M.edges.filter((e) => ["CORRECTS", "ALTERNATIVE_TO", "READS_AS"].includes(e.type)).forEach((e) => link(e.start, e.end, [e.type]));
+  // a stored query asked many ways: its newest questions are drawn, the rest counted on it
+  const lit = G.lit || {nodes: new Map()};
+  nodes.forEach((t) => {
+    if (t.kind !== "query") return;
+    const qs = [...links.values()].filter((k) => k.b === t.id && nodes.get(k.a).kind === "question").map((k) => nodes.get(k.a));
+    if (qs.length <= FOLD_QUESTIONS) return;
+    const keep = new Set(qs.slice().sort((p, q) => String(q.d.at).localeCompare(String(p.d.at))).slice(0, FOLD_QUESTIONS).map((q) => q.id));
+    qs.forEach((q) => { if (!keep.has(q.id) && !lit.nodes.has(q.id)) q.folded = (q.folded || 0) + 1; });
+    t.more = qs.filter((q) => !keep.has(q.id) && !lit.nodes.has(q.id)).length;
+  });
+  nodes.forEach((q) => {  // folded for every stored query it reaches: not drawn
+    if (q.kind !== "question" || !q.folded) return;
+    const reach = [...links.values()].filter((k) => k.a === q.id && nodes.get(k.b).kind === "query").length;
+    if (q.folded >= reach) q.hidden = true;
+  });
+  const shown = new Map([...nodes].filter(([, n]) => !n.hidden));
+  return {nodes: shown, links: [...links.values()].filter((k) => shown.has(k.a) && shown.has(k.b))};
+}
+
+const LANE = {asker: .08, question: .3, conclusion: .5, query: .56, field: .8};
+const GR = {asker: 9, question: 4.5, conclusion: 8, query: 7.5, field: 5};
+const ROOM = {asker: 30, question: 6, conclusion: 16, query: 18, field: 10};  // the room a node keeps, its label included
+function seeded(text) { let h = 2166136261; for (const c of String(text)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return (h >>> 0) / 4294967296 - .5; }
+function gbox() { const box = $("dbox"); return [Math.max(480, box.clientWidth), Math.max(300, box.clientHeight)]; }
+
+function emptiest(x, H) {
+  // the height in a lane farthest from every node already placed: a new cluster starts in clear space
+  let best = H / 2, room = -1;
+  for (let y = H * .2; y < H * .8; y += 12) {  // clear of the edges, where a cluster has no room to open
+    let near = Infinity;
+    G.pos.forEach((p) => { near = Math.min(near, Math.hypot((p.x - x) * .5, p.y - y)); });
+    if (near > room) { room = near; best = y; }
+  }
+  return best;
+}
+function settleMemory(model) {
+  // New nodes start beside what they link to; a short force run places them. Nodes already on
+  // screen move at a tenth of the pace, so nothing jumps.
+  const [W, H] = gbox(), size = W + "x" + H;
+  if (G.size && G.size !== size) {  // the panel was resized: the same picture, stretched
+    const [w0, h0] = G.size.split("x").map(Number);
+    G.pos.forEach((p) => { p.x *= W / w0; p.y *= H / h0; });
+  }
+  G.size = size;
+  const ids = [...model.nodes.keys()];
+  const near = new Map(ids.map((id) => [id, []]));
+  model.links.forEach((k) => { near.get(k.a).push(k.b); near.get(k.b).push(k.a); });
+  const first = G.pos.size === 0;
+  let fresh = 0;
+  const order = ids.slice().sort((a, b) => (G.pos.has(b) ? 1 : 0) - (G.pos.has(a) ? 1 : 0));
+  order.forEach((id) => {
+    if (G.pos.has(id)) return;
+    fresh++;
+    const n = model.nodes.get(id), lane = LANE[n.kind] * W;
+    // askers link to everything, so they say little about where a node belongs
+    const placed = near.get(id).filter((o) => model.nodes.get(o).kind !== "asker").map((o) => G.pos.get(o)).filter(Boolean);
+    const x = placed.length ? (placed.reduce((s, p) => s + p.x, 0) / placed.length) * .4 + lane * .6 : lane;
+    const y = placed.length ? placed.reduce((s, p) => s + p.y, 0) / placed.length + seeded(id) * 60 : first ? H * (.5 + seeded(id) * .7) : emptiest(lane, H);
+    G.pos.set(id, {x: x + seeded(id + "x") * 30, y, born: true});
+  });
+  if (!fresh && !first) return;
+  const P = ids.map((id) => ({id, n: model.nodes.get(id), p: G.pos.get(id), vx: 0, vy: 0}));
+  const at = new Map(P.map((q) => [q.id, q]));
+  const steps = first ? 360 : 180, top = 34, bottom = 30, left = 40;
+  const right = (kind) => W - (kind === "field" ? 118 : kind === "query" || kind === "conclusion" ? 60 : 40);
+  for (let step = 0; step < steps; step++) {
+    const heat = 1 - step / steps;
+    for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) {
+      const a = P[i], b = P[j];
+      let dx = b.p.x - a.p.x, dy = b.p.y - a.p.y;
+      const d = Math.hypot(dx, dy) || .01;
+      const gap = ROOM[a.n.kind] + ROOM[b.n.kind] + 12;
+      let f = 5200 / (d * d);
+      if (d < gap) f += (gap - d) * .4;
+      dx /= d; dy /= d;
+      a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f;
+    }
+    model.links.forEach((k) => {
+      const a = at.get(k.a), b = at.get(k.b);
+      const rest = a.n.kind === "question" || b.n.kind === "question" ? 60 : 110;
+      const dx = b.p.x - a.p.x, dy = b.p.y - a.p.y, d = Math.hypot(dx, dy) || .01, f = (d - rest) * .015;
+      a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f;
+    });
+    P.forEach((q) => {
+      q.vx += (LANE[q.n.kind] * W - q.p.x) * (q.n.kind === "conclusion" ? .03 : .01);  // a conclusion keeps clear of the questions it answers
+      q.vy += (H / 2 - q.p.y) * .0008;
+      q.vx *= .78; q.vy *= .78;
+      const pace = first || q.p.born ? 1 : .3;
+      q.p.x += q.vx * heat * pace; q.p.y += q.vy * heat * pace;
+      q.p.x = Math.max(q.n.kind === "asker" ? 56 : left, Math.min(right(q.n.kind), q.p.x));
+      q.p.y = Math.max(top, Math.min(H - bottom, q.p.y));
+    });
+  }
+  if (first && P.length > 3) {  // a page opened on a memory with a past: the picture fills the panel
+    const ys = P.map((q) => q.p.y), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    if (y1 > y0) P.forEach((q) => { q.p.y = top + 20 + (q.p.y - y0) / (y1 - y0) * (H - top - bottom - 40); });
+  }
+  P.forEach((q) => { q.p.born = false; });
+}
+
+function shapeOf(n) {
+  const r = GR[n.kind];
+  if (n.kind === "query") return sv("rect", {class: "s", x: -r, y: -r, width: 2 * r, height: 2 * r});
+  if (n.kind === "conclusion") return sv("rect", {class: "s", x: -r * .72, y: -r * .72, width: r * 1.44, height: r * 1.44, transform: "rotate(45)"});
+  if (n.kind === "asker") { const w = Math.max(34, n.label.length * 6.2 + 12); return sv("rect", {class: "s", x: -w / 2, y: -9, width: w, height: 18, rx: 2}); }
+  return sv("circle", {class: "s", r});
+}
+function nodeLabel(n) {
+  if (n.kind === "asker") return sv("text", {class: "nm", y: 3.5}, n.label);
+  if (n.kind === "field") return sv("text", {class: "nm", x: 9, y: 3.5}, n.label);
+  if (n.kind === "question") return sv("text", {class: "nm", x: 0, y: -9, "text-anchor": "middle"}, clip(n.label, 44));
+  return sv("text", {class: "nm", y: GR[n.kind] + 14, "text-anchor": "middle"}, n.kind === "query" ? queryLabel(n) : clip(n.label, 30));
+}
+function queryLabel(n) {
+  // two stored queries that start alike are told apart by the fields only one of them reads
+  const own = clip(n.label, 30), twins = [...G.model.nodes.values()].filter((o) => o !== n && o.kind === "query" && clip(o.label, 30) === own);
+  if (!twins.length) return own;
+  const only = n.uses.filter((f) => twins.every((o) => !o.uses.includes(f))).map((f) => f.split(".").pop());
+  return only.length ? clip(n.label, 18) + " · " + only.slice(0, 2).join(", ") : own;
+}
+function badgeOf(n) {
+  if (n.kind === "query") return [n.answers ? n.answers + "×" : "", n.more ? "+" + n.more + " questions" : ""].filter(Boolean).join(" · ");
+  return "";
+}
+
+function drawMemory() {
+  // the memory graph as it is now, lit for the question on screen
+  const svg = $("gsvg"), model = memModel();
+  G.model = model;
+  settleMemory(model);
+  const [W, H] = gbox();
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  let eg = svg.querySelector("g.edges"), ng = svg.querySelector("g.nodes");
+  if (!eg) { eg = sv("g", {class: "edges"}); ng = sv("g", {class: "nodes"}); svg.appendChild(eg); svg.appendChild(ng); }
+  const lit = G.lit || {nodes: new Map(), links: new Map()};
+  eg.replaceChildren();
+  G.edgeEls = model.links.map((k) => {
+    const tone = lit.links.get(k.key) || lit.links.get(k.b + ">" + k.a);
+    const g = sv("g", {class: "ge" + (tone ? " lit " + tone : "") + (G.hover && (k.a === G.hover || k.b === G.hover) ? " hov" : "")});
+    const line = sv("line"), text = sv("text", {class: "halo"});
+    g.appendChild(line); g.appendChild(text);
+    eg.appendChild(g);
+    return {k, line, text};
+  });
+  const seen = new Set();
+  model.nodes.forEach((n) => {
+    seen.add(n.id);
+    const p = G.pos.get(n.id);
+    let el2 = G.els.get(n.id);
+    const sig = n.kind + "|" + (n.kind === "query" ? queryLabel(n) : n.label) + "|" + badgeOf(n);
+    if (!el2 || el2.sig !== sig) {
+      const g = sv("g", {class: "gn hit"});
+      g.appendChild(sv("circle", {class: "hitr", r: 12}));
+      g.appendChild(shapeOf(n));
+      g.appendChild(nodeLabel(n));
+      const badge = badgeOf(n);
+      if (badge) g.appendChild(sv("text", {class: "bd", x: GR[n.kind] + 5, y: -GR[n.kind] - 4}, badge));
+      const title = sv("title"); title.textContent = n.label; g.appendChild(title);
+      g.onmouseenter = () => { G.hover = n.id; g.classList.add("hov"); paintEdges(); };
+      g.onmouseleave = () => { G.hover = ""; g.classList.remove("hov"); paintEdges(); };
+      g.onclick = (ev) => popMemNode(n.id, ev);
+      g.setAttribute("role", "button");
+      g.setAttribute("aria-label", n.kind + ": " + n.label);
+      if (el2) el2.g.replaceWith(g); else { g.classList.add("fresh"); ng.appendChild(g); }
+      el2 = {g, sig};
+      G.els.set(n.id, el2);
+    }
+    void p;
+    const tone = lit.nodes.get(n.id);
+    el2.g.className.baseVal = "gn hit k-" + n.kind + (n.state ? " st-" + n.state : "") + (n.kind === "query" && n.state === "corrected" ? " fixed" : "")
+      + (n.kind === "query" && n.state === "replaced" ? " old" : "") + (n.kind === "conclusion" && n.state === "replaced" ? " old" : "")
+      + (n.kind === "conclusion" && n.state === "changed" ? " stale" : "") + (tone ? " lit " + tone : "") + (el2.g.classList.contains("fresh") ? " fresh" : "")
+      + (G.hover === n.id ? " hov" : "");
+  });
+  G.els.forEach((v, id) => { if (!seen.has(id)) { v.g.remove(); G.els.delete(id); } });
+  svg.classList.toggle("lit", lit.nodes.size > 0);
+  thinLabels(model, lit);
+  glide(model);
+  setTimeout(() => G.els.forEach((v) => v.g.classList.remove("fresh")), 600);
+}
+function glide(model) {
+  // nodes on screen move to where the layout put them over 450 ms; new ones appear in place
+  const from = new Map(), to = new Map();
+  model.nodes.forEach((n, id) => { const p = G.pos.get(id); to.set(id, {x: p.x, y: p.y}); from.set(id, G.shown.get(id) || {x: p.x, y: p.y}); });
+  const put = (f) => {
+    const at = (id) => { const a = from.get(id), b = to.get(id); return {x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f}; };
+    model.nodes.forEach((n, id) => { const p = at(id); G.shown.set(id, p); const e = G.els.get(id); if (e) e.g.setAttribute("transform", "translate(" + p.x.toFixed(1) + "," + p.y.toFixed(1) + ")"); });
+    G.edgeEls.forEach(({k, line, text}) => {
+      const a = G.shown.get(k.a), b = G.shown.get(k.b);
+      line.setAttribute("x1", a.x); line.setAttribute("y1", a.y); line.setAttribute("x2", b.x); line.setAttribute("y2", b.y);
+      const arrow = (k.flip ? (b.x > a.x) : (a.x > b.x)) ? "← " : "";
+      text.textContent = arrow + k.names.join(" › ") + (arrow ? "" : " →");
+      text.setAttribute("x", (a.x + b.x) / 2); text.setAttribute("y", (a.y + b.y) / 2 - 4);
+    });
+  };
+  cancelAnimationFrame(G.frame);
+  const moved = [...model.nodes.keys()].some((id) => { const a = from.get(id), b = to.get(id); return Math.abs(a.x - b.x) + Math.abs(a.y - b.y) > .5; });
+  if (!moved || still || instant) { put(1); edgeLabels(); return; }
+  const t0 = performance.now();
+  const frame = (now) => { const f = Math.min(1, (now - t0) / 450), e = 1 - Math.pow(1 - f, 3); put(e); if (f < 1) G.frame = requestAnimationFrame(frame); else edgeLabels(); };
+  put(0);
+  G.frame = requestAnimationFrame(frame);
+}
+function edgeLabels() {
+  // a relationship's name sits on its line where it covers no node and no other name
+  const boxes = [];
+  G.els.forEach((e, id) => {
+    const p = G.shown.get(id);
+    if (!p) return;
+    [e.g.querySelector(".s"), ...e.g.querySelectorAll("text.nm:not(.off)")].forEach((t) => {
+      if (!t || getComputedStyle(t).display === "none") return;
+      const b = t.getBBox();
+      boxes.push({x: p.x + b.x - 2, y: p.y + b.y - 1, w: b.width + 4, h: b.height + 2});
+    });
+  });
+  const cover = (r) => boxes.reduce((sum, o) => sum + Math.max(0, Math.min(r.x + r.w, o.x + o.w) - Math.max(r.x, o.x)) * Math.max(0, Math.min(r.y + r.h, o.y + o.h) - Math.max(r.y, o.y)), 0);
+  G.edgeEls.forEach(({k, text}) => {
+    if (getComputedStyle(text).display === "none") return;
+    const a = G.shown.get(k.a), b = G.shown.get(k.b);
+    const w = text.getComputedTextLength() + 6;
+    let pick = null;
+    for (const f of [.5, .38, .62, .28, .72, .2, .8]) {
+      for (const dy of [-4, 12]) {
+        const x = a.x + (b.x - a.x) * f, y = a.y + (b.y - a.y) * f + dy, r = {x: x - w / 2, y: y - 10, w, h: 13}, c = cover(r);
+        if (!pick || c < pick[3]) pick = [x, y, r, c];
+        if (!c) break;
+      }
+      if (!pick[3]) break;
+    }
+    text.setAttribute("x", pick[0]); text.setAttribute("y", pick[1]);
+    const crowded = (pick[3] > .25 * pick[2].w * pick[2].h || Math.hypot(b.x - a.x, b.y - a.y) < w + 24) && G.hover == null;
+    text.style.visibility = crowded ? "hidden" : "";
+    if (!crowded) boxes.push(pick[2]);
   });
 }
-function whyChain(p, st, edges) {
-  // question -> answer -> query -> stored query, with the judgment, the evidence and the fields it reads
-  const of = (label) => (st ? st.used : []).find((d) => d.label === label);
-  const q = of("Question"), a = of("Answer"), run = of("Query"), t = of("Template");
-  const nodes = [], links = [], ids = new Map();
-  const add = (key, d, node) => { ids.set(key, d ? d.id : key); nodes.push({id: ids.get(key), ...node}); };
-  add("q", q, {kind: "Question", text: p.question, sub: q && q.who ? "asked by " + q.who : "", col: 0, row: 0});
-  add("a", a, {kind: "Answer", text: plural(p.rows, "row"), sub: p.stored ? "from memory" : "worked out", col: 0, row: 1});
-  add("run", run, {kind: "Query", text: "the query that ran", sub: "", col: 0, row: 2});
-  if (p.written_for) add("t", t, {kind: "Stored query", text: p.written_for, sub: p.written_by ? "by " + p.written_by : "", col: 0, row: 3, tone: "memory"});
-  const real = (from, to, fallback) => {  // the relationship as the memory holds it, with its own direction
-    const e = (edges || []).find((k) => (k.start === ids.get(from) && k.end === ids.get(to)) || (k.start === ids.get(to) && k.end === ids.get(from)));
-    if (e) links.push({from: e.start, to: e.end, name: e.type}); else links.push({from: ids.get(from), to: ids.get(to), name: fallback});
+function paintEdges() {
+  $("gsvg").querySelectorAll("g.ge").forEach((g, i) => {
+    const k = G.model.links[i];
+    g.classList.toggle("hov", !!G.hover && !!k && (k.a === G.hover || k.b === G.hover));
+  });
+  edgeLabels();
+}
+function thinLabels(model, lit) {
+  // Each label takes the first of a few places that covers no node and no label placed before
+  // it; the lit ones go first. A label with no free place is hidden (shown on hover), except
+  // a lit one, which takes the place it covers least in.
+  const rank = (n) => (lit.nodes.has(n.id) ? 0 : {query: 1, conclusion: 1, asker: 2, field: 3, question: 4}[n.kind]);
+  const [W] = gbox(), boxes = [];
+  model.nodes.forEach((n) => {  // the shapes themselves
+    const e = G.els.get(n.id), p = G.pos.get(n.id), sh = e && e.g.querySelector(".s");
+    if (!sh) return;
+    const b = sh.getBBox();
+    boxes.push({x: p.x + b.x - 1, y: p.y + b.y - 1, w: b.width + 2, h: b.height + 2});
+  });
+  const cover = (r) => boxes.reduce((sum, o) => sum + Math.max(0, Math.min(r.x + r.w, o.x + o.w) - Math.max(r.x, o.x)) * Math.max(0, Math.min(r.y + r.h, o.y + o.h) - Math.max(r.y, o.y)), 0);
+  const PLACES = {
+    question: [[0, -9, "middle"], [0, 17, "middle"], [-8, -6, "end"], [8, -6, "start"], [8, 12, "start"], [-8, 12, "end"]],
+    query: [[0, 22, "middle"], [0, -12, "middle"], [12, 4, "start"], [-12, 4, "end"]],
+    conclusion: [[0, 22, "middle"], [0, -12, "middle"], [12, 4, "start"], [-12, 4, "end"]],
+    field: [[9, 3.5, "start"], [-9, 3.5, "end"], [0, -9, "middle"], [0, 16, "middle"]],
   };
-  real("q", "a", "GOT"); real("a", "run", "FROM_QUERY");
-  if (ids.has("t")) real("run", "t", "INSTANCE_OF");
-  if (p.judgments.length) { nodes.push({id: "j", kind: "Judgment", text: p.judgments[0], sub: p.judgments.length > 1 ? "+" + (p.judgments.length - 1) + " more" : "", col: 1, row: 1, tone: "soft"}); links.push({from: ids.get("a"), to: "j", name: "USED"}); }
-  const low = ids.has("t") ? 3 : 2;
-  const on = ids.has("t") ? ids.get("t") : ids.get("run");
-  if (p.evidence.length) { nodes.push({id: "e", kind: "Evidence", text: p.evidence[0], sub: p.evidence.length > 1 ? "+" + (p.evidence.length - 1) + " more" : "", col: 1, row: low, tone: "soft"}); links.push({from: "e", to: on, name: "ABOUT"}); }
-  if (p.fields.length) { nodes.push({id: "f", kind: "Fields in the data", text: p.fields.slice(0, 2).join(", "), sub: p.fields.length > 2 ? "+" + (p.fields.length - 2) + " more" : "", col: 0, row: low + 1, tone: "soft"}); links.push({from: on, to: "f", name: "USES"}); }
+  [...model.nodes.values()].sort((a, b) => rank(a) - rank(b)).forEach((n) => {
+    const e = G.els.get(n.id), t = e && e.g.querySelector("text.nm");
+    if (!t || n.kind === "asker" || (n.kind === "question" && !lit.nodes.has(n.id))) return;
+    t.classList.remove("off");
+    const p = G.pos.get(n.id);
+    let best = null;
+    for (const [dx, dy, anchor] of PLACES[n.kind]) {
+      t.setAttribute("x", dx); t.setAttribute("y", dy); t.setAttribute("text-anchor", anchor);
+      let b = t.getBBox(), shift = 0;
+      if (p.x + b.x < 4) shift = 4 - (p.x + b.x); else if (p.x + b.x + b.width > W - 4) shift = W - 4 - (p.x + b.x + b.width);
+      const r = {x: p.x + b.x + shift - 2, y: p.y + b.y - 1, w: b.width + 4, h: b.height + 2}, c = cover(r);
+      if (!best || c < best.c) best = {c, dx: dx + shift, dy, anchor, r};
+      if (c === 0) break;
+    }
+    if (best.c > 0 && !lit.nodes.has(n.id)) { t.classList.add("off"); t.setAttribute("x", PLACES[n.kind][0][0]); t.setAttribute("y", PLACES[n.kind][0][1]); t.setAttribute("text-anchor", PLACES[n.kind][0][2]); return; }
+    t.setAttribute("x", best.dx); t.setAttribute("y", best.dy); t.setAttribute("text-anchor", best.anchor);
+    boxes.push(best.r);
+  });
+}
+
+function memLit(x) {
+  // the part of the memory this question used or changed, with the meaning colour of each
+  const nodes = new Map(), links = new Map();
+  if (!x || !G.model) return {nodes, links};
+  const model = G.model, has = (id) => model.nodes.has(id);
+  const light = (id, tone) => { if (has(id) && !nodes.has(id)) nodes.set(id, tone); };
+  const join = (a, b, tone) => model.links.filter((k) => (k.a === a && k.b === b) || (k.a === b && k.b === a)).forEach((k) => { if (!links.has(k.key)) links.set(k.key, tone); });
+  const fields = (t, tone) => { const n = model.nodes.get(t); if (n && n.uses) n.uses.forEach((f) => { light("f:" + f, tone); join(t, "f:" + f, tone); }); };
+  const asker = "agent:" + (x.who || "");
+  const asked = (x.stages.map((st) => st.asked).filter(Boolean).pop() || {}).id
+    || [...M.all.values()].filter((d) => d.label === "Question" && d.text === x.text).map((d) => d.id).pop();
+  const path = (t, tone) => {
+    light(t, tone); fields(t, tone);
+    if (asked) { light(asked, tone); join(asked, t, tone); }
+    if (has(asker) && asked) { light(asker, tone); join(asker, asked, tone); }
+    model.links.filter((k) => k.names[0] === "READS_AS" && k.b === t && k.a === asker).forEach((k) => links.set(k.key, tone));
+    model.links.filter((k) => k.names[0] === "ALTERNATIVE_TO" && (k.a === t || k.b === t)).forEach((k) => { links.set(k.key, "quiet"); light(k.a === t ? k.b : k.a, "quiet"); });
+  };
+  const why = x.stages.filter((st) => st.tool === "why").pop();
+  if (x.kind === "why" && why) {
+    const used = why.used || [];
+    const t = used.filter((d) => d.label === "Template").pop(), q = used.filter((d) => d.label === "Question").pop();
+    if (q) light(q.id, "memory");
+    if (t) { light(t.id, "memory"); fields(t.id, "memory"); if (q) join(q.id, t.id, "memory"); }
+    if (q) model.links.filter((k) => k.b === q.id && model.nodes.get(k.a).kind === "asker").forEach((k) => { light(k.a, "memory"); links.set(k.key, "memory"); });
+    return {nodes, links};
+  }
+  const fix = x.stages.filter((st) => st.tool === "recall").pop();
+  if (x.correction && fix) {
+    // the stored query this correction made: added by any step of the exchange (a scoped reading is stored before the recall)
+    const made = x.stages.flatMap((st) => st.added || []).filter((d) => d.label === "Template");
+    made.forEach((d) => { light(d.id, "corrected"); fields(d.id, "corrected"); });
+    fix.changed.concat(fix.used).filter((d) => d.label === "Template").forEach((d) => {
+      const n = model.nodes.get(d.id);
+      if (n) light(d.id, n.state === "replaced" ? "old" : made.length ? "quiet" : "corrected");
+    });
+    model.links.filter((k) => k.names[0] === "ALTERNATIVE_TO" && (nodes.get(k.a) === "corrected" || nodes.get(k.b) === "corrected")).forEach((k) => links.set(k.key, "corrected"));
+    model.links.filter((k) => k.names[0] === "CORRECTS" && nodes.has(k.a)).forEach((k) => { links.set(k.key, "corrected"); light(k.b, "old"); });
+    model.links.filter((k) => k.names[0] === "READS_AS" && nodes.get(k.b) === "corrected").forEach((k) => { links.set(k.key, "corrected"); light(k.a, "corrected"); });
+    // the earlier answers run again: their questions now reach the correcting stored query
+    model.links.filter((k) => nodes.get(k.b) === "corrected" && model.nodes.get(k.a).kind === "question" && k.names.includes("INSTANCE_OF")).forEach((k) => { links.set(k.key, "corrected"); light(k.a, "corrected"); });
+    return {nodes, links};
+  }
+  if (x.hit) { path(x.hit.id, x.stale ? "changed" : "memory"); }
+  x.stages.forEach((st) => (st.added || []).forEach((d) => {
+    if (d.label === "Template" && !x.hit) path(d.id, "worked");
+    if (d.label === "Finding") {
+      light(d.id, "worked");
+      model.links.filter((k) => k.a === d.id).forEach((k) => { if (["SUPERSEDES", "ANSWERS", "WRITTEN_BY"].includes(k.names[0])) { links.set(k.key, k.names[0] === "SUPERSEDES" ? "changed" : "worked"); light(k.b, k.names[0] === "SUPERSEDES" ? "changed" : "worked"); } });
+    }
+  }));
+  x.stages.flatMap((st) => st.flagged || []).forEach((id) => light(id, "changed"));
+  if (x.hit && x.hit.label === "Finding") {  // a found conclusion leaves no relationship to this question
+    if (asked) { light(asked, "memory"); if (has(asker)) { light(asker, "memory"); join(asker, asked, "memory"); } }
+    model.links.filter((k) => k.a === x.hit.id && ["ANSWERS", "WRITTEN_BY"].includes(k.names[0])).forEach((k) => { links.set(k.key, "memory"); light(k.b, "memory"); });
+  }
+  if (!x.hit && asked && nodes.size) { light(asked, "worked"); if (has(asker)) { light(asker, "worked"); join(asker, asked, "worked"); } }
   return {nodes, links};
 }
-function fixChain(x) {
-  // the stored query that was replaced, the one that corrects it, and the answers run again
-  const c = x.correction, st = x.stages.filter((g) => g.tool === "recall").pop();
-  const made = st ? st.added.concat(st.changed, st.used).filter((d) => d.label === "Template") : [];
-  const nodes = [{id: "old", kind: "Stored query \u00B7 replaced", text: c.was || "the earlier reading", sub: "", col: 0, row: 0, tone: "old"},
-    {id: "new", kind: "Stored query \u00B7 corrected", text: c.now || c.note, sub: c.by ? "by " + c.by : "", col: 1, row: 0, tone: "corrected"}];
-  const links = [{from: "new", to: "old", name: "CORRECTS", tone: "corrected"}];
-  c.rerun.slice(0, 2).forEach((item, i) => {
-    nodes.push({id: "o" + i, kind: "Answer \u00B7 " + (item.who || "an agent"), text: item.was || plural(item.old_rows, "row"), sub: "kept, marked", col: 0, row: i + 1, tone: "old"});
-    nodes.push({id: "n" + i, kind: "Answer \u00B7 re-run", text: item.now || plural(item.new_rows, "row"), sub: item.who || "", col: 1, row: i + 1, tone: "corrected"});
-    links.push({from: "n" + i, to: "o" + i, name: "RECOMPILED_FROM"});
-  });
-  void made;
-  return {nodes, links, gap: 124};
+
+function memCount() {
+  const n = (label) => [...M.all.values()].filter((d) => d.label === label).length;
+  const q = n("Template"), c = n("Finding");
+  const wide = $("dbox").clientWidth > 640;
+  return q + c ? plural(q, wide ? "stored query" : "query", wide ? "stored queries" : "queries") + (c ? " · " + plural(c, "conclusion") : "") + " · " + plural(n("Question"), "question") : "empty";
+}
+function memKey() {
+  const key = $("gkey");
+  key.replaceChildren();
+  const one = (kind, word) => {
+    const s = sv("svg", {class: "g", width: 14, height: 14, viewBox: "-7 -7 14 14"});
+    const g = sv("g", {class: "gn k-" + kind}); g.appendChild(kind === "asker" ? sv("rect", {class: "s", x: -6, y: -4, width: 12, height: 8}) : shapeOf({kind, label: ""}));
+    s.appendChild(g);
+    const span = el("span"); span.appendChild(s); span.appendChild(document.createTextNode(word)); key.appendChild(span);
+  };
+  one("query", "stored query"); one("conclusion", "conclusion"); one("question", "question"); one("asker", "asker"); one("field", "field it reads");
+}
+
+function setView(mode, manual) {
+  if (manual) V.manual = true;
+  else if (V.manual) return;
+  V.mode = mode;
+  applyView();
+}
+function applyView() {
+  const mem = V.mode === "memory";
+  $("dsvg").style.display = mem ? "none" : "";
+  if (mem) $("gsvg").removeAttribute("hidden"); else $("gsvg").setAttribute("hidden", "");
+  $("dkey").hidden = mem; $("gkey").hidden = !mem;
+  $("vdata").setAttribute("aria-pressed", String(!mem)); $("vmem").setAttribute("aria-pressed", String(mem));
+  $("dcount").textContent = mem ? memCount() : D.total.toLocaleString() + " records";
+  if (mem) { G.lit = memLit(cur); drawMemory(); memKey(); }
+}
+function refreshMemory() {
+  // the memory changed, or what this question lights did: draw it again when it is on screen
+  if (V.mode === "memory") { G.model = memModel(); G.lit = memLit(cur); drawMemory(); $("dcount").textContent = memCount(); }
+  else { G.model = memModel(); settleMemory(G.model); }
+}
+$("vdata").onclick = () => setView("data", true);
+$("vmem").onclick = () => setView("memory", true);
+
+function popMemNode(id, ev) {
+  const n = G.model && G.model.nodes.get(id);
+  if (!n) return;
+  if (n.kind === "query" || n.kind === "conclusion") { popStored(id, ev); return; }
+  const near = G.model.links.filter((k) => k.a === id || k.b === id).map((k) => [k.names.join(" › "), G.model.nodes.get(k.a === id ? k.b : k.a)]);
+  const kind = {question: "Question", asker: "Asker", field: "Field in the data"}[n.kind];
+  pop(ev, kind, n.label, (box) => {
+    if (n.kind === "question") facts(box, [["answers", n.answers], ["asked", ago(n.d.at)]]);
+    near.forEach(([names, other]) => { const r = el("div", "rec"); r.appendChild(el("div", "f1", names)); r.appendChild(el("div", "f2", clip(other.label, 34))); box.appendChild(r); });
+  }, true);
 }
 
 /* ================= questions ================= */
@@ -793,7 +1244,8 @@ function exchange(kind, who, text) {
   clearData(true);
   D.nodes.forEach((n) => n.g.classList.remove("wrote"));
   $("drawer").hidden = true;
-  showChain(null);
+  V.manual = false; G.lit = null;  // the view changes when the question first touches the data or the memory
+  refreshMemory();
   renderQ(); renderMem();
   return x;
 }
@@ -814,7 +1266,8 @@ async function handle(e) {
     return;
   }
   if (e.t === "question") { exchange("ask", e.who, e.text); return; }
-  if (e.t === "memory" && e.start) { keepMemory(e); renderMem(); return; }
+  if (e.t === "memory" && e.start) { keepMemory(e); renderMem(); refreshMemory(); return; }
+  if (e.t === "data" && !(HOLD.has(e.tool) && e.kind === "query") && !(cur && !cur.closed && (cur.hit || cur.correction || cur.settled))) setView("data");  // a query runs on the data: the data is shown
   if (editing) {  // one record is being changed: the question on screen stays
     if (e.t === "data") { await lightData(e); return; }
     if (e.t === "change") {
@@ -849,13 +1302,15 @@ async function handle(e) {
     x.stage = "";
     if (e.relate && (e.relate.note || (e.relate.lines || []).length)) x.relates.push(e.relate);
     if (e.filters && e.filters.length) x.filters = e.filters;
+    if (e.readings) x.readings = e.readings;
+    if (e.tool === "ask" && e.match && e.match.length) x.how = e.match;
     const stale = (e.lines || []).filter((line) => /^CHANGED:/.test(line)).map((line) => line.replace(/^CHANGED:\s*/, ""));
     if (stale.length) x.staleLines = stale;
     if (e.answer_id && e.columns) {
       const table = {id: e.answer_id, columns: e.columns, rows: e.rows || [], row_count: e.row_count};
       if (x.held.length) x.waiting = table; else x.table = table;  // rows follow the query that read them
     }
-    if (e.correction) { x.correction = e.correction; x.chain = fixChain(x); showChain(x.chain); }
+    if (e.correction) { x.correction = e.correction; x.settled = true; setView("memory"); }
     if (e.command) { x.command = e.command; x.query = e.query; x.params = e.params || {}; }
     if ((e.lines || []).some((line) => /^CHANGED:/.test(line))) x.also = "stored conclusion changed";
   } else if (e.t === "memory") {
@@ -873,13 +1328,15 @@ async function handle(e) {
       if (st.hit && pick && !(st.flagged || []).length && (st.tool === "ask" || !x.hit || x.hit.label !== "Template")) x.hit = pick;
       if ((st.flagged || []).length) x.stale = true;
       if (checking(x)) x.doing = CHECKING;
+      if (x.hit || st.tool === "recall") setView("memory");
+      refreshMemory();
       renderQ(); renderMem();
       if (st.stage === "memory") await pause(st.hit ? 700 : 420);
       for (const held of x.held.splice(0)) { if (x.hit) x.doing = checking(x) ? CHECKING : "Running the stored query"; renderQ(); await lightData(held); }
       if (x.waiting) { x.table = x.waiting; x.waiting = null; }
       const landed = st.added.filter((d) => STORED.has(d.label));
-      if (landed.length) { landed.forEach((d) => M.fresh.add(d.id)); renderMem(); await pause(620); }
-    }
+      if (landed.length) { landed.forEach((d) => M.fresh.add(d.id)); x.settled = true; setView("memory"); refreshMemory(); renderMem(); await pause(620); }
+    } else refreshMemory();
     renderQ(); renderMem();
   } else if (e.t === "says" || e.t === "reminded") {
     x.notes.push(e.text);
@@ -887,7 +1344,7 @@ async function handle(e) {
     x.answer = e.text;
   } else if (e.t === "closing") {
     if (x.waiting) { x.table = x.waiting; x.waiting = null; }
-    const corrected = x.steps.some((s) => s.tool === "recall" && /^corrected/.test(s.did));
+    const corrected = !!x.correction || x.steps.some((s) => s.tool === "recall" && /^corrected/.test(s.did));
     if (e.shelf) M.shelf = e.shelf;
     if (e.failure) x.verdict = ["error", "No answer"];
     else if (e.rows_changed) x.verdict = ["changed", "Changed"];
@@ -897,22 +1354,24 @@ async function handle(e) {
     else x.verdict = ["error", "No answer"];
     Object.assign(x, {seconds: e.seconds, cost: e.agent_usd + e.judgment_usd, agent_usd: e.agent_usd, judgment_usd: e.judgment_usd,
       failure: e.failure || "", match: e.match, diff: e.rows_changed, figures: e.figures});
+    if (e.readings) x.readings = e.readings;
     if (e.source === "worked out now" || e.failure) x.hit = null;
     else if (e.match && M.all.get(e.match.id)) x.hit = M.all.get(e.match.id);  // the server says which one served it
     else if (x.hit && x.hit.label !== (e.source === "from memory" ? "Template" : "Finding")) x.hit = null;
     x.closed = true; x.stage = "";
     await pause(200);
+    refreshMemory();
     renderQ(); renderMem();
   } else if (e.t === "why") {
     const p = e.path;
     x.text = "Why: " + p.question;
-    x.verdict = ["quiet", "Path in memory"];
+    x.verdict = ["ink", "Path in memory"];
     x.facts = [["path", "question, answer, " + (p.written_for ? "stored query" : "query")], ["judged", p.judgments[0] || "no judgment"],
       ["evidence", p.evidence.join("; ") || "none"], ["reads", p.fields.join(", ")]];
     x.query = p.query;
+    if (e.match && e.match.length) { x.how = e.match; x.howOpen = true; }
     if (e.relate) x.relates.push(e.relate);
-    x.chain = whyChain(p, x.stages.filter((g) => g.tool === "why").pop(), x.edges);
-    showChain(x.chain);
+    setView("memory");
     x.closed = true; x.stage = "";
     renderQ(); renderMem();
   } else if (e.t === "change") {
@@ -1050,7 +1509,7 @@ function agents() {
 }
 
 /* ================= the question and its answer ================= */
-const TONE_OF = {worked: "worked", memory: "memory", changed: "changed", corrected: "corrected", error: "error", quiet: "quiet"};
+const TONE_OF = {ink: "ink", worked: "worked", memory: "memory", changed: "changed", corrected: "corrected", error: "error", quiet: "quiet"};
 function toneOf(x) {
   if (x.verdict) return TONE_OF[x.verdict[0]] || "quiet";
   if (x.hit) return "memory";
@@ -1144,7 +1603,7 @@ function skippedOf(m) {
   const wrote = tools(was, "run") - tools(now, "run");
   if (wrote > 0) list.push(wrote === 1 ? "query written" : wrote + " queries written");
   const checks = tools(was, "remember") + tools(was, "note") - tools(now, "remember") - tools(now, "note");
-  if (checks > 0) list.push(checks === 1 ? "check" : checks + " checks");
+  if (checks > 0) list.push(checks === 1 ? "query stored" : checks + " items stored");
   if (was.turns > now.turns) list.push(plural(was.turns - now.turns, "model turn"));
   const less = was.statements - now.statements;
   return list.length && less > 0 ? {list, run: now.statements, less} : null;
@@ -1181,6 +1640,16 @@ function matchBlock(x) {
   const when = ago(d.at), reused = item.reused || 0;
   prov.appendChild(document.createTextNode((when && when !== "just now" ? " · " + when : "") + (x.closed ? " · reused " + reused + "×" : " · in use")));
   stored.appendChild(prov);
+  const r = x.readings;
+  if (!conclusion && r && r.reading_for) {  // the words have several readings: whose this one is
+    const tag = el("div", "rtag"), mine = r.reading_for === "you";
+    const whose = mine ? "your reading" : r.reading_for.startsWith("team:") ? r.reading_for.slice(5) + "'s reading" : "everyone's reading";
+    tag.appendChild(el("span", "t" + (mine ? " you" : ""), whose + (r.reading_label ? ": " + r.reading_label : "")));
+    const other = (r.other_readings || [])[0];
+    if (other && other.reading) tag.appendChild(el("span", "o", (other.held_by || []).join(", ") + " reads it as " + other.reading));
+    tag.title = r.said || "";
+    stored.appendChild(tag);
+  }
   line("", stored, ["v", "h"]);
   const chip = el("div", "chip");
   chip.appendChild(el("span", "mk used" + (conclusion ? " c" : "")));
@@ -1208,6 +1677,89 @@ function skippedBlock(x) {
   return box;
 }
 
+/* ================= how a match was found ================= */
+const STAGE_WORD = {search: "Search", judge: "Judge", values: "Values", run: "Run", check: "Check", path: "Path"};
+const ARM_WORD = {fulltext: "text", text: "text", vector: "vector", graph: "graph"};
+const p2 = (p) => (typeof p === "number" ? p.toFixed(2) : "");
+function armsOf(c, stage) {
+  return (c.arms || []).map((a) => {
+    const word = ARM_WORD[a] || a.replace(/_/g, " ");
+    if (/(^| )vector$/.test(word) && stage.vector_kind) return word.replace(/vector$/, stage.vector_kind);
+    if (word === "graph" && (c.via || []).length) return "graph via " + c.via.slice(0, 2).join(", ");
+    return word;
+  });
+}
+function stageFact(st) {
+  // one line of labels and numbers; the server's sentence stays in the tooltip
+  if (st.key === "search") {
+    if (st.how === "repeat") return st.repeat === "canonical" ? "its own question · no search" : "same words as before · no search";
+    if (st.how === "all") return "no index search · all " + (st.seen || "") + " to the judge";
+    const won = (st.candidates || [])[0];
+    if (!won) return "no stored query found";
+    return plural((st.candidates || []).length, "candidate") + (st.seen ? " · judge saw " + st.seen : "") + " · #1 by " + armsOf(won, st).join(" + ");
+  }
+  if (st.key === "judge") {
+    if (st.choice === "none") return "none fits" + (st.p !== undefined && st.p !== null ? " · p " + p2(st.p) : "");
+    const r = st.runner_up, model = st.model ? st.model.split("/").pop().replace(/-\d{8}$/, "") : "";
+    return "fits · p " + p2(st.p) + (model ? " · " + model : "") + (r && typeof r.p === "number" ? (r.id === "none" ? " · none " : " · next ") + p2(r.p) : "");
+  }
+  if (st.key === "values") return (st.values || []).map((v) => "$" + v.name + " = " + v.value + " · " + v.how + (typeof v.p === "number" ? " p " + p2(v.p) : "")).join("; ") || st.fact;
+  if (st.key === "run") return plural(st.rows || 0, "row") + " · " + Math.round(st.ms || 0) + " ms";
+  if (st.key === "check") return st.ran ? "p " + p2(st.p) + " · " + (st.passed ? "passed" : "failed") : typeof st.p === "number" && typeof st.below === "number" ? "skipped · p " + p2(st.p) + " ≥ " + p2(st.below) : st.fact;
+  if (st.key === "path") return (st.features || []).join(" + ") + (st.ms !== undefined ? " · " + Math.round(st.ms) + " ms" : "");
+  return st.fact || "";
+}
+function stagesBlock(x) {
+  // the real stages of the match, one line each; a line opens to its Relate statement
+  const box = el("div", "stages");
+  box.setAttribute("role", "list");
+  box.setAttribute("aria-label", "How the match was found");
+  x.stageOpen = x.stageOpen || new Set();
+  x.how.forEach((st, i) => {
+    const row = el("div", "stage"), head = btn("");
+    row.setAttribute("role", "listitem");
+    head.appendChild(el("span", "no", String(i + 1)));
+    head.appendChild(el("span", "lb", STAGE_WORD[st.key] || st.label || st.key));
+    const fact = el("span", "ft", stageFact(st));
+    head.title = st.fact || "";
+    head.appendChild(fact);
+    const open = x.stageOpen.has(st.key);
+    const deeper = st.statement || (st.candidates || []).length;
+    if (deeper) { head.appendChild(chevron()); head.setAttribute("aria-expanded", String(open)); head.onclick = () => { if (open) x.stageOpen.delete(st.key); else x.stageOpen.add(st.key); renderQ(); }; }
+    else head.disabled = true;
+    row.appendChild(head);
+    if (open && deeper) {
+      const more = el("div", "more");
+      (st.candidates || []).slice(0, 3).forEach((c, k) => {
+        const won = x.hit ? c.id === x.hit.id : k === 0;
+        const line = el("div", "cand" + (won ? " won" : ""));
+        line.appendChild(el("span", "r", "#" + (c.rank || k + 1)));
+        const q = el("span", "q", c.question || c.id); q.title = c.question || ""; line.appendChild(q);
+        line.appendChild(el("span", "a", armsOf(c, st).join(" · ")));
+        more.appendChild(line);
+      });
+      if (st.statement) {
+        more.appendChild(el("pre", "", st.statement));
+        const cp = btn("quiet cp", "Copy");
+        cp.onclick = () => copy(st.statement, cp);
+        more.appendChild(cp);
+      }
+      row.appendChild(more);
+    }
+    box.appendChild(row);
+  });
+  return box;
+}
+
+function shortTitle(x, step) {
+  // a correction is said in a few words; the instruction it was given is one click away
+  const fixing = /^(Correct the stored query|For [^:]+): /.exec(x.text);
+  if (!fixing) return "";
+  const c = x.correction, field = c && c.now ? c.now.split(" = ")[0] : "";
+  const head = fixing[1].startsWith("For") ? fixing[1] : "Correct it";
+  if (c && c.phrase && field) return head + ": " + c.phrase + " = " + field;
+  return step && step.label ? step.label : head;
+}
 function canFix(x) { return x.closed && x === X[X.length - 1] && x.kind === "ask" && x.who !== "you" && S.can_correct && !x.failure && !x.correction; }
 function wrongButton(x) {
   const wrong = btn("wrong", "Wrong reading?");
@@ -1216,7 +1768,7 @@ function wrongButton(x) {
   return wrong;
 }
 function verdictRow(x) {
-  const tone = toneOf(x), row = el("div", "verdict t-" + tone + (x.closed ? (x.verdict[1].length > 16 ? " long" : "") : " running"));
+  const tone = toneOf(x), row = el("div", "verdict t-" + tone + (x.closed ? (x.verdict[1].length > (innerWidth < 1400 ? 12 : 16) ? " long" : "") : " running"));
   row.appendChild(el("div", "sq"));
   row.appendChild(el("div", "word" + (x.closed ? "" : " doing"), x.closed ? x.verdict[1] : (x.doing || "Working")));
   const time = el("div", "secs");
@@ -1480,17 +2032,32 @@ function renderQ() {
     return;
   }
   const head = el("div", "qhead");
+  const step = x.n ? (S.steps || [])[x.n - 1] : null;
   if (x.who) head.appendChild(el("div", "tag", x.who === "you" ? "you, to the agent" : x.who));
   if (x.hit) head.appendChild(matchBlock(x));
-  else { const q = el("div", "qtext", x.text); q.title = x.text; head.appendChild(q); }
-  const step = x.n ? (S.steps || [])[x.n - 1] : null;
-  if (step && step.look_for && (step.kind !== "ask" || step.text === x.text)) {
-    const cap = el("div", "cap", step.look_for.split(/(?<=\.)\s/)[0]);
+  else {
+    const short = shortTitle(x, step), q = el("div", "qtext", short && !x.fullText ? short : x.text);
+    q.title = x.text;
+    head.appendChild(q);
+    if (short) { const full = btn("qfull", x.fullText ? "short" : "full text"); full.onclick = () => { x.fullText = !x.fullText; renderQ(); }; head.appendChild(full); }
+  }
+  if (step && (step.caption || step.look_for) && (step.kind !== "ask" || step.text === x.text)) {
+    const cap = el("div", "cap", step.caption || step.look_for.split(/(?<=\.)\s/)[0]);
     cap.title = step.look_for;
     head.appendChild(cap);
   }
   box.appendChild(head);
-  if (x.hit) { const skipped = skippedBlock(x); if (skipped) box.appendChild(skipped); }
+  if (x.hit) {
+    const skipped = skippedBlock(x);
+    if (skipped) box.appendChild(skipped);
+    if (x.how && x.closed) {
+      const how = btn("link howm", x.howOpen ? "hide how it matched" : "how it matched");
+      how.setAttribute("aria-expanded", String(!!x.howOpen));
+      how.onclick = () => { x.howOpen = !x.howOpen; renderQ(); };
+      box.appendChild(how);
+      if (x.howOpen) box.appendChild(stagesBlock(x));
+    }
+  }
   else if (x.correction) box.appendChild(correctionBlock(x));
   else if (x.kind === "ask" || x.kind === "note") box.appendChild(rail(x));
   const ans = el("div", "ans");
@@ -1500,9 +2067,19 @@ function renderQ() {
     field.placeholder = "What did you mean?";
     field.setAttribute("aria-label", "What did you mean?");
     field.maxLength = 300;
-    form.appendChild(field); form.appendChild(btn("", "Correct"));
+    form.appendChild(field);
+    const scope = el("div", "for");  // whose reading the correction is: the asker's, or everyone's
+    scope.setAttribute("role", "group"); scope.setAttribute("aria-label", "For whom");
+    [["me", "for " + (x.who || "me")], ["everyone", "for everyone"]].forEach(([key, word]) => {
+      const b = btn("", word);
+      b.setAttribute("aria-pressed", String((x.fixFor || "everyone") === key));
+      b.onclick = () => { x.fixFor = key; scope.querySelectorAll("button").forEach((o) => o.setAttribute("aria-pressed", String(o === b))); field.focus(); };
+      scope.appendChild(b);
+    });
+    form.appendChild(scope);
+    form.appendChild(btn("", "Correct"));
     form.lastChild.type = "submit";
-    form.onsubmit = (ev) => { ev.preventDefault(); const text = field.value.trim(); if (text) { x.fixing = false; act("correct", "you", text); } };
+    form.onsubmit = (ev) => { ev.preventDefault(); const text = field.value.trim(); if (text) { x.fixing = false; act("correct", x.who || "you", (x.fixFor === "me" ? "--for me " : "") + text); } };
     ans.appendChild(form);
   }
   if (x.closed && x.staleLines) ans.appendChild(el("div", "stale", x.staleLines.join("\n")));
@@ -1520,7 +2097,7 @@ function renderQ() {
     x.finding.steps.slice(0, 5).forEach((text, i) => { const one = el("div", "s", (i + 1) + ". " + text); one.title = text; kept.appendChild(one); });
     ans.appendChild(kept);
   }
-  const rows = answerBox(x);
+  const rows = x.kind === "why" && x.how ? stagesBlock(x) : answerBox(x);
   if (rows) ans.appendChild(rows);
   box.appendChild(ans);
   if (said && said.more) {  // "more" only when three lines cut the text
@@ -1691,6 +2268,8 @@ function renderDrawer() {
     head.appendChild(el("div", "figs", plural(rel.count, "statement") + ", " + rel.ms + " ms"));
     part.appendChild(head);
     if (rel.note) part.appendChild(el("div", "note", rel.note.replace(/^Relate: /, "")));
+    const searched = (x.how || []).find((st) => st.key === "search");
+    if (!rel.note && searched) part.appendChild(el("div", "note", "match: " + stageFact(searched)));
     if (body) part.appendChild(el("pre", "", body));
     box.appendChild(part);
   }
@@ -1768,7 +2347,7 @@ function renderOnce() {
   const left = S.data_title || "the data";
   const short = left.replace(/^the /, "").replace(/'s data$/, " data");
   dataTitle = short;
-  $("dtitle").textContent = short;
+  $("vdata").textContent = short;
   const who = $("who");
   who.replaceChildren();
   agents().forEach((n) => { const o = el("option", "", n); o.value = n; who.appendChild(o); });
@@ -1829,7 +2408,7 @@ $("ask").addEventListener("submit", (event) => {
 let resized = null;
 window.addEventListener("resize", () => {
   clearTimeout(resized);
-  resized = setTimeout(() => { if (S.schema && !playing) { rebuildData(); if (cur) { cur.fit = 0; renderQ(); } } }, 250);
+  resized = setTimeout(() => { if (S.schema && !playing) { rebuildData(); applyView(); if (cur) { cur.fit = 0; renderQ(); } } }, 250);
 });
 // the fixed verdict words of docs/page-design.md: "Worked out now", "From memory", "From a stored conclusion", "Corrected", "Changed"
 poll();

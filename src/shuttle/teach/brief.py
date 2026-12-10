@@ -15,6 +15,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from shuttle import matchlog
 from shuttle.contracts import APPROVED, SchemaSummary, TemplateRecord
 from shuttle.errors import ProviderError, RegistryError, StoreError
 from shuttle.graph import TemplateStore, retrieval
@@ -253,7 +254,7 @@ def build_brief(
                 store = TemplateStore(conn, read_only=True)
                 ranked = memory.search_templates(
                     conn, schema.graph, question, qvec, servable_only=False,
-                    top=settings.examples,
+                    top=settings.examples, purpose=matchlog.BRIEF_EXAMPLES,
                 )  # fmt: skip
                 for template_id, _score in ranked:
                     record = store.get(template_id)

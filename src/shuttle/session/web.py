@@ -26,8 +26,8 @@ from urllib.parse import parse_qs, urlparse
 
 from shuttle import readings
 from shuttle.errors import ShuttleError
-from shuttle.graph import live, records
-from shuttle.session import graphview, narrate
+from shuttle.graph import Ledger, TemplateStore, live, records
+from shuttle.session import graphview, matchview, narrate
 from shuttle.session.model import FROM_FINDING, FROM_MEMORY, Exchange, Step
 from shuttle.session.shell import Shell
 from shuttle.session.tours import EDITS
@@ -183,6 +183,10 @@ def step_event(n: int, step: Step) -> dict[str, Any]:
         event["row_count"] = int(data.get("row_count", len(data["rows"])))
     event["lines"] = detail
     event["relate"] = relate_event(step)
+    # whether a search statement ran on the memory in this step, and what for
+    searched = matchview.relate_search(step)
+    event["relate_search"] = searched["ran"]
+    event["relate_search_for"] = searched["for"]
     if step.tool == "ask" and data.get("reading_for"):  # the words have several readings
         event["readings"] = reading_event(data)
     if data.get("answer_id"):
@@ -330,6 +334,8 @@ class WebShell(Shell):
         self._answers: dict[str, dict[str, Any]] = {}  # answer id -> its rows and query
         self._last: dict[str, dict[str, Any]] = {}  # stored query id -> its rows last time
         self.changes: list[str] = []  # what was changed in the data, in order
+        self._matches: dict[str, list[dict[str, Any]]] = {}  # answer id -> how it was matched
+        self._reader: Ledger | None = None  # the memory read outside the steps' trace
         self.toolbox.on_data = self._ran_on_data
         self.toolbox.on_call = self._calls
         self.memory_event(start=True)
@@ -432,6 +438,10 @@ class WebShell(Shell):
             self._keep_answer(payload, raw)
             if payload.tool == "recall" and payload.args.get("correct_with"):
                 event["correction"] = correction(payload, self._answers)
+            if payload.tool == "ask" and not payload.error:
+                event["match"] = self._match_stages(payload)
+                if event.get("answer_id"):
+                    self._matches[event["answer_id"]] = event["match"]
             self.emit(event)
             self.memory_event(payload, who=self._asking)
         elif kind == "says":
@@ -445,6 +455,30 @@ class WebShell(Shell):
             self.emit({"t": "reminded", "text": f"the session reminded the agent to {what}"})
         elif kind == "answer":
             self.emit({"t": "answer", "text": narrate.tidy(payload)})
+
+    def _match_stages(self, step: Step) -> list[dict[str, Any]]:
+        """How an `ask` step found its stored query (`matchview`). The decisions and the stored
+        questions are read off the memory outside the step's trace: the step's statements and
+        what the agent was sent are unchanged."""
+        try:
+            if self._reader is None:
+                self._reader = Ledger(self.toolbox.memory_conn, read_only=True)
+            decisions = {}
+            for decision_id in matchview.decision_ids(step):
+                record = self._reader.get_decision(decision_id)
+                decisions[decision_id] = {
+                    "choice": record.choice,
+                    "probability": record.probability,
+                    "probabilities": [list(pair) for pair in record.probabilities],
+                    "model": record.model,
+                    "method": str(record.method),
+                }
+            stored = TemplateStore(self.toolbox.memory_conn, read_only=True)
+            questions = {t.id: t.canonical_question for t in stored.list(None)}
+        except ShuttleError:
+            decisions, questions = {}, {}
+        embedder = str(getattr(self.toolbox.provider, "embedding_model", "") or "")
+        return matchview.match_stages(step, decisions, questions, embedder)
 
     def _keep_answer(self, step: Step, raw: dict[str, Any] | None) -> None:
         """Keep a step's rows as they came, with the labels and relationships its query names,
@@ -564,12 +598,20 @@ class WebShell(Shell):
         self._begin_trace("", str((step.data or {}).get("question", "")), "why")
         self.memory_event(step)  # the path it read, before the event that closes the command
         self.trace["closed"] = True
+        answer_id = str(step.args.get("answer_id") or (step.data or {}).get("answer_id") or "")
+        # how the answer it explains was matched, as recorded then, and the path `why` walked
+        match = list(self._matches.get(answer_id, []))
+        walked = matchview.path_stage(step)
+        if walked is not None:
+            match.append(walked)
         self.emit(
             {
                 "t": "why",
                 "path": path_event(step.data or {}),
                 "lines": narrate.why_lines(step.data or {}),
                 "relate": relate_event(step),
+                "answer_id": answer_id,
+                "match": match,
             }
         )
 
@@ -718,6 +760,8 @@ class WebSession:
                 shell.do_why()
             elif action == "correct":
                 label = SAID["correct"]
+                if who and who != "you":  # a reading for one asker is the asker's
+                    shell.who = who.split()[0]
                 shell.do_correct(text)
             elif action == "change":
                 label = SAID["change"]
@@ -809,6 +853,7 @@ class WebSession:
                         "who": s.who,
                         "text": s.text,
                         "look_for": s.look_for,
+                        "caption": s.caption,
                         "shows": s.shows,
                         "short": SHORT.get(s.shows, " ".join(s.shows.split()[:2])),
                         "label": s.label,

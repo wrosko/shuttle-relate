@@ -25,6 +25,7 @@ COMPANY = Tour(
             "Which customers have overdue invoices, and how much does each owe?",
             "support-agent",
             "The memory is empty, so the agent works the query out and teaches it to the memory.",
+            caption="Empty memory: the agent works it out.",
             shows="A question worked out for the first time",
         ),
         TourStep(
@@ -32,12 +33,14 @@ COMPANY = Tour(
             "Who owes us money on overdue invoices?",
             "finance-agent",
             "Another agent, other words. It should come from memory, without writing a query.",
+            caption="Another agent, other words.",
             shows="The same question in other words, by another agent",
         ),
         TourStep(
             "why",
             look_for="The path in the memory graph from that answer to the stored query, the "
             "checks that let it be served and the fields it reads.",
+            caption="How the memory found and served it.",
             shows="The same question in other words, by another agent",
         ),
         TourStep(
@@ -46,6 +49,7 @@ COMPANY = Tour(
             "finance-agent",
             '"Enterprise" is a customer segment and also a plan tier in this data. The agent '
             "picks one reading and teaches it.",
+            caption="Enterprise: a segment, and a plan tier.",
             shows="A word with two readings, and one correction",
         ),
         TourStep(
@@ -53,6 +57,7 @@ COMPANY = Tour(
             "How much overdue money do enterprise accounts owe us?",
             "ops-agent",
             "A third agent gets the stored reading from memory, right or wrong.",
+            caption="A third agent gets the stored reading.",
             shows="A word with two readings, and one correction",
         ),
         TourStep(
@@ -74,6 +79,7 @@ COMPANY = Tour(
                     "the customer segment",
                 ),
             ),
+            caption="A person says the other reading was meant.",
             shows="A word with two readings, and one correction",
         ),
         TourStep(
@@ -83,6 +89,7 @@ COMPANY = Tour(
             "balance.",
             "finance-agent",
             "This takes several queries. The conclusion is kept with the steps that led to it.",
+            caption="Several queries, kept as one conclusion.",
             shows="An investigation kept as a conclusion",
         ),
         TourStep(
@@ -90,6 +97,7 @@ COMPANY = Tour(
             "Where is the overdue money concentrated?",
             "ops-agent",
             "A later agent finds that conclusion, with its steps, checked against the data now.",
+            caption="A later agent finds that conclusion.",
             shows="An investigation kept as a conclusion",
         ),
         TourStep(
@@ -97,6 +105,7 @@ COMPANY = Tour(
             look_for="The data changes under the memory: the largest debtor pays. The memory "
             "is not told.",
             label="The largest debtor pays",
+            caption="The largest debtor pays, behind memory's back.",
             shows="The data changes under a stored conclusion",
         ),
         TourStep(
@@ -105,6 +114,7 @@ COMPANY = Tour(
             "support-agent",
             "The stored conclusion is flagged as changed instead of being repeated; the agent "
             "runs its steps again and stores the new one.",
+            caption="The conclusion is flagged, then redone.",
             shows="The data changes under a stored conclusion",
         ),
     ),
@@ -151,6 +161,7 @@ NTSB = Tour(
             "analyst-a",
             "The memory is empty. The agent has to find which coded columns mean this "
             "(ev_type, ev_highest_injury), then teaches the query to the memory.",
+            caption="The memory is empty.",
             shows="A question worked out for the first time",
         ),
         TourStep(
@@ -159,12 +170,14 @@ NTSB = Tour(
             "analyst-b",
             "Another agent, other words. It should come from memory, without reading the "
             "schema again.",
+            caption="Another agent, other words.",
             shows="The same question in other words, by another agent",
         ),
         TourStep(
             "why",
             look_for="The path in the memory graph from that answer to the stored query, the "
             "checks that let it be served and the columns it reads.",
+            caption="How the memory found and served it.",
             shows="The same question in other words, by another agent",
         ),
         TourStep(
@@ -173,6 +186,7 @@ NTSB = Tour(
             "did those happen? Look at the top three makes.",
             "analyst-b",
             "This takes several queries. The conclusion is kept with the steps that led to it.",
+            caption="Several queries, kept as one conclusion.",
             shows="An investigation kept as a conclusion",
         ),
         TourStep(
@@ -180,6 +194,7 @@ NTSB = Tour(
             "Which makes are behind most fatal accidents?",
             "analyst-c",
             "A later agent finds that conclusion, with its steps, checked against the data now.",
+            caption="A later agent finds that conclusion.",
             shows="An investigation kept as a conclusion",
         ),
     ),
@@ -219,6 +234,7 @@ RETAIL = Tour(
             "Who were our top 5 customers by revenue?",
             "sales-a",
             "The memory is empty, so the agent works the query out and teaches it to the memory.",
+            caption="Empty memory: the agent works it out.",
             shows="A question worked out for the first time",
         ),
         TourStep(
@@ -226,12 +242,14 @@ RETAIL = Tour(
             "Which five customers spent the most with us?",
             "sales-b",
             "Another agent, other words. It should come from memory, without writing a query.",
+            caption="Another agent, other words.",
             shows="The same question in other words, by another agent",
         ),
         TourStep(
             "why",
             look_for="The path in the memory graph from that answer to the stored query, the "
             "checks that let it be served and the fields it reads.",
+            caption="How the memory found and served it.",
             shows="The same question in other words, by another agent",
         ),
         TourStep(
@@ -240,6 +258,7 @@ RETAIL = Tour(
             "merch-a",
             '"Best-selling" can mean units or money, and the data holds cancellations and '
             "stock codes that are not products. The agent picks one reading and teaches it.",
+            caption="Best-selling: units or money?",
             shows="A word with two readings, and one correction",
         ),
         TourStep(
@@ -247,6 +266,7 @@ RETAIL = Tour(
             "What are our top-selling products?",
             "merch-b",
             "A second agent gets the stored reading from memory, right or wrong.",
+            caption="A second agent gets the stored reading.",
             shows="A word with two readings, and one correction",
         ),
         TourStep(
@@ -257,6 +277,7 @@ RETAIL = Tour(
             "that used it is listed and run again. No answer is deleted.",
             when=(("", BEST_SELLING),),
             label="Correct it: best-selling means revenue",
+            caption="Best-selling means revenue, merchandise only.",
             shows="A word with two readings, and one correction",
         ),
         TourStep(
@@ -264,6 +285,7 @@ RETAIL = Tour(
             "Which products bring in the most revenue?",
             "merch-c",
             "A third agent, other words. It should get the corrected query from memory.",
+            caption="A third agent, other words.",
             shows="A word with two readings, and one correction",
         ),
         TourStep(
@@ -273,6 +295,7 @@ RETAIL = Tour(
             "is the biggest cancellation risk?",
             "risk-a",
             "This takes several queries. The conclusion is kept with the steps that led to it.",
+            caption="Several queries, kept as one conclusion.",
             shows="An investigation kept as a conclusion",
         ),
         TourStep(
@@ -280,6 +303,7 @@ RETAIL = Tour(
             "Which big customers cancel most?",
             "risk-b",
             "A later agent finds that conclusion, with its steps, checked against the data now.",
+            caption="A later agent finds that conclusion.",
             shows="An investigation kept as a conclusion",
         ),
         TourStep(
@@ -287,6 +311,7 @@ RETAIL = Tour(
             look_for="The data changes under the memory: the top customer cancels its largest "
             "order. The memory is not told.",
             label="The top customer cancels an order",
+            caption="The top customer cancels its largest order.",
             shows="The data changes under a stored conclusion",
         ),
         TourStep(
@@ -295,6 +320,7 @@ RETAIL = Tour(
             "risk-c",
             "The stored conclusion is flagged as changed instead of being repeated; the agent "
             "runs its steps again and stores the new one.",
+            caption="The conclusion is flagged, then redone.",
             shows="The data changes under a stored conclusion",
         ),
     ),
@@ -328,6 +354,7 @@ READINGS = Tour(
             "finance-agent",
             '"Enterprise" is a customer segment and also a plan tier in this data. The agent '
             "picks one reading and teaches it.",
+            caption="Enterprise: a segment, and a plan tier.",
             shows="A word with two readings",
         ),
         TourStep(
@@ -335,6 +362,7 @@ READINGS = Tour(
             ENTERPRISE,
             "ops-agent",
             "Another agent, other words: the stored reading, from memory.",
+            caption="Another agent gets the stored reading.",
             shows="A word with two readings",
         ),
         TourStep(
@@ -356,6 +384,7 @@ READINGS = Tour(
                     "'enterprise'), not the customer segment",
                 ),
             ),
+            caption="ops-agent means the other reading, for itself.",
             shows="A reading for one asker",
         ),
         TourStep(
@@ -363,6 +392,7 @@ READINGS = Tour(
             ENTERPRISE,
             "ops-agent",
             "ops-agent asks again: its own reading, from memory.",
+            caption="ops-agent asks again: its own reading.",
             shows="Same words, two answers",
         ),
         TourStep(
@@ -371,6 +401,7 @@ READINGS = Tour(
             "finance-agent",
             "finance-agent asks the same words: everyone's reading, from memory, and the "
             "answer says one other asker reads them otherwise.",
+            caption="finance-agent, same words: everyone's reading.",
             shows="Same words, two answers",
         ),
     ),

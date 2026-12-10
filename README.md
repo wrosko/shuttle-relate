@@ -51,6 +51,8 @@ or another MCP client: [docs/mcp.md](docs/mcp.md).
 
 ![After an invoice was marked paid: the same question again, "Changed"](docs/img/live-changed.jpg)
 
+![The memory after 25 questions: stored queries, the fields they read, the askers and questions](docs/img/live-memory.jpg)
+
 ## Why a graph
 
 A reworded question finds its stored query through one statement that fuses full-text, vector
@@ -80,14 +82,14 @@ fourteen of them, to paste into a Relate shell: [docs/memory-queries.md](docs/me
 
 | Step | What happens | What the page shows |
 | --- | --- | --- |
-| 1 | support-agent asks which customers have overdue invoices. The memory is empty. | "Worked out now": the labels the query names lit on the data, the rows, a mark in the memory line. |
-| 2 | finance-agent asks the same in other words. | "From memory": "same as" the stored question, who taught it, the work it skipped struck through. |
-| 3 | Why this answer. | "Path in memory": the left panel draws the path in the memory graph (question, answer, query, stored query, judgment, evidence, fields) with its relationship names. |
+| 1 | support-agent asks which customers have overdue invoices. The memory is empty. | "Worked out now": the labels the query names lit on the data, the rows, a mark in the memory line; the left panel switches to Memory and lights the new stored query with the fields it reads. |
+| 2 | finance-agent asks the same in other words. | "From memory": "same as" the stored question, who taught it, the work it skipped struck through; in the memory graph the asker, question, stored query and its fields light green. |
+| 3 | Why this answer. | "Path in memory": numbered stages in the right column (Search, Judge, Values, Run, Check, Path), each opening to its Relate statement; the left panel switches to Memory and lights the path from the asker through the question to the stored query and the fields it reads. |
 | 4 | finance-agent asks about "enterprise accounts": a customer segment and also a plan tier in this data. | "Worked out now", and under it "read as segment = Enterprise" or the other reading: the one the agent stored. |
 | 5 | ops-agent asks the same in other words. | "From memory": the same "read as" line, right or wrong. |
-| 6 | A person says the other reading was meant. The agent stores it; the answers that used the old query are marked and rerun, none deleted. | "Corrected": the phrase, "read as" and "now" with both figures, the earlier answers run again; the two stored queries joined by CORRECTS on the left. |
+| 6 | A person says the other reading was meant. The agent stores it; the answers that used the old query are marked and rerun, none deleted. | "Corrected": the phrase, "read as" and "now" with both figures, the earlier answers run again; in the memory graph the two stored queries joined by CORRECTS, the new one plum and the old one hollow. |
 | 7 | finance-agent investigates what the overdue invoices have in common. | "Worked out now": the written conclusion, its queries listed as kept steps, a diamond (a stored conclusion) in the memory line. |
-| 8 | ops-agent asks where the overdue money is concentrated. | "Checking it still holds", then "From a stored conclusion": its queries run again on the data. |
+| 8 | ops-agent asks where the overdue money is concentrated. | "Checking it still holds", then "From a stored conclusion": its queries run again on the data; the stored conclusion lights in the memory graph. |
 | 9 | The largest debtor pays, in the session's working copy. The memory is not told. | "The data changes", "Changed", and who paid. |
 | 10 | support-agent asks the question from step 8. | "Conclusion out of date" in amber with what differed; the agent runs the steps again and stores a new conclusion. |
 
@@ -157,7 +159,7 @@ embedders. Claude Code wrote the code, tests and documentation, and ran the meas
 
 ## Tests, licence, data
 
-`uv run pytest` prints "838 passed, 4 skipped" on a fresh clone, with no key and no network
+`uv run pytest` prints "856 passed, 4 skipped" on a fresh clone, with no key and no network
 (the 4 download weights or call models and are opt-in). The agent benchmark is in
 [bench/](bench/README.md). Every command and file: [docs/reference.md](docs/reference.md).
 

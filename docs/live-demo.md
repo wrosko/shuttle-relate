@@ -10,8 +10,8 @@ are in the [README](../README.md#run-it).
 
 One command starts a local server (`127.0.0.1` only, port 8766) and opens the page. Its design
 rules are in [page-design.md](page-design.md). The page follows one rule: at
-any moment the screen shows three things, a graph on the left (the data, or for "why" and a
-correction a few nodes of shuttle's memory), the current question with its answer, and one
+any moment the screen shows three things, a graph on the left (the data, or the memory, with a
+switch between them), the current question with its answer, and one
 line about memory. Everything else is behind a click.
 
 - **The band** on top: "shuttle", "Next" with the next suggested question, "Run", "n of N"
@@ -23,24 +23,37 @@ line about memory. Everything else is behind a click.
   starts and again after a write. A click on a circle shows its count and three records, read
   from the store at that moment. A one-line key under it: a circle is "a kind of record,
   sized by count"; a numbered path is "what this query touched". The path the last question
-  lit stays lit until the next question starts.
-- **The memory picture** (left, for "why" and a correction). The column is retitled
-  "shuttle's memory, in Relate" and shows a few nodes of the memory graph with the
-  relationship names the memory holds. For "Why this answer": Question -`GOT`-> Answer
-  -`FROM_QUERY`-> Query -`INSTANCE_OF`-> Stored query, with a Judgment node ("judged to fit
-  this question (p=…)") linked from the answer by `USED`, an Evidence node linked to the stored
-  query by `ABOUT`, and "Fields in the data" linked from the stored query by `USES`; the right
-  column keeps a four-row summary (path, judged, evidence, reads). For a correction: the
-  replaced stored query and the corrected one, joined by `CORRECTS`, and up to two earlier
-  answers, each joined to its re-run answer by `RECOMPILED_FROM`. The data graph returns when
-  the next question starts.
+  lit stays lit until the next question starts. Relationship names are nudged off the circles
+  and off each other.
+- **The memory graph** (same panel). The panel's title is a switch, "<data title> | Memory",
+  with a count beside it ("N stored queries · N conclusions · N questions"; "queries" when
+  the panel is narrow). The Memory view is a force-laid-out graph in the data graph's style:
+  hairlines, halo labels, positions kept between updates, a short glide when new nodes
+  arrive. Nodes: stored query (square), stored conclusion (diamond), question (small dot;
+  its label shows when lit or hovered), asker (dark tag) and a data field a stored query
+  reads (ring; shared between stored queries). Answers, evidence, decisions and steps are not
+  nodes: they are counted on the stored query ("N×" answers) and listed in its popover. More
+  than six questions on one stored query fold into "+n questions". Lines are real
+  relationships (`PHRASING_OF`, `USES`, `CORRECTS`, `SUPERSEDES`, `ALTERNATIVE_TO`,
+  `READS_AS`) or a run of them through a folded node, named with the run ("GOT › ASKED_BY",
+  "GOT › FROM_QUERY › INSTANCE_OF"). A name shows only on a lit line. Lit: a new stored query
+  in indigo with its fields; on a hit asker, question, stored query and fields in green (amber
+  when the conclusion is stale); on a correction the new stored query in plum, the old one
+  hollow, `CORRECTS` and the re-run questions; a replaced conclusion and `SUPERSEDES` in
+  amber; `READS_AS` and `ALTERNATIVE_TO` on a scoped reading. A legend sits under it. A click
+  on a node opens its details.
+  The view shows the data while a query runs on the data, and switches to Memory for "Why
+  this answer", a correction, a hit and a newly stored query. A click on Data or Memory is a
+  choice that holds until the next question.
 - **The question** (right): who asks, the question, for a suggested step a one-line caption
   (the first sentence of what the step is about), and on a miss a rail of three stations,
   Memory, Data, Answer, each with one fact ("miss", "N statements", "26 rows"). A small grey
   line says what is being done while the seconds tick ("Looking in memory", "Querying the
   data", "Storing the query"; "Checking it still holds" while a stored conclusion's queries
   run again). At the end it is replaced by the verdict and the measured seconds, with the
-  cost and a "Query" button beside it.
+  cost and a "Query" button beside it. The caption is the tour step's `caption` (at most
+  eight words), else the first sentence of what the step looks for; a correction's title is
+  short ("Correct it: enterprise = plan tier") with the full text one click away.
 - **The answer**: under the verdict, the agent's written answer in a section headed "In
   words": three lines, "more" and "less" in place; the header folds it away, and that choice
   is kept for the session. Then the answer rows, as many as fit, under quiet column heads,
@@ -71,6 +84,23 @@ line about memory. Everything else is behind a click.
   the answer runs, the match says "in use"; once it is served it says "reused N×", and N
   includes this use. Under it, struck through, what this answer skipped compared with the
   question that taught the stored item, and "N statements run, M skipped".
+  A quiet "how it matched" link opens the stages (below). When the words have several
+  readings, a tag shows whose this is ("your reading: ...", "<team>'s reading: ...",
+  "everyone's reading: ...") and, when other askers read them differently, a quiet line such
+  as "ops-agent reads it as plan tier". The "Wrong reading?" box offers "for <asker>" or
+  "for everyone" (default everyone); "for me" sends `/correct --for me TEXT`.
+- **How it matched** ("Why this answer", or the link under a hit): numbered stages in the
+  right column. Search: "no index search · all N to the judge" when few stored queries are
+  held, else the fused index search (arms text, vector, graph via fields; the vector is a
+  hashed bag of words, a word-overlap vector, not a semantic embedding) and the top three
+  candidates with their fused rank. Judge: fits, p, model, and the runner-up or "none" with
+  its p. Values: each `$param = value`, where it came from, p. Run: rows and milliseconds.
+  Check: p and passed, or "skipped · p ≥ threshold". Path: the
+  `SHORTEST` or variable-length path statement and its milliseconds. Each stage opens to the
+  exact Relate statement, with Copy. A stage that was not recorded is left out. A live session searches
+  the index from the second stored query on (`SESSION_TEACH`, `shortlist_above=1`); below that
+  the judge sees every stored query. This fix also removed a stray spend-read statement from
+  every step's trace.
 - **The memory line** (foot of the right column): "Memory · N stored · reused M×", one mark
   per stored item (a square for a stored query, a diamond for a stored conclusion), and, for
   an item just stored, who taught it and who reused it. A one-line key under it names the
@@ -101,8 +131,10 @@ What each motion means, and where it comes from:
 | The verdict word | `closing`'s `source`; "Corrected" when the question ran a correction; "Changed" when `rows_changed` is set; "Conclusion out of date" when a `find` flagged the stored conclusion and the answer was worked out again. |
 | The memory's line on what differed | The `CHANGED:` line of the `find` step's `lines`. |
 | "read as" under the verdict | The `step` event's `filters`: the equality filters of the query that answered (`records.filters`), as "field = value". |
-| The memory picture for "why" | The `why` event's `path` (`web.path_event`) and the `memory` stage before it; the relationship names and directions come from `trace_edges`, the relationships between the memory nodes the stage touched. |
-| The correction block and its memory picture | The `step` event's `correction` (`web.correction`): the phrase, the old and new readings, who corrected it, whether the new query is served, and each re-run answer with its asker and old and new figure. |
+| The memory graph | The `memory` events' nodes and relationships (`add_nodes`, `add_edges`, `change`) and `shelf`, kept on the page across the session; the lit path comes from the stage's `used` list and `trace_edges`. The `why` event's `path` lights the path "why" read. |
+| The stages of a match | The `match` list on the ask `step` event and the `why` event (`session/matchview.py`): `{key, label, fact, statement?, ...}` per stage, built from what `shuttle.matchlog` recorded while the step ran and from the step's own statements. Nothing is reconstructed afterwards. |
+| The reading tag and "reads it as" | `readings` on the ask `step` event and on `closing`: `reading_for`, `reading_label`, `readings`, `other_readings` (`template_id`, `reading`, `held_by`), `reading_note`, `said`. |
+| The correction block | The `step` event's `correction` (`web.correction`): the phrase, the old and new readings, who corrected it, whether the new query is served, and each re-run answer with its asker and old and new figure. The correction's stored queries and `CORRECTS` are drawn in the memory graph. |
 | "Corrected by" on a hit | The shelf: the stored query that served the answer replaced another. |
 | "N queries, kept as steps" | The stored conclusion in the stage's `added` list, with its steps. |
 | The drawer's "Memory (Relate)" section | The `step` (or `why`) event's `relate`: the statements Relate ran on the memory graph for that step (`trace.py`), their count and milliseconds, and up to two statements that search an index or follow a path, or else the largest read. |

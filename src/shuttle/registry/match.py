@@ -154,6 +154,9 @@ class Matched:
     answerable: float | None = None
     repeat: bool = False
     decision_ids: tuple[str, ...] = ()  # a repeat: the decisions the earlier answer rested on
+    # a repeat of what: "asked" (an earlier answer to these words) or "canonical" (the
+    # template's own question, served with the values it was written with)
+    repeat_of: str = ""
 
 
 def same_question(a: str, b: str) -> bool:
@@ -183,6 +186,7 @@ def exact_repeat(
         or at_least(template_trust(t, schema, settings).level, settings.min_trust)
     }
     found: tuple[TemplateRecord, dict[str, Any], tuple[str, ...]] | None = None
+    of = "asked"
     for asked, template_id, params, decision_ids in reversed(uses):  # the latest use first
         if template_id in servable and same_question(asked, question):
             found = (servable[template_id], dict(params), tuple(decision_ids))
@@ -194,6 +198,7 @@ def exact_repeat(
         if record is None:
             return None
         found = (record, {spec.name: spec.example for spec in record.parameters}, ())
+        of = "canonical"
     record, params, decision_ids = found
     if set(params) != {spec.name for spec in record.parameters}:
         return None
@@ -205,7 +210,7 @@ def exact_repeat(
         template_id=record.id,
     )
     trust = template_trust(record, schema, settings)
-    return Matched(record, query, trust, 1.0, None, True, decision_ids)
+    return Matched(record, query, trust, 1.0, None, True, decision_ids, of)
 
 
 _TEXT_LITERAL = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"")

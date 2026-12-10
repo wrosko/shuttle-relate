@@ -8,7 +8,8 @@ How the session was checked, and where it falls short: [live-demo.md](live-demo.
 
 `shuttle try --web` serves one page on your machine and opens it. The page shows three
 things: the company's data on the left, the current question with its answer on the right,
-and one line about the memory under it. The black band on top has the next suggested
+and one line about the memory under it. The left panel's title is a switch, "<data title> |
+Memory": the same panel shows either the data or the memory as a graph. The black band on top has the next suggested
 question and "Run". Run it and a real agent answers through shuttle's tools. Nothing is
 recorded or scripted: the models are called each time, so wording and timings differ from
 run to run.
@@ -19,10 +20,24 @@ relationships it names light up, numbered in the order it names them. On a miss,
 lights Memory, Data, Answer as each happens, the seconds tick, and the rows land. The query
 the agent taught drops into the memory line as a mark.
 
+The memory graph shows what the store holds: stored queries (squares), stored conclusions
+(diamonds), the questions that were asked as them, the agents that asked, and the data
+fields each stored query reads (rings). Answers, evidence and steps fold into a count on the
+stored query and into its popover. The page shows the data while a query runs on the data and
+switches to Memory for "Why this answer", a correction, a hit and a newly stored query; a
+click on Data or Memory is a choice that holds until the next question. On a hit the path
+lights from the asker through the question to the stored query and its fields.
+
 When another agent asks the same thing in other words, the page shows the match: the new
 question, "same as", the stored question, who taught it and how often it was reused. Under it,
 struck through, is what this answer did not have to do, counted against the question that
 taught it: lookups, queries written, checks, model turns, statements on the data.
+A quiet "how it matched" link under it opens numbered stages: Search, Judge, Values, Run,
+Check and Path, each with the numbers it recorded and, one click further, the exact Relate
+statement with Copy. "Why this answer" shows the same stages. A stage that was not recorded
+is left out. When the words have more than one reading, a tag says whose this one is ("your
+reading: plan tier", "everyone's reading: ...") and a quiet line says how another agent reads
+it. "Wrong reading?" asks "for <agent>" or "for everyone".
 
 | Colour | Means |
 | --- | --- |
