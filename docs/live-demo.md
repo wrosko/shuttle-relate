@@ -9,33 +9,78 @@ are in the [README](../README.md#run-it).
 ## The page
 
 One command starts a local server (`127.0.0.1` only, port 8766) and opens the page. Its design
-rules are in [DESIGN.md](../DESIGN.md) at the repository root. The page follows one rule: at
-any moment the screen shows three things, the data graph, the current question with its
-answer, and one line about memory. Everything else is behind a click.
+rules are in [page-design.md](page-design.md). The page follows one rule: at
+any moment the screen shows three things, a graph on the left (the data, or for "why" and a
+correction a few nodes of shuttle's memory), the current question with its answer, and one
+line about memory. Everything else is behind a click.
 
 - **The band** on top: "shuttle", "Next" with the next suggested question, "Run", "n of N"
-  (a panel with every suggested step under five two-word group names, the money spent, the
-  budget and the theme button) and "Ask your own" (who asks, a text field, three example
+  (a panel with every suggested step under two-word group names, the money spent, the budget
+  and the theme button) and "Ask your own" (who asks, a text field, three example
   questions).
 - **The data** (left): the store's schema as a free-form graph, one circle per label sized by
   its count, one arrow per relationship type. It is read from the store when the session
   starts and again after a write. A click on a circle shows its count and three records, read
-  from the store at that moment.
-- **The question** (right): who asks, the question, and on a miss a rail of three stations,
-  Memory, Data, Answer, each with one fact ("miss", "3 queries", "26 rows"). A large line says
-  what is being done while the seconds tick; at the end it is replaced by the verdict and the
-  measured seconds, with the cost and a "Query" button beside it. Then the answer rows, as many
-  as fit, with "+n more" and "in words" (the agent's own text).
+  from the store at that moment. A one-line key under it: a circle is "a kind of record,
+  sized by count"; a numbered path is "what this query touched". The path the last question
+  lit stays lit until the next question starts.
+- **The memory picture** (left, for "why" and a correction). The column is retitled
+  "shuttle's memory, in Relate" and shows a few nodes of the memory graph with the
+  relationship names the memory holds. For "Why this answer": Question -`GOT`-> Answer
+  -`FROM_QUERY`-> Query -`INSTANCE_OF`-> Stored query, with a Judgment node ("judged to fit
+  this question (p=…)") linked from the answer by `USED`, an Evidence node linked to the stored
+  query by `ABOUT`, and "Fields in the data" linked from the stored query by `USES`; the right
+  column keeps a four-row summary (path, judged, evidence, reads). For a correction: the
+  replaced stored query and the corrected one, joined by `CORRECTS`, and up to two earlier
+  answers, each joined to its re-run answer by `RECOMPILED_FROM`. The data graph returns when
+  the next question starts.
+- **The question** (right): who asks, the question, for a suggested step a one-line caption
+  (the first sentence of what the step is about), and on a miss a rail of three stations,
+  Memory, Data, Answer, each with one fact ("miss", "N statements", "26 rows"). A small grey
+  line says what is being done while the seconds tick ("Looking in memory", "Querying the
+  data", "Storing the query"; "Checking it still holds" while a stored conclusion's queries
+  run again). At the end it is replaced by the verdict and the measured seconds, with the
+  cost and a "Query" button beside it.
+- **The answer**: under the verdict, the agent's written answer in a section headed "In
+  words": three lines, "more" and "less" in place; the header folds it away, and that choice
+  is kept for the session. Then the answer rows, as many as fit, under quiet column heads,
+  with "+n more" in the foot. The large figure on a row is the last column that holds a
+  measure; ids, codes and years are not measures. A cell that holds a list of maps reads "3
+  items" and its row's chevron opens a small table of them under the row; a list of plain
+  values is joined with commas. Nothing is shown as JSON. When an answer has no rows, or its
+  rows mostly hold such lists, or it stored a conclusion, the written answer comes first and
+  the rows are behind a "rows" link. An answer that stored a conclusion lists "N queries,
+  kept as steps" with the step titles. Under the verdict, an answer whose query has equality
+  filters says how it read the question: "read as  segment = Enterprise · status = overdue".
+- **A stored conclusion out of date**: when a stored conclusion is found, its data has changed
+  and the agent works the answer out again, the verdict is "Conclusion out of date" in
+  amber, with the memory's line on what differed under it, then the new answer.
+- **A correction** starts from the answer: "Wrong reading?" on the "In words" header opens a
+  box, "What did you mean?" (the suggested step 6 sends a prepared one). The rail is replaced
+  by a before/after block: the phrase at issue in quotes; "read as" with the old reading and
+  the old figure struck through; "now" with the new reading and the new figure in plum;
+  "unverified, not served" when the corrected query did not pass its check; then "N earlier
+  answers re-run", each with the asker's tag and old → new figure. The readings come from the
+  server (`web.correction`): the equality filters only one of the two stored queries has, else
+  the two fields the memory's own note names, else the person's text. The verdict is
+  "Corrected". After it, a hit on the corrected query says "Corrected by X" where it said
+  "taught by X".
 - **On a hit** the rail is replaced by the match: the new question, "same as", the stored
-  question it matched, "taught by X · when · reused N×" and a "stored query" chip ("answered
-  by" and "stored conclusion" for a conclusion). Under it, struck through, what this answer
-  skipped compared with the question that taught the stored item, and "N statements run, M
-  skipped".
+  question it matched, "taught by X · when" and a chip that names the stored item that served
+  the answer, "stored query" ("answered by" and "stored conclusion" for a conclusion). While
+  the answer runs, the match says "in use"; once it is served it says "reused N×", and N
+  includes this use. Under it, struck through, what this answer skipped compared with the
+  question that taught the stored item, and "N statements run, M skipped".
 - **The memory line** (foot of the right column): "Memory · N stored · reused M×", one mark
-  per stored item (a square for a stored query, a diamond for a stored conclusion), and who
-  taught and who reused the item in use. A chevron opens the list of stored items. The page
-  starts from an empty memory unless the session was started with `--keep`; then the line
-  adds "kept from earlier".
+  per stored item (a square for a stored query, a diamond for a stored conclusion), and, for
+  an item just stored, who taught it and who reused it. A one-line key under it names the
+  marks: square, diamond, and only the states present (in use, corrected, changed,
+  unverified, replaced). A chevron opens the shelf: the stored items, newest first, in a box
+  that scrolls with a visible scrollbar. A corrected stored query shows as "Corrected", and
+  the query it replaced sits struck through and indented under it, state "replaced"; a
+  replaced conclusion sits under its successor the same way. The page starts from an empty
+  memory unless the session was started with `--keep`; then the line adds "kept from
+  earlier".
 
 ![A first question worked out on the data](img/live-worked-out.jpg)
 
@@ -47,12 +92,20 @@ What each motion means, and where it comes from:
 | The colour of that path | The tool that ran the statement: a query the agent wrote (`run`, `remember`, `note`), a stored query or conclusion run again (`ask`, `find`), a correction (`recall`), a write. |
 | A label flashes grey, no number | A value lookup: the memory reading the distinct values of one field to match a word in the question. Counted apart from queries. |
 | A label marked "Changed" with a dashed ring | The statement's `SET`, `CREATE`, `MERGE` or `DELETE` names a variable with that label. |
-| The line that says what is being done, and the ticking seconds | A `doing` event, sent when a tool call starts, with its stage (`memory`, `data`, `stored`). |
+| The line that says what is being done, and the ticking seconds | A `doing` event, sent when a tool call starts, with its stage (`memory`, `data`, `stored`). After a stored conclusion is found, the statements that follow read "Checking it still holds" until the agent writes or stores a query of its own. |
+| The lit path stays after the verdict | Nothing clears it until the next question starts; a new question clears the graph first. |
 | A rail station fills, with its fact | The `memory` event at the end of a tool call carries a `stage` (`session/graphview.py`, `stage`): what it used, added and changed in the memory graph, and whether an `ask` or `find` was a hit. Rows come from the `step` event. |
-| The match, on a hit | The stage's `used` stored item, and the shelf entry for it (`graphview.shelf`): who taught it, who reused it, its state. |
+| The match, on a hit | The stage's `used` stored item; at the end, `closing`'s `match` names the item that served the answer. The shelf entry for it (`graphview.shelf`) gives who taught it, how often it was reused (this use included) and its state. |
 | The struck-through skipped chips | `closing` carries `figures` for this question (`session/web.py`, `figures`: statements on the data, lookups apart; tool calls by name; model turns) and `match.taught`, the figures the session kept when the stored item was stored. The chips are the differences above zero. |
 | A mark drops into the memory line | The stage's `added` list holds a stored query or conclusion. |
-| The verdict word | `closing`'s `source`; "Corrected" when the question ran a correction; "Changed" when `rows_changed` is set. |
+| The verdict word | `closing`'s `source`; "Corrected" when the question ran a correction; "Changed" when `rows_changed` is set; "Conclusion out of date" when a `find` flagged the stored conclusion and the answer was worked out again. |
+| The memory's line on what differed | The `CHANGED:` line of the `find` step's `lines`. |
+| "read as" under the verdict | The `step` event's `filters`: the equality filters of the query that answered (`records.filters`), as "field = value". |
+| The memory picture for "why" | The `why` event's `path` (`web.path_event`) and the `memory` stage before it; the relationship names and directions come from `trace_edges`, the relationships between the memory nodes the stage touched. |
+| The correction block and its memory picture | The `step` event's `correction` (`web.correction`): the phrase, the old and new readings, who corrected it, whether the new query is served, and each re-run answer with its asker and old and new figure. |
+| "Corrected by" on a hit | The shelf: the stored query that served the answer replaced another. |
+| "N queries, kept as steps" | The stored conclusion in the stage's `added` list, with its steps. |
+| The drawer's "Memory (Relate)" section | The `step` (or `why`) event's `relate`: the statements Relate ran on the memory graph for that step (`trace.py`), their count and milliseconds, and up to two statements that search an index or follow a path, or else the largest read. |
 | Rows on amber with the old figure struck through | `rows_changed` (`web.rows_changed`): the rows the same stored query gave the last time, compared by each row's first value, when the data was changed in between. |
 
 Events can arrive milliseconds apart. The page queues them and gives each a minimum time on
@@ -77,16 +130,25 @@ its columns. A click on a record id shows all its fields.
 **Changing a record.** On the company data each Invoice record has "Mark paid"; on retail,
 "Cancel order" (not on a cancellation). The change is written to the session's working copy
 (`tours.EDITS`). On NTSB and on your own store the data is read-only and there is no button.
-After the change, the answer's foot says what changed and offers "Ask again". If the same
-stored query now gives other rows than it did before the change, the answer is "Changed":
-changed rows first with the old figure struck through beside the new one, rows that are gone
+The question on screen stays. After the change, the answer's foot says what changed and
+shows an "Ask again" button; the edited record's button reads "paid" (or "cancelled") and is
+disabled; the opened records are read again, keeping the query's filter. This works from any
+answer row opened to its records. "Ask again" runs the same question as the same agent. If
+the same stored query now gives other rows than it did before the change, the answer is
+"Changed": a changed row keeps its place when it is on screen and is shown first when it is
+further down, with the old figure struck through beside the new one; rows that are gone are
 struck through.
 
 ![The same question after an invoice was paid](img/live-changed.jpg)
 
 **The query drawer.** "Query" opens the Cypher that ran, its parameters, a Copy button,
-the count of statements on the data, and the command that runs the same query on the
-session's data file:
+the count of statements on the data (when statements ran on the data; not for "why"), and the
+command that runs the same query on the session's data file. Under it, "Memory (Relate)": the
+statement Relate ran on the memory graph for one step of the question, with its own Copy, the
+statement count and milliseconds. The step shown is the first whose statements search an
+index or follow a path, with a line that says which; when none does, the first step that ran
+statements on the memory, which says "no index search or path in this step". The path in it is relative to the repository folder, so run it from
+there:
 
 ```sh
 uv run shuttle store query data/live/company.rl '<cypher>' --params '<json>'
@@ -111,8 +173,8 @@ key, a rejected key, the memory file open elsewhere) is shown on the page as the
 line the terminal prints, and a failure in the middle of a question appears with the
 question and leaves the session running.
 
-The page has no box for a correction in your own words; it runs the suggested one (step 6).
-`/correct TEXT` in the terminal session does that.
+A correction in your own words starts from "Wrong reading?" on the last answer; it is sent as
+the `correct` action, the same as `/correct TEXT` in the terminal session.
 
 ## What runs
 
@@ -474,8 +536,6 @@ tables.
 - **"Changed" compares with the same stored query's last rows in this session.** An answer
   worked out again after a change, or a stored query first used in an earlier session, has
   nothing to compare with and gets its usual verdict.
-- **The page cannot take a correction in your own words.** See above.
-
 - **A typed correction that changes what the question means ends up unverified.** The check
   compares the corrected query's rows with the original question. In run 3 of the page the
   correction narrowed "most incidents" to the highest severity; the check put p=0.09 on it,

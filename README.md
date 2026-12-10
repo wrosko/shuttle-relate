@@ -82,14 +82,14 @@ fourteen of them, to paste into a Relate shell: [docs/memory-queries.md](docs/me
 | --- | --- | --- |
 | 1 | support-agent asks which customers have overdue invoices. The memory is empty. | "Worked out now": the labels the query names lit on the data, the rows, a mark in the memory line. |
 | 2 | finance-agent asks the same in other words. | "From memory": "same as" the stored question, who taught it, the work it skipped struck through. |
-| 3 | Why this answer. | "Path in memory": who wrote the stored query, its judgments and evidence, the fields it reads, the query. |
-| 4 | finance-agent asks about "enterprise accounts": a customer segment and also a plan tier in this data. | "Worked out now": the agent picks one reading and stores it. |
-| 5 | ops-agent asks the same in other words. | "From memory": the stored reading, right or wrong. |
-| 6 | A person says the other reading was meant. The agent stores it; the answers that used the old query are marked and rerun, none deleted. | "Corrected" and "stored query corrected"; the memory list marks the old query corrected. |
-| 7 | finance-agent investigates what the overdue invoices have in common. | "Worked out now" after several queries; a diamond (a stored conclusion) in the memory line. |
-| 8 | ops-agent asks where the overdue money is concentrated. | "From a stored conclusion": the conclusion's queries run again on the data. |
+| 3 | Why this answer. | "Path in memory": the left panel draws the path in the memory graph (question, answer, query, stored query, judgment, evidence, fields) with its relationship names. |
+| 4 | finance-agent asks about "enterprise accounts": a customer segment and also a plan tier in this data. | "Worked out now", and under it "read as segment = Enterprise" or the other reading: the one the agent stored. |
+| 5 | ops-agent asks the same in other words. | "From memory": the same "read as" line, right or wrong. |
+| 6 | A person says the other reading was meant. The agent stores it; the answers that used the old query are marked and rerun, none deleted. | "Corrected": the phrase, "read as" and "now" with both figures, the earlier answers run again; the two stored queries joined by CORRECTS on the left. |
+| 7 | finance-agent investigates what the overdue invoices have in common. | "Worked out now": the written conclusion, its queries listed as kept steps, a diamond (a stored conclusion) in the memory line. |
+| 8 | ops-agent asks where the overdue money is concentrated. | "Checking it still holds", then "From a stored conclusion": its queries run again on the data. |
 | 9 | The largest debtor pays, in the session's working copy. The memory is not told. | "The data changes", "Changed", and who paid. |
-| 10 | support-agent asks the question from step 8. | "conclusion changed" on the rail; the agent runs the steps again and stores a new conclusion. |
+| 10 | support-agent asks the question from step 8. | "Conclusion out of date" in amber with what differed; the agent runs the steps again and stores a new conclusion. |
 
 ## How shuttle uses Relate
 

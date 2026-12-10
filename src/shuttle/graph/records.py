@@ -112,6 +112,35 @@ def literals(text: str, params: Mapping[str, Any]) -> list[Any]:
     return found
 
 
+_NODE = re.compile(r"\(\s*(\w+)\s*:\s*(\w+)\s*(?:\{([^}]*)\})?")
+_PAIR = re.compile(r"(\w+)\s*:\s*(\$\w+|'[^']*'|\"[^\"]*\"|-?\d+(?:\.\d+)?)")
+_EQUALS = re.compile(r"(\w+)\.(\w+)\s*=\s*(\$\w+|'[^']*'|\"[^\"]*\"|-?\d+(?:\.\d+)?)")
+
+
+def filters(text: str, params: Mapping[str, Any]) -> list[tuple[str, Any]]:
+    """The equality filters a query states, as (`Label.field`, value) in its order: the
+    property maps of its node patterns and its `variable.field = value` comparisons, with
+    parameters filled in. Other conditions are left out; nothing is guessed."""
+
+    def value(token: str) -> Any:
+        if token.startswith("$"):
+            return params.get(token[1:])
+        if token[0] in "'\"":
+            return token[1:-1]
+        return float(token) if "." in token else int(token)
+
+    label_of: dict[str, str] = {}
+    found: list[tuple[str, Any]] = []
+    for variable, label, inside in _NODE.findall(text):
+        label_of[variable] = label
+        for field, token in _PAIR.findall(inside or ""):
+            found.append((f"{label}.{field}", value(token)))
+    for variable, field, token in _EQUALS.findall(text):
+        if variable in label_of:
+            found.append((f"{label_of[variable]}.{field}", value(token)))
+    return [pair for pair in dict.fromkeys(found) if pair[1] is not None]
+
+
 def behind(
     conn: Connection,
     row: Sequence[Any],
@@ -120,6 +149,7 @@ def behind(
     query_values: Iterable[Any] = (),
     limit: int = 8,
     prefer: str = "",
+    keep: tuple[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The records behind one row of an answer, as far as they can be read honestly.
 
@@ -191,6 +221,8 @@ def behind(
             ),
             None,
         )
+        if keep:  # read again after a change: the filter stays, even when it now holds fewer
+            narrowed = (str(keep[0]), keep[1])
         if narrowed:
             nodes = [n for n in nodes if n.get(narrowed[0]) == narrowed[1]]
         total = None

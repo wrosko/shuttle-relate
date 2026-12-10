@@ -354,3 +354,27 @@ def test_store_query_refuses_a_write_and_bad_params_in_one_line(shop_path, tmp_p
         assert capsys.readouterr().err == "shuttle: --params must be a JSON object\n"
     assert main(["store", "query", str(tmp_path / "absent.rl"), query]) == 2
     assert "store not found" in capsys.readouterr().err
+
+
+def test_a_read_again_after_a_change_keeps_the_filter_it_had(shop):
+    # nothing overdue is left for this value: the filter stays, and the list is empty
+    kept = records.behind(shop, ["Acme"], LABELS, TYPES, keep=("status", "no such state"))
+    assert kept["narrowed"] == {"field": "status", "value": "no such state"}
+    assert kept["count"] == 0 and kept["records"] == []
+    again = records.behind(shop, ["Acme"], LABELS, TYPES, keep=("status", "overdue"))
+    assert again["count"] == 1 and [r["id"] for r in again["records"]] == ["I1"]
+
+
+def test_filters_are_the_equalities_a_query_states_with_parameters_filled_in():
+    text = (
+        "MATCH (c:Customer {segment: $seg})-[:HAS_SUBSCRIPTION]->(:Subscription)"
+        "-[:HAS_INVOICE]->(i:Invoice {status: 'overdue'}) WHERE c.region = $r AND i.amount > 5 "
+        "AND x.other = 1 RETURN count(i)"
+    )
+    found = records.filters(text, {"seg": "Enterprise", "r": "EU"})
+    assert found == [
+        ("Customer.segment", "Enterprise"),
+        ("Invoice.status", "overdue"),
+        ("Customer.region", "EU"),
+    ]  # a comparison that is no equality, and a variable with no label, are left out
+    assert records.filters("MATCH (c:Customer {tier: $t}) RETURN c", {}) == []  # no value known

@@ -1,22 +1,20 @@
-# Two-minute video: beat by beat
+# The video: beat by beat
 
 The video shows the live session on its page, `uv run shuttle try --web`: a real agent, real
-model calls, one subject (overdue invoices). It follows one path: a question worked out on the
-data, the same question in other words answered from memory, the records behind one answer
-row, one invoice marked paid, and the same question asked again. Nothing on screen is
-recorded output. The recorded replay (`shuttle demo run`, `shuttle ui --demo`) is not in the
-video.
+model calls, the company data. It follows the suggested steps in order: a question worked
+out on the data, the same question in other words answered from memory, the path in memory
+behind that answer, a word with two readings and its correction, and a stored conclusion that
+goes out of date when the data changes. Nothing on screen is recorded output. The recorded
+replay (`shuttle demo run`, `shuttle ui --demo`) is not in the video.
 
-The three questions take about 15 seconds of model time (in one run: 5.2 s, 3.7 s and 3.6 s).
-Two minutes leaves room to speak over each result. Cut waits only: do not edit, reorder or
-retype what the page shows.
+Cut waits only: do not edit, reorder or retype what the page shows.
 
 ## Before recording
 
 ```sh
 uv sync
 cp .env.example .env                       # the two keys; keep this file off screen
-uv run shuttle doctor                      # both keys set
+uv run shuttle doctor                      # both keys set, "try        ready"
 uv run shuttle try --web                   # one practice run of the beats; Ctrl-C to stop
 ```
 
@@ -30,8 +28,8 @@ The page starts from an empty memory and a fresh working copy of the data, so ev
 begins the same way. `uv run shuttle try --web --keep` goes on with the memory and the data
 copy of the last session instead; the memory line then says "kept from earlier", and a hit on
 an item stored in that earlier session shows no skipped counts. Do not use `--keep` for the
-take. The wording of the agent's answers, the query text and the timings differ from take to
-take.
+take. The wording of the agent's answers, the query text, the reading the agent picks in step
+4 and the timings differ from take to take.
 
 Browser: one window 1440 by 900, zoom 100%, no other tabs or bookmarks bar, the page in its
 light theme (the default). The page fits the window; nothing needs scrolling. Record the
@@ -39,72 +37,126 @@ browser window only.
 
 ## Beats
 
-"Run" is the white button on the black band, beside "Next" and the next question. Wait for
-the verdict word (it replaces the line that says what is being done) before speaking over
-the result.
+"Run" is the white button on the black band, beside "Next" and the next step. Wait for the
+verdict word (it replaces the small grey line that says what is being done) before speaking
+over the result. Read every figure off the screen.
 
-| # | Time | Do | Say |
-| --- | --- | --- | --- |
-| 1 | 0:00 | The page as it opens | "shuttle is a memory for agents that query company data. Left: the company's data, as its schema. Right: the question and its answer. Under it, the memory. Empty." |
-| 2 | 0:10 | Run (step 1) | "A support agent asks who has overdue invoices. Memory: miss. The agent writes a query. On the left, what it touches, in order. The rows land. The query is stored: one mark in the memory line." |
-| 3 | 0:35 | Run (step 2) | "Another agent, other words. Matched to the stored question, taught by support-agent. Struck through: what this answer did not have to do. From memory." |
-| 4 | 0:55 | Open the first answer row (the chevron) | "Every row opens to the records behind it, read from the store now. Two overdue invoices. They add up to the row's figure." |
-| 5 | 1:10 | "Mark paid" on the larger invoice | "Mark one invoice paid. That writes to the session's copy of the data. The memory is not told." |
-| 6 | 1:20 | "Ask again" | "The same question, the same stored query, on the data as it is now. Changed: the old figure struck through, the new one beside it." |
-| 7 | 1:40 | Optional: "Query"; copy the command | "The query that ran, and the command that runs it on the same data file. It works while the page is open." |
-| 8 | 1:52 | Close the drawer | "Everything on screen ran. The command to start it is in the README." |
+1. **Open.** Do: nothing; the page as it opens. Say: "shuttle is a memory for agents that
+   query a graph database. Left, the data as its schema. Right, the question. The memory is
+   empty."
+2. **Step 1, a miss.** Do: Run. Say: "support-agent asks who has overdue invoices. Memory:
+   miss. The agent writes a query; the path lights in the order it names the data. Worked out
+   now. The query is stored: one mark in the memory line."
+3. **Step 2, a hit.** Do: Run, then open "Query" once the verdict is in. Say: "finance-agent,
+   other words. Same as the stored question, taught by support-agent. Struck through is the
+   work it did not repeat. From memory. Relate found the stored query with full-text, vector
+   and graph search in one statement." Point to the statement in the drawer's
+   "Memory (Relate)" section only if it is there (see the notes).
+4. **Step 3, why.** Do: Run, then open "Query". Say: "Why this answer. The left side is now
+   shuttle's memory, in Relate: the question got an answer, from a query, an instance of the
+   stored query. Beside it, the judgment that it fits, the evidence, the fields it reads. The
+   statement Relate ran for this path is in the drawer."
+5. **Steps 4 and 5, a reading.** Do: Run step 4, then step 5. Say at step 4: "Enterprise is a
+   customer segment and also a plan tier here. Under the verdict: how the query read it."
+   Say at step 5: "ops-agent asks in other words and is served the same reading from memory."
+6. **Step 6, the correction.** Do: Run. Say: "A person says the other reading was meant. The
+   old reading, struck through, and the new one, with its figure. The earlier answers that
+   used it are listed and run again. On the left: one CORRECTS relationship. Nothing is
+   deleted."
+7. **Steps 7 to 10, a stored conclusion.** Do: Run step 7 (cut the wait), then step 8, step 9
+   and step 10. Say at step 7: "An investigation, kept as a conclusion with its queries as
+   steps." At step 8: "Another agent is answered from the stored conclusion." At step 9: "The
+   data changes: the largest debtor pays. The memory is not told." At step 10: "The same
+   question. The stored conclusion is out of date, so it is not repeated: the memory says what
+   differs, the agent works it out again and stores the new one."
+8. **The shelf.** Do: open the memory line's chevron. Say: "Everything the memory kept. The
+   corrected query, with the one it replaced under it. The new conclusion, with the old one
+   under it. Every item on this page ran."
+
+### Optional aside: the records behind a row
+
+Record this as a separate take, from a fresh start, so that the main beats run on unchanged
+data. Run steps 1 and 2, open the first answer row with its chevron, click "Mark paid" on one
+invoice, then "Ask again". Say: "Each row opens to the records behind it, read from the store
+now. Mark one paid. The same stored query on the data as it is now: Changed, the old figure
+struck through beside the new one."
 
 ## What is on screen at each beat
 
-1. The band: "shuttle", "Next" with "Which customers have overdue invoices, and how much does
-   each owe?", "Run", "1 of 10", "Ask your own". Left: "Company data", "5,098 records" and 15
-   circles with their counts. Right: "Run the first question." The memory line: "Memory ·
-   empty".
-2. Right: the tag support-agent and the question. The rail lights: Memory "miss", then Data
-   (a count of statements, up to "36 statements"), then Answer ("26 rows"). The line under it says
-   "Looking in memory", "Reading the data", "Querying the data", "Storing the query" while the
-   seconds tick.
-   Left: Customer, Subscription, Invoice light in violet, numbered 1, 2, 3, with
-   `HAS_SUBSCRIPTION` and `HAS_INVOICE` on the arrows. Then "Worked out now" and the seconds
-   (5.2 s in one run), the cost, "Query", and the rows (CUS-00007 Lantern Freight Ridge
-   10,698.80 first, "+18 more"). A mark drops into the memory line: "1 stored · reused 0×",
-   "taught by support-agent".
-3. Right: the tag finance-agent; "Who owes us money on overdue invoices?", a green rule to
-   "same as" and the stored question, "taught by support-agent · reused 1×", the
-   chip "stored query". Under it, struck through: "32 lookups", "query written", "check", "2
-   model turns", and "2 statements run, 34 skipped" (one run's figures). Left: the same three
-   labels in green. "From memory" and the seconds (3.7 s in that run). The mark is green and
-   ringed; "reused by finance-agent".
-4. Under the first row: INV-001184 and INV-000884, "status overdue", each with "Mark paid",
-   and the total line "2 Invoice records · status overdue" with 10,698.80.
-5. The data graph: Invoice gets a dashed amber ring and "Changed". The answer box's foot says
-   what changed ("INV-001184 marked paid (10,054.80)") and offers "Ask again".
-6. The same question runs again. "Changed" in amber, the seconds. The Lantern Freight Ridge
-   row comes first on amber, 10,698.80 struck through beside 644. The memory line: "reused
-   2×".
-7. The drawer at the foot of the right column: "Query", "Copy", "2 statements on the data: 1
-   query, 1 lookup", the command `$ uv run shuttle store query ...` with its own "Copy", and
-   the Cypher with `$p1 = overdue`.
-8. As 6.
+Figures that depend on the run (seconds, cost, statement and skipped counts, rows, the
+figures in the correction) are not given here: read them off the screen.
+
+1. The band: "shuttle", "Next" with the first question, "Run", "1 of 10", "Ask your own".
+   Left: the data's title, its record count, one circle per kind of record with its count,
+   and the key under the graph. Right: "Run the first question." The memory line: "Memory",
+   "empty".
+2. Right: the tag support-agent, the question and a one-line caption. The rail: Memory
+   "miss", Data "N statements", Answer "N rows". A grey line says what is being done while the
+   seconds tick. Left: the labels the query names light in violet, numbered. Then "Worked out
+   now", "read as" with the query's filters when it has equality filters, "In words", and
+   the rows under column heads. A
+   mark drops into the memory line, with "taught by support-agent".
+3. Right: the tag finance-agent; the question, a green rule to "same as" and the stored
+   question, "taught by support-agent", and the chip "stored query". Under it, struck through,
+   what the answer skipped, and "N statements run, M skipped". Left: the same labels in green.
+   "From memory". The drawer: "Query", the Cypher and its parameters, the terminal command,
+   and "Memory (Relate)" with the statement count and the statement.
+4. Left: titled "shuttle's memory, in Relate"; Question, Answer, Query and Stored query joined
+   by `GOT`, `FROM_QUERY` and `INSTANCE_OF`; a Judgment linked by `USED`, an Evidence node by
+   `ABOUT`, "Fields in the data" by `USES`. Right: "Why: " and the question, "Path in memory",
+   and four rows: path, judged, evidence, reads. The drawer: the stored query and "Memory
+   (Relate)".
+5. Step 4: the data graph is back, "Worked out now", "read as" with the reading the agent
+   chose (`segment = Enterprise` or `plan tier = enterprise`, with `status = overdue`), and
+   "Wrong reading?" at the right of "In words". Step 5: a hit, "From memory", the same "read
+   as" line.
+6. Right: "you, to the agent", the correction, the caption. The phrase "enterprise" in
+   quotes; "read as" with the old reading and its figure struck through; "now" with the new
+   reading and its figure in plum; "N earlier answers re-run" with each agent's tag and old →
+   new figure. "Corrected". Left: the replaced stored query and the corrected one joined by
+   `CORRECTS`; the earlier answers, each joined to its re-run answer by `RECOMPILED_FROM`.
+   The memory key adds "corrected" and "replaced".
+7. Step 7: "Worked out now", "In words" open, "N queries, kept as steps" with the step titles,
+   the rows behind "rows"; a diamond lands in the memory line. Step 8: "answered by" the
+   conclusion's title, the chip "stored conclusion", "From a stored conclusion". Step 9: a
+   dashed amber ring and "Changed" on the label that was written to, and the verdict
+   "Changed". Step 10: "Checking it still holds" while the stored conclusion's queries run
+   again, Memory "conclusion changed", then "Conclusion out of date" in amber, the
+   memory's line on what differed, the new answer and its kept steps.
+8. The shelf, newest first: the new conclusion with the replaced one indented under it, the
+   "Corrected" stored query with the "replaced" one indented under it, each with its times
+   reused.
 
 ## Notes for the take
 
-- Say "from memory", "faster", "skipped", "checked". Do not say "cheaper" or "more
+- Say "from memory", "skipped", "checked", "corrected". Do not say "cheaper" or "more
   accurate": on single questions shuttle measured level with a plain agent and not cheaper
   (README, Results).
-- Beat 3: read the figures off the screen. The skipped counts are measured for this session
-  and differ from take to take; do not round them.
-- Beat 5: the change is written to the session's working copy of synthetic data. The memory
-  is not told about it.
-- Beat 6: ask again once. After its rows change, the stored query is answered once with low
-  trust and is then not served until an agent teaches it again (the chip may say
-  "unverified"); a second "Ask again" is worked out on the data. See
-  [live-demo.md](live-demo.md#where-it-falls-short).
-- If a take goes wrong (step 2 is not matched to the stored query, or step 1's query is
-  stored unverified), stop with Ctrl-C and start again. How often that happened in the
-  checked runs: [live-demo.md](live-demo.md#how-it-was-checked).
-- The other suggested steps (why this answer, the correction, the investigation and the data
-  change under a stored conclusion) run from "n of N" on the band. They are not in this
-  video.
+- Beat 3, the Relate statement. The drawer's "Memory (Relate)" section shows one step of the
+  question: the first whose statements search an index or follow a path, else the first
+  step's largest read ("no index search or path in this step"). In the last run checked, the
+  hit's step carried no search note, and the search statement showed on step 1's miss
+  instead. Open the drawer before saying "the statement is here". If it says "no index search
+  or path", say only that Relate ran the search in one statement, and show it on step 1 if
+  you want it on screen. The one statement is the hybrid search in
+  `src/shuttle/graph/retrieval.py` (`HYBRID`); without a question vector it runs full-text and
+  graph only.
+- Beat 3: the skipped counts are measured for this session and differ from take to take; do
+  not round them. The match says "in use" until the answer is served; only then does the
+  reuse count go up.
+- Beats 5 and 6: the agent in step 4 picks either reading of "enterprise"; step 6 takes the
+  other one. Say what the screen says.
+- Beat 6: if the corrected query does not pass its check, the block says "unverified, not
+  served". Say so if it appears.
+- Beat 7: step 9 writes to the session's working copy of synthetic data.
+- The optional aside: ask again once. After its rows change, the stored query is answered once
+  with low trust and is then not served until an agent teaches it again; a second "Ask again"
+  is worked out on the data. See [live-demo.md](live-demo.md#where-it-falls-short).
+- If a take goes wrong (step 2 is not matched to the stored query, step 1's query is stored
+  unverified, or step 8 is not answered from the conclusion), stop with Ctrl-C and start
+  again. How often that happened in the checked runs:
+  [live-demo.md](live-demo.md#how-it-was-checked).
+- "Wrong reading?" opens a typed correction. It is not in the main beats; step 6 runs the
+  prepared one.
 - Leave out of the video: `--data ntsb`, the MCP configuration, the terminal session, the
   replay and the explorer page.

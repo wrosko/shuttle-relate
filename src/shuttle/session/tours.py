@@ -61,7 +61,7 @@ COMPANY = Tour(
             look_for="A person says the other reading was meant (the session takes whichever "
             "reading the agent did not store). One correction: the stored query is replaced, "
             "and every answer that used it is listed and run again. No answer is deleted.",
-            label="The other reading was meant",
+            label="Correct it: the other reading of enterprise",
             when=(
                 (
                     "plan_tier",
@@ -256,7 +256,7 @@ RETAIL = Tour(
             "cancellations, merchandise only. The stored query is replaced, and every answer "
             "that used it is listed and run again. No answer is deleted.",
             when=(("", BEST_SELLING),),
-            label="Best-selling means revenue",
+            label="Correct it: best-selling means revenue",
             shows="A word with two readings, and one correction",
         ),
         TourStep(
@@ -299,7 +299,7 @@ RETAIL = Tour(
         ),
     ),
     title="the retail data",
-    edit=Edit("cancel_order", "Invoice", "Cancel order", prefix="C"),
+    edit=Edit("cancel_order", "Invoice", "Cancel order", done="cancelled", prefix="C"),
     change=Change(
         "cancel_largest_order",
         "the customer with the most revenue cancels its most valuable order",

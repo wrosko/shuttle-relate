@@ -3,8 +3,9 @@ version: alpha
 name: shuttle live session
 description: >-
   Design rules for the page served by `shuttle try --web` (src/shuttle/session/page.html). At
-  any moment it shows three things: the data graph, the current question with its answer, and
-  one line about memory. Everything else is behind a click. Light is the default theme.
+  any moment it shows three things: a graph on the left (the data, or for "why" and a
+  correction a few nodes of shuttle's memory), the current question with its answer, and one
+  line about memory. Everything else is behind a click. Light is the default theme.
 colors:
   primary: "#14161A"
   on-primary: "#F2F3EF"
@@ -166,6 +167,9 @@ motion:
   chevron:
     duration: 150ms
     timingFunction: ease
+  appear:
+    duration: 320ms
+    timingFunction: ease
 components:
   band:
     backgroundColor: "{colors.light.band}"
@@ -213,6 +217,29 @@ components:
   verdict-error:
     textColor: "{colors.light.error}"
     typography: "{typography.verdict}"
+  read-as:
+    textColor: "{colors.light.corrected}"
+    typography: "{typography.fact}"
+  correction-now:
+    backgroundColor: "{colors.light.corrected-tint}"
+    textColor: "{colors.light.corrected}"
+    typography: "{typography.fact}"
+  correction-was:
+    textColor: "{colors.light.soft}"
+    typography: "{typography.fact}"
+  memory-node:
+    backgroundColor: "{colors.light.surface}"
+    textColor: "{colors.light.ink}"
+    typography: "{typography.graph-label}"
+    rounded: "{rounded.none}"
+  memory-node-stored:
+    backgroundColor: "{colors.light.memory-tint}"
+    textColor: "{colors.light.memory}"
+    rounded: "{rounded.none}"
+  memory-node-corrected:
+    backgroundColor: "{colors.light.corrected-tint}"
+    textColor: "{colors.light.corrected}"
+    rounded: "{rounded.none}"
   answer-box:
     backgroundColor: "{colors.light.surface}"
     textColor: "{colors.light.ink}"
@@ -283,15 +310,19 @@ sentence on the page is longer than eight words.
 
 One rule: at any moment the screen shows three things.
 
-1. **The data graph** (left): the data at schema level, lit by what the current statement
-   names.
+1. **A graph** (left). Usually the data graph: the data at schema level, lit by what the
+   current statement names, with a one-line key under it. For "Why this answer" and for a
+   correction it is replaced by a few nodes of shuttle's memory graph, titled "shuttle's
+   memory, in Relate", with the relationship names the memory holds. The data graph returns
+   when the next question starts.
 2. **The current question with its answer** (right): who asks, the question, what is being
-   done, the verdict, the seconds, the rows.
+   done, the verdict, the seconds, the agent's written answer ("In words"), the rows.
 3. **One line about memory** (bottom right): how many items are stored, how often they were
-   reused, one mark per item.
+   reused, one mark per item, and a one-line key to the marks.
 
-Everything else is behind a click: the suggested steps, the ask box, the query that ran, the
-records behind a row, a record's fields, the memory shelf, the agent's own text.
+Everything else is behind a click: the suggested steps, the ask box, the query that ran and
+the statement Relate ran on the memory, the records behind a row, the items a cell holds, a
+record's fields, the memory shelf, the rest of the agent's text, the box for a correction.
 
 The reader is an engineer who has never seen shuttle and will not read paragraphs. From the
 screen alone they should be able to tell:
@@ -302,8 +333,8 @@ screen alone they should be able to tell:
 
 Word budget: about 50 visible words outside answer rows and graph labels. No sentence over
 about seven words (the test allows eight). No paragraphs. Text on the page is labels, counts,
-the question, the verdict word and the rows; the agent's own answer is one click away
-("in words").
+the question, the verdict word, the rows and three lines of the agent's own answer under "In
+words" (the rest on "more"; the header folds the section away).
 
 Nothing is shown that did not run. The server sends events as things happen, and the page
 draws those events and nothing else:
@@ -313,8 +344,9 @@ draws those events and nothing else:
 | `question` | a question starts | who asks, the text |
 | `doing` | a tool call starts | the tool, and its stage (`memory`, `data` or `stored`) |
 | `data` | a statement finishes on the data | its kind (`query`, `lookup`, `write`), the tool that ran it, the labels and relationship types it names in order, the labels it wrote |
-| `step` | a tool call ends | what it did, the query and its parameters, the first 8 rows, the row count, the answer id, the terminal command for the query |
-| `memory` | a tool call ends | the `stage` (what it used, added and changed in the memory graph, hit or miss) and the `shelf` (every stored item with its state, who taught it, who reused it) |
+| `step` | a tool call ends | what it did, the query and its parameters, the query's equality filters (`filters`, as "field = value"), the first 8 rows, the row count, the answer id, the terminal command for the query, what Relate ran on the memory for it (`relate`: a note, the statement count, the milliseconds, the statement), and for a correction `correction` (below) |
+| `memory` | a tool call ends | the `stage` (what it used, added and changed in the memory graph, hit or miss), the `shelf` (every stored item with its state, who taught it, who reused it) and `trace_edges` (the relationships between the memory nodes it touched) |
+| `why` | "Why this answer" ends | the `path` (question, rows, the stored query and who wrote it, judgments, evidence, fields read, the query) and `relate` |
 | `closing` | the question ends | the verdict source, seconds, cost, `figures`, `match`, `rows_changed` |
 | `change` | a record or the data was changed | what changed, whether it was applied |
 
@@ -336,16 +368,17 @@ Four colours carry meaning, and are used for nothing else. Each has a tint for b
 | Role | Means | Where |
 | --- | --- | --- |
 | `worked` | worked out on the data now | verdict "Worked out now"; the lit path of a query the agent wrote; the rail; a mark as it lands |
-| `memory` | came from memory | verdicts "From memory" and "From a stored conclusion"; the lit path of a stored query run again; the match rule and the "stored query" chip; the mark in use |
-| `corrected` | a person said a stored query was wrong and it was replaced | verdict "Corrected"; the path of a correction; a corrected mark |
-| `changed` | the data was written to, or an answer differs from last time | verdict "Changed"; a written label; changed rows; the footer note after an edit; a changed mark |
+| `memory` | came from memory | verdicts "From memory" and "From a stored conclusion"; the lit path of a stored query run again; the match rule and the "stored query" chip; the mark in use; the stored query's node on the "why" path |
+| `corrected` | a person said a stored query was wrong and it was replaced | verdict "Corrected"; the path of a correction; a corrected mark; the "Corrected" state on the shelf; "Corrected by" on a hit; the "now" line and the new figures of the correction block; the corrected nodes and the `CORRECTS` link in the memory picture; the "read as" line under a verdict (the reading a correction acts on) |
+| `changed` | the data was written to, or an answer differs from last time | verdicts "Changed" and "Conclusion out of date"; a written label; changed rows; the footer note after an edit; a changed mark; the memory's line on what differed; "unverified, not served" after a correction |
 
 `changed-mark` is the brighter amber for marks, rings and lines; `changed` is the darker one
 for text. `error` and `error-tint` are for "No answer" and the notice that a start failed.
 
 Colour is never the only signal. Every verdict has its word, a hit has "same as", a skipped
-step is struck through, a changed row shows the old figure struck beside the new one, and a
-stored conclusion's mark is a diamond.
+step is struck through, a changed row shows the old figure struck beside the new one, a
+correction says "read as" and "now" and strikes the old figure, and a stored conclusion's mark
+is a diamond.
 
 ## Typography
 
@@ -357,14 +390,22 @@ machine without them, the page is set in a system grotesque and a system monospa
 
 - `question`: the current question, 26px bold, at most three lines.
 - `verdict` and `seconds`: the verdict word at 36px, the seconds beside it in mono at the
-  same size. While a question runs, the verdict line says what is being done, in `mute`.
+  same size. While a question runs, the verdict line says what is being done in `soft`, at
+  20px semibold, with the seconds at 20px: small and grey, not in the verdict's size.
 - `stored-question`: the stored question a hit was matched to.
-- `row-name` and `row-figure`: an answer row's name and its last figure.
+- `row-name` and `row-figure`: an answer row's name and its measure (the last column that
+  holds one). Column heads over the rows are 11px mono in `soft`.
 - `caps`: section names ("Memory", the data's title, the rail's stations, group names in the
-  steps panel). The only upper-case text.
+  steps panel, the "In words" header at 11px, a nested table's caption, "Memory (Relate)" in
+  the drawer). The other upper-case text is mono and small: a memory node's kind ("STORED
+  QUERY", 10px) and the "read as" and "now" keys of a correction (11px).
 - `graph-label`: label names on the data graph; counts under them are 11px mono. Both sit on
   a halo of the page colour so an arrow never crosses them unreadably.
-- `fact`: mono 11 to 14px for counts, cost, provenance, record fields, the rail's facts.
+- `fact`: mono 11 to 14px for counts, cost, provenance, record fields, the rail's facts, the
+  "read as" line, the correction block, the steps an investigation kept, the memory's line on
+  what differed.
+- Captions under the question (a suggested step's first sentence) are 13px sans in `soft`, at
+  most two lines.
 - `code`: the query in the drawer.
 
 Numbers:
@@ -384,11 +425,19 @@ One screen, no page scroll, at 1440 by 900 and at 1280 wide. Minimum 1100 by 640
    question; "Run"; "n of N", which opens the steps panel; "Ask your own", which opens the
    ask box.
 2. **The data** (left column, 47.2% wide). The data's title in caps and its record count,
-   then the graph.
+   then the graph, then its one-line key. For "Why this answer" and for a correction the
+   column holds the memory picture instead: the title reads "shuttle's memory, in Relate",
+   and the count and the key are hidden.
 3. **The question** (right column). The tag with who asks; the question (or, on a hit, the
-   match); the rail (a miss) or the skipped chips (a hit); the verdict line with the cost and
-   "Query" at the far side; the answer box.
-4. **The memory line** (right column, foot). Opens in place into the shelf.
+   match); for a suggested step, a one-line caption; the rail (a miss), the skipped chips (a
+   hit) or the correction block (a correction); the verdict line with the cost and "Query"
+   at the far side; the memory's line on what differed (a stored conclusion out of date);
+   "read as" (an answer from a query with equality filters); "In words"; the steps an
+   investigation kept; the answer box. When the answer has no rows, its rows mostly hold
+   lists, or it stored a conclusion, "In words" leads open and the rows are behind a "rows"
+   link.
+4. **The memory line** (right column, foot), with its key under it. Opens in place into the
+   shelf.
 5. **The query drawer** (right column, under the memory line, `band`), when opened.
 
 The data graph is a free-form graph: one circle per label, radius 13 to 34px with the square
@@ -406,7 +455,9 @@ Density limits:
 - The data graph shows labels and relationship types, never single records. A relationship
   type's name is shown on hover and while it is lit.
 - The memory line shows the last 22 marks, then "+n".
-- The shelf is two columns and scrolls inside itself (196px high at most).
+- The shelf is one column and scrolls inside itself with a visible scrollbar (168px high at
+  most).
+- A nested table under a row shows its first items, then "+n more".
 - A records popover shows 3 records. The records behind a row show 8 at most.
 
 ## Elevation & Depth
@@ -448,6 +499,7 @@ Each motion means one thing, and nothing moves for decoration.
 | Labels and arrows light one after another in the meaning colour, numbered 1, 2, 3 (`light-up`, 190ms each) | a statement on the data named them, in this order | a `data` event's `touched` list; the colour from its tool (`run`, `remember`, `note`: worked; `ask`, `find`: memory; `recall`: corrected; a write: changed) |
 | Dashes run along a lit arrow (`flow`) | this is the statement being shown | the same event |
 | A lit path stays, thinner | it ran earlier in this question | earlier `data` events |
+| The last question's path stays lit after the verdict | what that question touched | nothing clears it until the next question starts |
 | The rest of the graph dims (`dim`) | something is lit | any lit statement |
 | A label flashes grey for a moment, no number | a value lookup on one field | a `data` event of kind `lookup` |
 | A dashed amber ring and "Changed" above a label | a statement wrote to it | a `data` event's `written` list |
@@ -460,14 +512,17 @@ Each motion means one thing, and nothing moves for decoration.
 | A mark turns green and ringed | the answer rests on it | the stage's `used` list |
 | Rows move to the top in amber, old figure struck | the same stored query gives other rows after a change | `closing`'s `rows_changed` |
 | A chevron turns (`chevron`) | a row, or the shelf, is open | a click |
+| The left column turns into a few memory nodes, which appear one after another (`appear`, 140ms apart), then the links between them with their names | the path that "why" read, or what a correction changed, in the memory graph | the `why` event's `path` and the `memory` stage before it (relationship names from `trace_edges`); a `step` event's `correction` |
+| The data graph comes back | a new question started | the next `question` |
 
 Minimum time on screen. Events can arrive milliseconds apart, so the page queues them and
 gives each a minimum time on screen: a `doing` 260ms; each label or arrow of a statement
 190ms, then 420ms on the whole statement; a lookup 70ms; a memory stage 700ms on a hit and
 420ms on a miss; a mark that lands 620ms; the verdict 200ms. With more than 3 events queued
 the pauses run at 60%, with more than 8 at 30%. A page opened on a session that already ran
-draws everything at once. With "reduce motion" set nothing animates or waits, and every state
-is still shown.
+draws everything at once. With "reduce motion" set nothing waits and every state is still
+shown; the pulse, the dashes and the landing mark stop, but the memory nodes still fade in
+(the page's reduce-motion rule does not cover `appear` yet).
 
 A click on a data circle opens its records. A click on a record id opens all its fields.
 Escape or a click elsewhere closes a popover or a panel. The band's controls are rebuilt only
@@ -487,11 +542,25 @@ Fixed vocabulary:
 | "From a stored conclusion" | a stored conclusion answered it |
 | "Corrected" | a stored query was replaced after a person said it was wrong |
 | "Changed" | the answer's rows differ from what the same stored query gave before the data changed; or the data was written to |
+| "Conclusion out of date" | a stored conclusion was found, its data no longer gives what it rests on, and the agent worked the answer out again |
 | "No answer" | the question ended without one; the reason follows |
 | "Path in memory" | "Why this answer": the path from the answer to its stored query |
 | "same as", "answered by" | a hit on a stored query, on a stored conclusion |
 | "stored query", "stored conclusion" | the two things the memory keeps |
 | "taught by X", "reused by Y" | who stored an item, who was answered from it |
+| "Corrected by X" | on a hit, in place of "taught by", when the stored query that served it replaced another |
+| "read as" | how a query read the question: its equality filters ("read as  segment = Enterprise · status = overdue"); in a correction, the old reading |
+| "now" | in a correction, the new reading |
+| "N earlier answers re-run" | the answers a correction ran again on the corrected query |
+| "unverified, not served" | the corrected query did not pass its check; the memory keeps it and does not serve it |
+| "Wrong reading?", "What did you mean?" | the control that opens a correction, and its box |
+| "N queries, kept as steps" | the queries a stored conclusion keeps with it |
+| "shuttle's memory, in Relate" | the left column's title while it shows memory nodes |
+| "Memory (Relate)" | the drawer's section with the statement Relate ran on the memory |
+| "in use" | the stored item serving the answer that is running |
+| "reused N×" | answers served from an item, this one included once it is served |
+| "replaced" | a stored query that a correction replaced, or a conclusion a newer one replaced |
+| "In words" | the agent's written answer |
 | "Memory" | shuttle's graph; not "the registry", "the ledger" or "the cache" |
 
 Rules:
@@ -499,9 +568,14 @@ Rules:
 - Name the agent ("finance-agent"). A question typed as yourself is tagged "you, to the
   agent".
 - A control says what it does: "Run", "Ask your own", "Query", "Copy", "Mark paid", "Ask
-  again".
-- While a tool call runs, say it in two or three words: "Looking in memory", "Querying the
-  data", "Storing the query", "Storing the conclusion", "Correcting".
+  again", "Correct".
+- A correction step is named in plain words in the steps panel and on "Next" ("Correct it:
+  the other reading of enterprise", "Correct it: best-selling means revenue"); a step with no
+  question of its own has a short label ("Why this answer", "The largest debtor pays").
+- While a tool call runs, say it in two to four words: "Looking in memory", "Reading the
+  data", "Querying the data", "Running the stored query", "Storing the query", "Storing the
+  conclusion", "Correcting", "Reading the path". While a stored conclusion's queries run again
+  to check it: "Checking it still holds".
 - No slogans, no exclamation marks, no praise of the product, no emoji. Do not say "cheaper"
   or "more accurate".
 - An error is one sentence that says what is wrong and what to do. It comes from the
@@ -520,8 +594,9 @@ while a question runs it reads "Running" with the pulse dot and is disabled. "n 
 
 **Steps panel** (`panel`). Every suggested step, in columns under the group's two-word name
 ("First ask", "Other words", "Correction", "Investigation", "Data changes"). A step is a
-number (a tick when done) and its question, cut to two lines; the next one has a black bar on
-its left. Any step that can run is a button. The foot: "$0.0027 spent · stops at $1.00" and
+number (a tick when done) and its question, cut to two lines, or its label when it has no
+question ("Why this answer", "Correct it: the other reading of enterprise", "The largest
+debtor pays"); the next one has a black bar on its left. Any step that can run is a button. The foot: "$0.0027 spent · stops at $1.00" and
 the theme button.
 
 **Ask box** (`panel`, `text-input`). Who asks (the tour's agents and "another-agent"), a text
@@ -533,15 +608,22 @@ numbered badge, the type's name on the arrow. A click opens a popover: the live 
 ("1,492 Invoice"), three records read from the store at that moment, "live sample". While a
 question runs it says "After this question."
 
+**Caption.** Under the question of a suggested step, the first sentence of what to look for
+(the step's `look_for`), 13px in `soft`, two lines at most; the whole text is its tooltip.
+
 **Rail.** Three stations, Memory, Data, Answer, joined by bars. One fact each: Memory "miss",
 "hit", "looking", "conclusion changed" or "stored query corrected"; Data the statements run
-on the data so far, one unit throughout ("36 statements"); Answer the rows ("26
-rows", "storing", "in words", "none"). Shown on a miss only.
+on the data so far, one unit throughout ("N statements"); Answer the rows ("26
+rows", "storing", "in words" when the answer has no rows, "none"). Shown on a miss only, and
+not for a correction, which shows the correction block in its place.
 
 **Match** (`chip-stored`). On a hit, in place of the question: the new question, a green
 rule to "same as" (or "answered by"), the stored question (or the conclusion's title),
-"taught by X · when · reused N×", and a chip with a ringed mark, "stored query" (or "stored
-conclusion") and its state when it is not verified. A click on the chip opens the stored
+"taught by X · when" ("Corrected by X", in `corrected`, when the stored query replaced
+another), then "in use" while the answer runs and "reused N×" once it is served
+(N includes this use), and a chip with a ringed mark, "stored query" (or "stored
+conclusion") and its state when it is not verified. The chip names the stored item that
+served the answer, as `closing`'s `match` gives it. A click on the chip opens the stored
 item.
 
 **Skipped chips** (`chip-skipped`). Under the match, struck through, dashed: what the question
@@ -562,15 +644,69 @@ the teaching question's minus N. A chip is shown only when its difference is abo
 the block only when M is. When the item was stored in an earlier session (`--keep`) its
 figures are not known, and the block is left out.
 
-**Verdict line.** A square and the word in the tone colour, the seconds, a small amber tag
-"stored conclusion changed" when a `find` reported it, the cost in small type (its tooltip
-splits agent and memory judgments), and "Query".
+**Verdict line.** A square and the word in the tone colour, the seconds, the cost in small type
+(its tooltip splits agent and memory judgments), and "Query". When the answer has no written
+text, "Wrong reading?" sits here instead of on the "In words" header.
 
-**Answer box** (`answer-box`). One row per answer row: its number, the column that names it
-(the first column of words, before ids and figures), up to two more values in small mono, the
-last value large, and a chevron. The foot: "+n more", "in words" (the agent's own text in a
-popover), and on the right, in `changed`, what changed. With no table (a question answered in
-words, or a failure) the agent's text is shown, cut to seven lines.
+**Conclusion out of date.** When a `find` found a stored conclusion whose data changed
+and the agent worked the answer out again, the verdict is "Conclusion out of date" in
+`changed`, not "Worked out now". Under it, the memory's own line on what differed (the
+`CHANGED:` line of the step, up to three lines, `fact` in `changed`), then the new answer. The
+answer box's foot says "stored conclusion changed".
+
+**Read as** (`read-as`). Under the verdict of an answer, one line: "read as" and the query's
+equality filters, at most three, joined by " · " ("read as  segment = Enterprise · status =
+overdue"). From the `step` event's `filters`. Not shown for a correction or a failure.
+
+**Wrong reading?** A quiet underlined control at the right of the "In words" header, on the
+last answer of an agent when a correction can run. It opens a one-line box under the verdict,
+"What did you mean?", with "Correct"; that sends a correction as "you".
+
+**Correction block** (`correction-was`, `correction-now`). In place of the rail, for a
+correction: the phrase at issue in quotes; a line "read as" with the old reading and the old
+figure struck through; a line "now" on `corrected-tint` with the new reading and the new figure
+in `corrected`; "unverified, not served" in `changed` when the corrected query is not served;
+then "N earlier answers re-run", each as the asker's tag and old figure → new figure (more
+than three fold behind "+n"). The readings come from the server (`web.correction`): the
+equality filters only one of the two stored queries has; else the two fields the memory's own
+note names; else the person's text as "now". The block and the match leave room for a "for
+you" or "for everyone" tag (`scope`, `reading_for`); the server does not send it yet.
+
+**Memory picture** (`memory-node`, `memory-node-stored`, `memory-node-corrected`). In the left
+column, in place of the data graph: square boxes for memory nodes, each with its kind in small
+mono caps, a line of text and a line under it, joined by arrows named with the relationship
+the memory holds. Nodes and links appear one after another (`appear`). Two pictures:
+
+- "Why this answer": Question -`GOT`-> Answer -`FROM_QUERY`-> Query -`INSTANCE_OF`-> Stored
+  query (`memory-node-stored`, with who wrote it). Beside them, dashed: a Judgment ("judged to
+  fit this question (p=…)", "+n more") linked from the answer by `USED`; an Evidence node
+  linked to the stored query by `ABOUT`; "Fields in the data", linked from the stored query by
+  `USES`. The right column keeps four rows: path, judged, evidence, reads.
+- A correction: the replaced stored query (struck through, `sunken`) and the corrected one
+  (`memory-node-corrected`, "by X") joined by `CORRECTS`; under them up to two earlier answers
+  ("kept, marked", old figure struck) each with its re-run answer, joined by
+  `RECOMPILED_FROM`.
+
+**Kept as steps.** Under "In words" for an answer that stored a conclusion: "N queries, kept as
+steps", then up to five step titles, numbered. The written answer leads; the rows are behind
+"rows".
+
+**In words.** The agent's written answer, between the verdict line and the answer box, on a
+`line-strong` rule at its left. A header in `caps` at 11px, "In words", with a chevron folds the
+section away; that choice is kept for the session. Open, it shows three lines and "more",
+which opens the rest in place ("less" closes it). When the answer has no rows, half or more
+of its rows hold a list, or it stored a conclusion, the section leads open and a "rows" link shows the rows ("hide
+rows" hides them).
+
+**Answer box** (`answer-box`). Quiet column heads (11px mono, `soft`), then one row per
+answer row: its number, the column that names it (the first column of words, before ids and
+figures), up to two more values in small mono, the measure large, and a chevron. The measure
+is the last column whose values are all figures and whose name is not an id, code, key,
+number, year, month, type, category or class. A cell holding a list of maps reads "N items";
+the chevron then opens a small table of them under the row (`sunken`, mono, the column names
+as heads, "+n more" past the first items). A list of plain values is joined with commas.
+Nothing is shown as JSON. The foot: "+n more", and on the right, in `changed`, what changed.
+A failure is shown in the box in `error`.
 
 **Records behind a row** (`records`). A chevron opens the records behind the row, read from
 the store now (`graph/records.py`, `behind`). The row's own text and whole-number values are
@@ -590,10 +726,12 @@ Each record shows its id (a click opens all its fields), two fields (the compare
 then a state, an amount, a date) and, on the editable label, the edit button.
 
 **Edit button.** Company data: "Mark paid" on an Invoice (it shows "paid", disabled, on one
-already paid). Retail: "Cancel order" on an Invoice (none on a cancellation, whose id starts
-with "C"). NTSB and your own store are read-only: no button. The edit is written to the
-session's working copy. After it, the answer box's foot says what changed ("INV-001184 marked
-paid (10,054.80)") and offers "Ask again"; any opened rows are read again.
+already paid or just edited). Retail: "Cancel order" on an Invoice ("cancelled" after; none on
+a cancellation, whose id starts with "C"). NTSB and your own store are read-only: no button.
+The edit is written to the session's working copy, from any answer row opened to its
+records; the question on screen stays. After it, the answer box's foot says what changed and
+shows "Ask again", which asks the same question as the same agent; any opened rows are read
+again with the query's filter kept.
 
 **Changed answer.** When the same stored query answers after a change and its rows differ
 from the rows it gave before, the verdict is "Changed". A changed row keeps its place when
@@ -601,17 +739,33 @@ that place is on screen and is shown first when it has fallen below it, on `chan
 struck through; at most 5 such rows. The foot names the change.
 
 **Memory line** (`memory-mark`). "Memory", then "empty", "storing first query" or "N stored ·
-reused M×" (plus "kept from earlier" with `--keep`), the marks, and a chevron. Under it, for
-the item in use or the one just stored: "taught by X · reused by Y, Z". The chevron opens the
-shelf: two columns of stored items, newest first, each with its mark, title, state and times
-reused; a changed item on `changed-tint`. A click opens the item: state, who taught it, times
-reused, by whom, the fields it reads, its query or its text.
+reused M×" (plus "kept from earlier" with `--keep`), the marks, and a chevron. M counts every
+use served, this question's included once it is served. Under it, a one-line key in 11px
+mono: a square "stored query", a diamond "stored conclusion", then only the states present:
+"in use", "corrected", "changed", "unverified" and "replaced" (hollow). Under that, for an
+item just stored: "taught by X · reused by Y, Z" (on a hit the match says it instead). The
+chevron opens the shelf: one column of stored items, newest first, each with its mark, title,
+state and times reused ("in use" while it serves the running answer); a changed item on
+`changed-tint`. A stored query that replaced another reads "Corrected"; the one it replaced
+sits under it, indented and struck through, state "replaced". A conclusion that replaced
+another has the old one under it the same way. The shelf scrolls with a visible scrollbar. A
+click opens the item: state, who taught it, times reused, by whom, the fields it reads, its
+query or its text.
+
+**Data key.** One line under the data graph, 11px mono in `soft`: two `node` circles, "a kind
+of record, sized by count"; two numbered `worked` badges joined by a dashed line, "what this
+query touched".
 
 **Query drawer** (`drawer`). "Query", "Copy", "N statements on the data: N queries, N
-lookups", then the terminal command that runs the same query on the session's data file,
+lookups" (only when statements ran on the data, so not for "why"), then the terminal command that runs the same query on the session's data file,
 `$ uv run shuttle store query <file.rl> '<cypher>' --params '<json>'`, with its own "Copy".
 Under it the Cypher, wrapped, and its parameters as `$p1 = overdue`. The command opens the
-file read-only, so it works while the page is running.
+file read-only, so it works while the page is running. Under a rule, "Memory (Relate)": what
+Relate ran on the memory graph for one step of the question, with "Copy" and "N statements,
+M ms", then its statements: up to two that search an index or follow a path. The step shown
+is the first with such a statement (a note line names what it does); when no step has one,
+the first step that ran statements on the memory, with its largest read under "-- no index
+search or path in this step".
 
 **Popover** (`popover`). One at a time, placed beside the click and kept inside the window.
 
@@ -620,8 +774,9 @@ notice; a lost session says "The session stopped. Start it again: uv run shuttle
 
 ## Do's and Don'ts
 
-- Do keep three things on screen: the data graph, the question with its answer, the memory
-  line. Don't add a fourth; put it behind a click.
+- Do keep three things on screen: a graph on the left, the question with its answer, the
+  memory line. Don't add a fourth; put it behind a click. The memory picture takes the data
+  graph's place for "why" and a correction; it does not sit beside it.
 - Do drive every highlight from an event the server sent. Don't animate anything else.
 - Do give every event its minimum time on screen, in the order it arrived.
 - Do count skipped work from `figures`. Don't show a skipped count that was not measured;
@@ -634,5 +789,8 @@ notice; a lost session says "The session stopped. Start it again: uv run shuttle
 - Don't use monospace for prose, or rounded corners.
 - Don't load a font, a script or anything else from the network. The page is one file and
   works offline.
-- Don't bring back what was taken out: the second graph for the memory, step cards, the strip
-  of earlier questions, legends, the statement line under the data graph.
+- Do keep each key to one line, and list only the states present.
+- Don't bring back what was taken out: a second graph for the memory shown beside the data
+  graph on every question, step cards, the strip
+  of earlier questions, the statement line under the data graph, a popover for the agent's
+  written answer.

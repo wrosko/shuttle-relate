@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -35,6 +35,7 @@ HOST = "127.0.0.1"
 PORT = 8766
 PAGE = "page.html"
 ROWS_SHOWN = 8
+NESTED_SHOWN = 12  # rows of a list held in one cell
 SAID = {"why": "why this answer", "correct": "a correction", "change": "a change to the data"}
 ACTIONS = ("next", "step", "ask", "why", "correct", "change", "edit")
 CHANGED_SHOWN = 5  # rows of an answer that differ from last time, as sent to the page
@@ -49,6 +50,103 @@ SHORT = {
     "The data changes under a stored conclusion": "Data changes",
 }
 LOCAL = ("127.0.0.1", "localhost")
+
+
+def headline(answer: Mapping[str, Any] | None) -> str:
+    """An answer's rows in a word or two: the last number of a single row, or how many rows."""
+    if not answer:
+        return ""
+    rows = answer.get("rows") or []
+    if len(rows) != 1:
+        return f"{len(rows)} rows"
+    numbers = [v for v in rows[0] if isinstance(v, int | float) and not isinstance(v, bool)]
+    return narrate.value(numbers[-1]) if numbers else narrate.value(rows[0][-1])
+
+
+def _reading(pairs: list[tuple[str, Any]]) -> str:
+    return ", ".join(f"{f.split('.')[-1].replace('_', ' ')} = {narrate.value(v)}" for f, v in pairs)
+
+
+def correction(step: Step, answers: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """A correction, for the page: how the stored query read the question and how it reads
+    it now, and the earlier answers that were run again.
+
+    The readings are the equality filters only one of the two queries has (`segment =
+    Enterprise` against `plan tier = enterprise`). When the two differ in something else,
+    they are the two fields the memory's own note names, and failing that the reading `now`
+    is the text the person gave. A figure is given for an answer whose rows this session
+    holds: the earlier one by its id, the new one from the correcting query's run with the
+    same parameters."""
+    data = step.data or {}
+    done = (data.get("recompute") or {}).get("recomputed") or []
+    made = data.get("corrected") or {}
+    by = next(iter(data.get("corrected_by") or []), {})
+    served = data.get("served") or []
+    old = records.filters(
+        str(data.get("query") or ""), (served[0].get("params") if served else None) or {}
+    )
+    filled = (done[0].get("filled") if done else None) or by.get("written_for") or []
+    new = [(str(f.get("field")), f.get("value")) for f in filled]
+    was, now = [p for p in old if p not in new], [p for p in new if p not in old]
+    opinion = next(iter(data.get("opinions") or []), {})
+    note = str(step.args.get("note") or by.get("note") or "")
+    if was and now:
+        read_as, read_now = _reading(was), _reading(now)
+    elif opinion.get("field") and opinion.get("other_field"):
+        read_as, read_now = str(opinion["field"]), str(opinion["other_field"])
+    else:
+        read_as, read_now = "", note
+    rerun = []
+    for item in done:
+        fresh = next(
+            (a for a in reversed(list(answers.values())) if a.get("params") == item.get("params")),
+            None,
+        )
+        rerun.append(
+            {
+                "who": ", ".join(item.get("agents") or []),
+                "question": str(item.get("question") or ""),
+                "was": headline(answers.get(str(item.get("answer")))),
+                "now": headline(fresh),
+                "old_rows": int(item.get("old_rows") or 0),
+                "new_rows": int(item.get("new_rows") or 0),
+            }
+        )
+    return {
+        "phrase": str(opinion.get("reads") or "").strip('"'),
+        "was": read_as,
+        "now": read_now,
+        "note": note,
+        "by": str(made.get("by") or by.get("by") or ""),
+        "served": bool(made.get("served")),
+        "rerun": rerun,
+        "skipped": len((data.get("recompute") or {}).get("skipped") or []),
+    }
+
+
+def _flat(v: Any) -> str:
+    """A value inside a cell as text: never JSON."""
+    if isinstance(v, dict):
+        return ", ".join(f"{k} {_flat(x)}" for k, x in v.items())
+    if isinstance(v, (list, tuple)):
+        return ", ".join(_flat(x) for x in v)
+    return narrate.value(v)
+
+
+def cell(v: Any) -> str | dict[str, Any]:
+    """One cell of an answer row for the page. A scalar is its text; a list of scalars is
+    joined with commas; a map, or a list holding maps, is a small table of its own
+    (`columns`, `rows` of text, `count`), which the page draws under the row."""
+    if isinstance(v, dict):
+        v = [v]
+    if isinstance(v, (list, tuple)):
+        if not any(isinstance(item, dict) for item in v):
+            return ", ".join(_flat(item) for item in v)
+        maps = [item if isinstance(item, dict) else {"value": item} for item in v]
+        columns = list(dict.fromkeys(str(k) for item in maps for k in item))
+        rows = [[_flat(item.get(c)) for c in columns] for item in maps[:NESTED_SHOWN]]
+        return {"columns": columns, "rows": rows, "count": len(maps)}
+    return narrate.value(v)
 
 
 def step_event(n: int, step: Step) -> dict[str, Any]:
@@ -68,11 +166,16 @@ def step_event(n: int, step: Step) -> dict[str, Any]:
         event["query"] = " ".join(query.split())
         event["raw"] = {"query": query, "params": params or {}}
         event["params"] = {k: narrate.value(v) for k, v in (params or {}).items()}
+        # how the query read the question: its equality filters, as "field = value"
+        event["filters"] = [
+            f"{field.split('.')[-1].replace('_', ' ')} = {narrate.value(v)}"
+            for field, v in records.filters(query, params or {})
+        ]
     if data.get("columns") and data.get("rows") is not None:
         columns, _ = narrate.served_columns(data)  # the note on them stays in the lines
         detail = _without(detail, narrate.table(columns, data["rows"]))
         event["columns"] = columns
-        event["rows"] = [[narrate.value(v) for v in row] for row in data["rows"][:ROWS_SHOWN]]
+        event["rows"] = [[cell(v) for v in row] for row in data["rows"][:ROWS_SHOWN]]
         event["row_count"] = int(data.get("row_count", len(data["rows"])))
     event["lines"] = detail
     event["relate"] = relate_event(step)
@@ -305,6 +408,8 @@ class WebShell(Shell):
             if raw:
                 event["command"] = command(self.toolbox.store, raw["query"], raw["params"])
             self._keep_answer(payload, raw)
+            if payload.tool == "recall" and payload.args.get("correct_with"):
+                event["correction"] = correction(payload, self._answers)
             self.emit(event)
             self.memory_event(payload, who=self._asking)
         elif kind == "says":
@@ -334,6 +439,7 @@ class WebShell(Shell):
             "labels": [t["name"] for t in names if t["kind"] == "label"],
             "types": [t["name"] for t in names if t["kind"] == "relationship"],
             "values": records.literals(raw["query"], raw["params"]) if raw else [],
+            "params": dict(raw["params"] or {}) if raw else None,
         }
 
     def _match(self, exchange: Exchange, now: dict[str, Any]) -> dict[str, Any] | None:
@@ -528,6 +634,14 @@ class WebSession:
             if answer is None or not isinstance(index, int) or not 0 <= index < len(answer["rows"]):
                 return {"error": "that row is not kept"}
             row = answer["rows"][index]
+            kept = asked.get("keep")
+            keep = (
+                (str(kept[0]), kept[1])
+                if isinstance(kept, list)
+                and len(kept) == 2
+                and isinstance(kept[1], str | int | float)
+                else None
+            )
             found = shell.toolbox.read_data(
                 lambda conn: records.behind(
                     conn,
@@ -536,6 +650,7 @@ class WebSession:
                     answer["types"],
                     answer["values"],
                     prefer=edit.label if edit else "",
+                    keep=keep,
                 )
             )
             told = [[c, narrate.value(v)] for c, v in zip(answer["columns"], row, strict=False)]
@@ -791,7 +906,12 @@ def _handler(session: WebSession) -> type[BaseHTTPRequestHandler]:
                 self._json(400, {"error": "the body must be a JSON object"})
                 return
             if path == "/api/behind":
-                self._json(200, session.look("row", answer=body.get("answer"), row=body.get("row")))
+                asked = {
+                    "answer": body.get("answer"),
+                    "row": body.get("row"),
+                    "keep": body.get("keep"),
+                }
+                self._json(200, session.look("row", **asked))
                 return
             refused = session.do(
                 str(body.get("action", "")), str(body.get("who", "")), str(body.get("text", ""))

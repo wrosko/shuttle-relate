@@ -1831,6 +1831,7 @@ def test_the_page_is_told_each_stage_of_a_question_as_it_runs(commits_path, tmp_
             "reused_by": [],
             "reused": 0,
             "at": str(template["at"]),
+            "replaces": "",
         }
 
         session.do("ask", "agent-b", PARAPHRASE)

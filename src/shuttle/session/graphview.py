@@ -306,6 +306,12 @@ def shelf(
                 "reused_by": sorted(set(again)),
                 "reused": len(again),
                 "at": str(node.get("at") or ""),
+                # the stored query this one corrects, or the conclusion this one replaced
+                "replaces": (
+                    out_of.get((node["id"], "CORRECTS"))
+                    or out_of.get((node["id"], "SUPERSEDES"))
+                    or [""]
+                )[0],
             }
         )
     order = {n["id"]: i for i, n in enumerate(graph["nodes"])}
