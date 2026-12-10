@@ -46,7 +46,20 @@ PAGE = "page.html"
 ROWS_SHOWN = 50  # rows sent to the page; it shows what fits and opens the rest in place
 NESTED_SHOWN = 12  # rows of a list held in one cell
 SAID = {"why": "why this answer", "correct": "a correction", "change": "a change to the data"}
-ACTIONS = ("next", "step", "ask", "why", "correct", "change", "edit")
+ACTIONS = ("next", "step", "ask", "why", "correct", "change", "edit", "batch", "stop")
+# A batch ("Run the rest" of the tour, "Run all" of More to try) runs one item after another on
+# the worker thread, with this pause between items so each result can be read.
+BATCH_PAUSE = 1.5
+# What one item costs, for the estimate on the batch button, from measured runs: a tour step is
+# $0.0016 (all ten company steps cost $0.012 to $0.014, the five NTSB steps $0.007 to $0.009:
+# docs/session.md, docs/live-demo.md); a question worked out is $0.0018 and one served from
+# memory $0.0006 (docs/measurements.md, agent in the loop, `teach`). A step that is a command
+# ("why", a correction, a change) makes few or no model calls.
+STEP_USD = 0.0016
+COMMAND_USD = 0.0002
+WORKED_USD = 0.0018
+MEMORY_USD = 0.0006
+FROM_MEMORY_HEADINGS = ("Other words", "Other value")
 CHANGED_SHOWN = 5  # rows of an answer that differ from last time, as sent to the page
 RECORDS_WAIT = 20  # seconds a look at records may take
 EXAMPLES = 3
@@ -697,6 +710,12 @@ class WebSession:
         self.events: list[dict[str, Any]] = []
         self.busy = False
         self.memory: dict[str, Any] = {}
+        # the batch under way, or the last one: kind ("tour" or "more"), total, done, running,
+        # stopping, now (the item running: {"step": index} or {"text": question}), ended
+        # ("" while it runs; then "done", "stopped", "error", "budget" or "blocked")
+        self.batch: dict[str, Any] = {}
+        self.pause = BATCH_PAUSE
+        self._stop = threading.Event()
         self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="shuttle-try")
 
@@ -726,6 +745,15 @@ class WebSession:
             return self.error or "the session is not running"
         if action not in ACTIONS:
             return f"unknown action {action!r}"
+        if action == "stop":
+            with self._lock:
+                if not self.batch.get("running"):
+                    return "no batch is running"
+                self.batch["stopping"] = True
+            self._stop.set()
+            return ""
+        if action == "batch":
+            return self._start_batch(text.strip())
         if action == "ask" and not text.strip():
             return "type a question first"
         if action == "step":
@@ -797,6 +825,126 @@ class WebSession:
             return {"error": str(error)}
         except TimeoutError:
             return {"busy": True}
+
+    # ------------------------------------------------------------------ batches
+
+    def _items(self, kind: str) -> list[dict[str, Any]]:
+        """What a batch of `kind` would run now, in order, each with its estimated cost: the
+        tour steps not run yet ({"step": index}), or the More to try questions not asked yet
+        ({"text", "who"}: the asker the page would show for it now)."""
+        shell = self.shell
+        if shell is None or shell.tour is None:
+            return []
+        if kind == "tour":
+            return [
+                {"step": i, "usd": STEP_USD if s.kind == "ask" else COMMAND_USD}
+                for i, s in enumerate(shell.tour.steps)
+                if i not in shell.done
+            ]
+        stored = [q["question"] for q in self.memory.get("stored", [])]
+        return [
+            {
+                "text": t["text"],
+                "who": t["who"],
+                "usd": MEMORY_USD if t["heading"] in FROM_MEMORY_HEADINGS else WORKED_USD,
+            }
+            for t in tries(shell.tour, shell.exchanges, stored)["items"]
+            if t["result"] is None
+        ]
+
+    def offer(self, kind: str) -> dict[str, Any]:
+        """A batch of `kind` as its button says it: how many items are left, their estimated
+        cost, and how many of them fit in what the budget has left."""
+        shell = self.shell
+        items = self._items(kind)
+        left = (shell.budget_usd - shell.spent_usd) if shell is not None else 0.0
+        fits, total = 0, 0.0
+        for item in items:
+            if total + item["usd"] > left:
+                break
+            total += item["usd"]
+            fits += 1
+        usd = sum(item["usd"] for item in items)
+        return {"count": len(items), "usd": round(usd, 4), "fits": fits, "left": round(left, 4)}
+
+    def _start_batch(self, kind: str) -> str:
+        if kind not in ("tour", "more"):
+            return f"there is no batch {kind!r}"
+        with self._lock:
+            if self.busy:
+                return "the agent is still working on the last request"
+            offer = self.offer(kind)
+            if not offer["count"]:
+                return "nothing left to run"
+            if not offer["fits"]:
+                return "the budget is spent"
+            self.busy = True
+            self._stop.clear()
+            self.batch = {"kind": kind, "total": offer["fits"], "done": 0, "running": True}
+            self.batch |= {"stopping": False, "now": None, "ended": ""}
+        self._pool.submit(self._run_batch, kind, offer["fits"])
+        return ""
+
+    def _cannot(self, item: dict[str, Any]) -> str:
+        """Why a tour step cannot run now, as the page disables its button; "" when it can."""
+        shell = self.shell
+        assert shell is not None and shell.tour is not None
+        if "step" not in item:
+            return ""
+        kind = shell.tour.steps[item["step"]].kind
+        if kind == "why" and shell._last_answered() is None:
+            return "no answer to explain"
+        if kind == "correct" and shell._last_answered(stored=True) is None:
+            return "no stored query to correct"
+        if kind == "change" and not (shell.working_copy and shell.tour.change):
+            return "this data cannot change here"
+        return ""
+
+    def _run_batch(self, kind: str, count: int) -> None:
+        """Run up to `count` items of `kind`, one after another, each as one click would run it.
+        Stops on Stop (after the item under way), on an error, on the budget, or on an item
+        that cannot run."""
+        shell = self.shell
+        assert shell is not None
+        ended = "done"
+        try:
+            with narrate.unwrapped():
+                for n in range(count):
+                    if self._stop.is_set():
+                        ended = "stopped"
+                        break
+                    items = self._items(kind)
+                    if not items:
+                        break
+                    item = items[0]
+                    if self._cannot(item):
+                        self.emit({"t": "error", "text": f"Run stopped: {self._cannot(item)}"})
+                        ended = "blocked"
+                        break
+                    now = {k: v for k, v in item.items() if k in ("step", "text")}
+                    with self._lock:
+                        self.batch["now"] = now
+                        errors = sum(1 for e in self.events if e.get("t") == "error")
+                    if "step" in item:
+                        self._work("step", "", str(item["step"] + 1))
+                    else:
+                        self._work("ask", item["who"], item["text"])
+                    with self._lock:
+                        self.batch |= {"done": n + 1, "now": None}
+                        failed = sum(1 for e in self.events if e.get("t") == "error") > errors
+                    if failed:
+                        ended = "error"
+                        break
+                    if shell.spent_usd >= shell.budget_usd:
+                        ended = "budget"
+                        break
+                    if n < count - 1 and self._stop.wait(self.pause):
+                        ended = "stopped"
+                        break
+        finally:
+            with self._lock:
+                self.batch |= {"running": False, "stopping": False, "now": None, "ended": ended}
+                self.busy = False
 
     def _run(self, action: str, who: str, text: str) -> None:
         try:
@@ -905,6 +1053,7 @@ class WebSession:
                 "events": events,
                 "next": max(after, 0) + len(events),
                 "memory": self.memory,
+                "batch": dict(self.batch),
             }
         state |= self.facts
         if shell is not None:
@@ -939,6 +1088,7 @@ class WebSession:
                     shell.exchanges,
                     [q["question"] for q in state["memory"].get("stored", [])],
                 ),
+                "offers": {"tour": self.offer("tour"), "more": self.offer("more")},
                 "can_why": last is not None,
                 "can_correct": shell._last_answered(stored=True) is not None,
                 "can_change": shell.working_copy and bool(shell.tour and shell.tour.change),
@@ -1080,6 +1230,8 @@ class DataSets:
         with self._lock:
             active, loading, failed = self.active, self.loading, self.failed
             session = self.sessions[active]
+        if not loading:
+            self._share_budget()  # the batch offers count what the budget has left
         state = session.state(after)
         state |= {
             "data": active,

@@ -574,6 +574,10 @@ Fixed vocabulary:
 | "Memory" (with "Data") | the two sides of the left panel's switch; "<data title> \| Memory" |
 | "More to try", "after: X" | the steps panel's second tab; on a row whose question depends on X, asked later |
 | "N of M from memory" | of the "More to try" rows run so far, how many came from memory |
+| "Run all N · about $X", "Run the rest N · about $X" | a batch: every question not run yet, or every tour step left, one after another; the estimate is per-question averages measured earlier |
+| "Run K of N · budget left $X", "Budget spent" | the batch is cut to what the budget has left |
+| "Stop · 4 of 13", "Stopping" | a batch runs; Stop ends it after the question under way |
+| "Stopped", "Budget reached", "Stopped on an error" | why the last batch ended early, with how far it got |
 | "how it matched" | the quiet link under a hit that opens the stages; "hide how it matched" closes it |
 | "Search", "Judge", "Values", "Run", "Check", "Path" | the stages of a match, in this order; a stage not recorded is left out |
 | "your reading: X", "<team>'s reading: X", "everyone's reading: X" | on a hit, whose reading of the words served it |
@@ -620,8 +624,11 @@ names and the band hides "Run". If it cannot be opened, "Could not open it" (the
 its tooltip) and the page stays where it was. Hidden with `--store` or `--memory`.
 
 **Band** (`band`, `button-run`). "Run" is the one filled button (`on-band` on `band`);
-while a question runs it reads "Running" with the pulse dot and is disabled. "n of N" and
-"Ask your own" turn `on-band` while their panel is open.
+while a question runs it reads "Running" with the pulse dot and is disabled; while a batch
+runs it reads "Stop" (with "· 4 of 13" for More to try) and stays enabled. When the tour is
+done it reads "More to try · N" and opens that tab. Beside "n of N" an outlined "More to try"
+button with its count ("16", then "5 of 8 from memory") opens the tab; it is hidden while
+"Run" offers the same. "n of N" and "Ask your own" turn `on-band` while their panel is open.
 
 **Steps panel** (`panel`). Every suggested step, in columns under the group's two-word name
 ("First ask", "Other words", "Correction", "Investigation", "Data changes"). A step is a
@@ -639,9 +646,23 @@ its verdict word with a square in the verdict colour and the seconds; while it r
 step 1" or "after: customers per region", and still runs. The panel scrolls inside itself
 when the window is short.
 
+Above the columns, each tab has its batch button (filled, `ink`): "Run the rest 3 · about
+$0.004" on the tour, "Run all 16 · about $0.02" on More to try. While it runs it is an
+outlined "Stop" with the pulse dot and "4 of 13"; every other run control is disabled as for
+one question, and the data-set switch waits. Items run in list order, each exactly as its
+own click runs it (a tour step that cannot run yet stops the batch). The server runs the
+batch, so a reload shows it going on and never runs an item twice. Each result stays on
+screen at least 1.5 s before the next question starts; in a batch the left panel keeps a view
+at least 1.2 s before it switches again, and a click on Data or Memory holds for the whole
+batch.
+
+**End of the tour** (right column). Above the last answer, a framed row: "MORE TO TRY 16
+questions left", "Run all 16 · about $0.02" (filled) and "Pick one" (outlined, opens the
+tab). Hidden while anything runs and once every item has run.
+
 **Ask box** (`panel`, `text-input`). Who asks (the tour's agents and "another-agent"), a text
-field ("Ask about the data"), "Ask", three example questions as buttons, and "More to try: N
-questions", which opens that tab.
+field ("Ask about the data"), "Ask", three example questions as buttons, and a full-width
+outlined row "More to try · N questions ›", which opens that tab.
 
 **Data graph** (`data-node`). At rest: `node` circles with a `line-strong` outline, name and
 count under each, `edge` arrows. Lit: outline, tint and arrow in the meaning colour, a

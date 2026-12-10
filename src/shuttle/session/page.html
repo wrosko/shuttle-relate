@@ -53,7 +53,7 @@ h1 { font-size: 22px; font-weight: 800; letter-spacing: -.01em; margin: 0; }
 #sets .err { margin-left: 12px; font: 12px var(--mono); color: var(--changed-mark); }
 #bar { display: flex; align-items: center; gap: 14px; min-width: 0; }
 #bar .lbl { font: 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--band-soft); }
-#nextq { max-width: 380px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 15px; font-weight: 600; }
+#nextq { max-width: 380px; min-width: 0; flex: 0 1 auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 15px; font-weight: 600; }
 #run { flex: none; height: 40px; padding: 0 16px; border: 1px solid var(--on-band); background: var(--on-band); color: var(--band);
   font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
 #run:disabled { background: transparent; color: var(--on-band); border-color: var(--mid); }
@@ -62,6 +62,10 @@ h1 { font-size: 22px; font-weight: 800; letter-spacing: -.01em; margin: 0; }
 #own { padding: 0 14px; border: 1px solid var(--mid); color: var(--on-band); font-size: 13px; font-weight: 600; gap: 8px; }
 #count[aria-expanded="true"], #own[aria-expanded="true"] { background: var(--on-band); color: var(--band); }
 #bar .sep { width: 1px; height: 24px; background: var(--band-line); }
+#tries { flex: none; height: 40px; padding: 0 12px; border: 1px solid var(--band-line); background: transparent; color: var(--on-band);
+  font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+#tries span { font: 12px var(--mono); font-weight: 400; color: var(--band-soft); }
+#tries:hover, #tries[aria-expanded="true"] { border-color: var(--on-band); }
 #bar svg { fill: none; stroke: currentColor; stroke-width: 1.5; }
 .panel { position: absolute; top: 56px; right: 32px; z-index: 11; background: var(--surface); color: var(--ink);
   border: 1.5px solid var(--ink); border-top: none; padding: 16px 20px; box-shadow: 0 10px 30px rgba(0, 0, 0, .14); }
@@ -91,7 +95,19 @@ h1 { font-size: 22px; font-weight: 800; letter-spacing: -.01em; margin: 0; }
 .trow .vd::before { content: ""; width: 8px; height: 8px; background: var(--tone); }
 .trow.wait .sq, .trow.wait .who { opacity: .55; }
 .trow.ran .sq { font-weight: 400; }
-#more .tolist { border: 0; border-top: 1px solid var(--line); background: none; text-align: left; padding: 8px 2px; font: 12px var(--mono); color: var(--soft); }
+#more .tolist { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; padding: 0 14px; height: 40px;
+  border: 1.5px solid var(--ink); background: var(--surface); text-align: left; font-size: 13px; font-weight: 700; color: var(--ink); }
+#more .tolist span { font: 12px var(--mono); font-weight: 400; color: var(--soft); }
+#more .tolist:hover { background: var(--sunken); }
+.batch { display: flex; align-items: center; gap: 12px; margin: -4px 0 14px; font: 12px var(--mono); color: var(--soft); }
+.go { height: 34px; padding: 0 14px; border: 1.5px solid var(--ink); background: var(--ink); color: var(--bg); font: 700 13px var(--sans);
+  display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.go:disabled { background: transparent; color: var(--mute); border-color: var(--line-strong); }
+.go.stop { background: transparent; color: var(--ink); }
+.go.pick { background: transparent; color: var(--ink); border-color: var(--line-strong); }
+#q > .cta { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1.5px solid var(--ink); background: var(--surface); }
+#q > .cta .caps { flex: 1; }
+#q > .cta .caps span { margin-left: 8px; font: 12px var(--mono); font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--soft); }
 #steps .foot { display: flex; gap: 16px; align-items: center; margin-top: 12px; font: 12px var(--mono); color: var(--soft); }
 #steps .foot span { flex: 1; }
 .quiet { height: 28px; padding: 0 10px; border: 1px solid var(--line-strong); background: transparent; font: 12px var(--mono); }
@@ -484,6 +500,7 @@ svg .hit { cursor: pointer; }
     <span id="nextq"></span>
     <button id="run" type="button"></button>
     <button id="count" type="button" aria-expanded="false" aria-label="Suggested steps"></button>
+    <button id="tries" type="button" aria-expanded="false" hidden>More to try</button>
     <span class="sep"></span>
     <button id="own" type="button" aria-expanded="false">Ask your own</button>
   </div>
@@ -1284,9 +1301,19 @@ function memKey() {
   one("query", "stored query"); one("conclusion", "conclusion"); one("question", "question"); one("asker", "asker"); one("field", "field it reads");
 }
 
+// in a batch a view stays at least this long before the next automatic switch, so it never flickers
+const DWELL_MS = 1200;
+let viewTimer = null, viewAt = 0;
 function setView(mode, manual) {
+  clearTimeout(viewTimer);
   if (manual) V.manual = true;
   else if (V.manual) return;
+  const wait = viewAt + DWELL_MS - Date.now();
+  if (!manual && batching() && !instant && wait > 0) {
+    if (mode !== V.mode) viewTimer = setTimeout(() => { if (!V.manual) { V.mode = mode; viewAt = Date.now(); applyView(); } }, wait);
+    return;
+  }
+  if (mode !== V.mode) viewAt = Date.now();
   V.mode = mode;
   applyView();
 }
@@ -1332,7 +1359,8 @@ function exchange(kind, who, text) {
   clearData(true);
   D.nodes.forEach((n) => n.g.classList.remove("wrote"));
   $("drawer").hidden = true;
-  V.manual = false; G.lit = null;  // the view changes when the question first touches the data or the memory
+  if (!batching()) V.manual = false;  // a click on Data or Memory holds for a whole batch
+  G.lit = null;  // the view changes when the question first touches the data or the memory
   refreshMemory();
   renderQ(); renderMem();
   return x;
@@ -1480,15 +1508,27 @@ async function handle(e) {
   }
 }
 
+// in a batch, each result stays on screen at least this long before the next question starts
+const READ_MS = 1500;
+let closedAt = 0;
 async function play() {
   if (playing) return;
   playing = true;
   while (queue.length) {
-    try { await handle(queue.shift()); } catch (error) { console.error(error); }
+    const e = queue[0];
+    if (closedAt && (e.t === "intro" || e.t === "question") && !instant && !still) {
+      const wait = READ_MS - (Date.now() - closedAt);
+      closedAt = 0;
+      if (wait > 0) await new Promise((done) => setTimeout(done, wait));
+    }
+    queue.shift();
+    try { await handle(e); } catch (error) { console.error(error); }
+    if (batching() && (e.t === "closing" || e.t === "why" || (e.t === "change" && !editing) || e.t === "error")) closedAt = Date.now();
   }
   playing = false;
   instant = false;
   render(false);
+  if (cur && cur.closed && !S.busy && !!nextBlock() !== !!$("q").querySelector(".cta")) renderQ();  // the end of the tour offers More to try
 }
 
 /* ================= the band: next step, all steps, your own question ================= */
@@ -1519,8 +1559,64 @@ async function act(action, who, text) {
   poll();
 }
 
+function batching() { return !!(S.batch && S.batch.running); }
+const about = (x) => "about $" + (x >= .01 ? x.toFixed(2) : x >= .001 ? x.toFixed(3) : "0.001");
+function offerLabel(kind) {
+  const o = (S.offers || {})[kind] || {count: 0, fits: 0, usd: 0}, verb = kind === "more" ? "Run all" : "Run the rest";
+  if (!o.fits) return "Budget spent";
+  if (o.fits < o.count) return verb + " " + o.fits + " of " + o.count + " · budget left " + budgetMoney(o.left);
+  return verb + " " + o.count + " · " + about(o.usd);
+}
+function batchProgress() {
+  const b = S.batch || {}, steps = S.steps || [];
+  if (b.kind === "tour" && runningStep !== null) return (runningStep + 1) + " of " + steps.length;  // as the step count says it
+  return Math.min((b.done || 0) + (b.now ? 1 : 0), b.total || 0) + " of " + (b.total || 0);
+}
+const ENDED = {stopped: "Stopped", error: "Stopped on an error", budget: "Budget reached", blocked: "Stopped: step cannot run"};
+async function runBatch(kind) {
+  closePanels();
+  const reply = await fetch("/api/do", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action: "batch", who: "", text: kind})});
+  if (!reply.ok) {
+    const body = await reply.json().catch(() => ({}));
+    queue.push({t: "error", text: body.error || "the request was refused"});
+    play();
+  } else {
+    busySince = Date.now();
+    S.busy = true;
+    S.batch = {kind, running: true, done: 0, total: ((S.offers || {})[kind] || {}).fits || 0, now: null};
+    render(false);
+  }
+  poll();
+}
+async function stopBatch() {
+  await fetch("/api/do", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action: "stop", who: "", text: ""})});
+  if (S.batch) S.batch.stopping = true;
+  drawn = ""; render(false);
+  poll();
+}
+// the batch control of one tab: its button, or Stop with the progress while it runs
+function batchBar(kind) {
+  const bar = el("div", "batch"), b = S.batch || {}, o = (S.offers || {})[kind] || {count: 0};
+  if (batching() && b.kind === kind) {
+    const stop = btn("go stop", b.stopping ? "Stopping" : "Stop");
+    stop.disabled = !!b.stopping;
+    stop.onclick = stopBatch;
+    bar.appendChild(stop);
+    const live = el("span"); live.appendChild(el("span", "dot")); live.appendChild(document.createTextNode(" " + batchProgress()));
+    bar.appendChild(live);
+    return bar;
+  }
+  if (!o.count) return null;
+  const go = btn("go", offerLabel(kind));
+  go.disabled = S.busy || playing || !!S.loading || !o.fits;
+  go.onclick = () => runBatch(kind);
+  bar.appendChild(go);
+  if (b.kind === kind && ENDED[b.ended]) bar.appendChild(el("span", "", ENDED[b.ended] + " · " + b.done + " of " + b.total));
+  return bar;
+}
 function closePanels() {
   [["steps", "count"], ["askp", "own"]].forEach(([panel, button]) => { $(panel).hidden = true; $(button).setAttribute("aria-expanded", "false"); });
+  $("tries").setAttribute("aria-expanded", "false");
 }
 function toggle(panel, button) {
   const open = $(panel).hidden;
@@ -1530,7 +1626,8 @@ function toggle(panel, button) {
   if (open && panel === "askp") $("text").focus();
 }
 { const plus = sv("svg", {"aria-hidden": "true", width: 12, height: 12, viewBox: "0 0 12 12"}); plus.appendChild(sv("path", {d: "M6 1 L6 11 M1 6 L11 6"})); $("own").prepend(plus); }
-$("count").onclick = (ev) => { toggle("steps", "count"); ev.stopPropagation(); };
+$("count").onclick = (ev) => { stepsTab = "tour"; renderSteps(); toggle("steps", "count"); ev.stopPropagation(); };
+$("tries").onclick = (ev) => openTries(ev);
 $("own").onclick = (ev) => { toggle("askp", "own"); ev.stopPropagation(); };
 $("steps").onclick = (ev) => ev.stopPropagation();
 $("askp").onclick = (ev) => ev.stopPropagation();
@@ -1538,20 +1635,36 @@ $("askp").onclick = (ev) => ev.stopPropagation();
 function renderBar() {
   const steps = S.steps || [], working = S.busy || playing || !!S.loading, run = $("run");
   const n = working && runningStep !== null ? runningStep : S.next_step;
-  const left = steps.length && n < steps.length;
-  $("nextl").textContent = left ? (S.busy || playing ? "Now" : "Next") : working ? "" : "Done";
-  $("nextq").textContent = left ? stepLabel(steps[n]) : working ? "" : steps.length ? "All steps run" : "";
-  $("nextq").title = left ? stepWho(steps[n]) + ": " + stepLabel(steps[n]) : "";
+  const left = steps.length && n < steps.length, b = S.batch || {};
+  const tried = S.tries || {items: []}, more = ((S.offers || {}).more || {}).count || 0;
+  const offerMore = !working && !left && more > 0;  // the tour is done: More to try is the next action
+  const now = batching() && b.kind === "more" ? tried.items.find((t) => t.text === runningTry) : null;
+  $("nextl").textContent = now ? "Now" : left ? (S.busy || playing ? "Now" : "Next") : working ? "" : "Done";
+  $("nextq").textContent = now ? now.text : left ? stepLabel(steps[n]) : working ? "" : steps.length ? "All steps run" : "";
+  $("nextq").title = now ? now.who + ": " + now.text : left ? stepWho(steps[n]) + ": " + stepLabel(steps[n]) : "";
   run.replaceChildren();
-  run.hidden = (!working && !left) || (!!S.loading && !S.busy && !playing);  // a data set loads: the switch says so
-  run.disabled = working || !left || !canRun(steps[n]);
-  if (working) { run.appendChild(el("span", "dot")); run.appendChild(document.createTextNode("Running")); }
-  else run.appendChild(document.createTextNode("Run"));
-  run.onclick = () => act("next");
+  run.hidden = (!working && !left && !offerMore) || (!!S.loading && !S.busy && !playing);  // a data set loads: the switch says so
+  run.disabled = batching() ? !!b.stopping : offerMore ? false : working || !left || !canRun(steps[n]);
+  if (batching()) {
+    run.appendChild(el("span", "dot"));
+    // a tour batch: the step count beside it says where it is
+    run.appendChild(document.createTextNode((b.stopping ? "Stopping" : "Stop") + (b.kind === "more" ? " · " + batchProgress() : "")));
+    run.onclick = stopBatch;
+  } else if (offerMore) {
+    run.appendChild(document.createTextNode("More to try · " + more));
+    run.onclick = openTries;
+  } else {
+    if (working) { run.appendChild(el("span", "dot")); run.appendChild(document.createTextNode("Running")); }
+    else run.appendChild(document.createTextNode("Run"));
+    run.onclick = () => act("next");
+  }
   const count = $("count");
   count.replaceChildren(document.createTextNode(steps.length ? Math.min(n + 1, steps.length) + " of " + steps.length : "steps"), chevron());
   count.hidden = !steps.length;
-  document.querySelectorAll("#ask button, #ask input, #ask select, #more button").forEach((node) => { node.disabled = working; });
+  const tries = $("tries");  // More to try, always in sight: a labelled button beside the steps
+  tries.hidden = !tried.items.length || offerMore;
+  tries.replaceChildren(document.createTextNode("More to try"), el("span", "", tried.ran ? tried.from_memory + " of " + tried.ran + " from memory" : String(tried.items.length)));
+  document.querySelectorAll("#ask button, #ask input, #ask select, #more button:not(.tolist)").forEach((node) => { node.disabled = working; });
   renderSteps();
 }
 
@@ -1563,7 +1676,8 @@ function renderSteps() {
   if (tried.items.length) {
     const tabs = el("div", "tabs");
     const n = Math.min(S.next_step + 1, steps.length);
-    [["tour", "Tour", steps.length ? (S.next_step >= steps.length ? "done" : n + " of " + steps.length) : ""],
+    const at = working && runningStep !== null ? runningStep + 1 : n;
+    [["tour", "Tour", steps.length ? (S.next_step >= steps.length && !(working && runningStep !== null) ? "done" : at + " of " + steps.length) : ""],
      ["more", "More to try", tried.ran ? tried.from_memory + " of " + tried.ran + " from memory" : tried.items.length + " questions"]].forEach(([key, name, count]) => {
       const tab = btn("tab", name);
       tab.appendChild(el("span", "", count));
@@ -1573,6 +1687,8 @@ function renderSteps() {
     });
     nav.appendChild(tabs);
   }
+  const bar = batchBar(stepsTab === "more" && tried.items.length ? "more" : "tour");
+  if (bar) nav.appendChild(bar);
   if (stepsTab === "more" && tried.items.length) nav.appendChild(renderTries(tried, working));
   else nav.appendChild(renderTour(steps, working));
   const foot = el("div", "foot");
@@ -1643,11 +1759,12 @@ function renderTries(tried, working) {
 }
 
 function openTries(ev) {
+  const open = !$("steps").hidden && stepsTab === "more";
   stepsTab = "more";
   closePanels();
   renderSteps();
-  toggle("steps", "count");
-  ev.stopPropagation();
+  if (!open) { $("steps").hidden = false; $("tries").setAttribute("aria-expanded", "true"); }
+  if (ev) ev.stopPropagation();
 }
 
 function agents() {
@@ -2266,10 +2383,27 @@ function answerBox(x) {
   return whole.childNodes.length ? whole : null;
 }
 
+// the end of the tour: More to try, as two buttons above the last answer
+function nextBlock() {
+  const steps = S.steps || [], o = (S.offers || {}).more || {count: 0};
+  if (!steps.length || S.next_step < steps.length || S.busy || playing || S.loading || !o.count) return null;
+  const box = el("div", "cta"), head = el("div", "caps", "More to try");
+  head.appendChild(el("span", "", plural(o.count, "question") + " left"));
+  box.appendChild(head);
+  const all = btn("go", offerLabel("more"));
+  all.disabled = !o.fits;
+  all.onclick = () => runBatch("more");
+  const pick = btn("go pick", "Pick one");
+  pick.onclick = openTries;
+  box.appendChild(all); box.appendChild(pick);
+  return box;
+}
 function renderQ() {
   const box = $("q"), x = cur;
   const scroll = box.querySelector(".rows") ? box.querySelector(".rows").scrollTop : 0;
   box.replaceChildren();
+  const next = nextBlock();
+  if (next) box.appendChild(next);
   if (!x) {
     box.appendChild(el("div", "idle", S.steps && S.steps.length ? "Run the first question." : "Ask a question."));
     return;
@@ -2601,7 +2735,12 @@ function renderOnce() {
   const more = $("more");
   more.replaceChildren();
   (S.examples || []).forEach((q) => { const b = btn("", q); b.onclick = () => act("ask", who.value, q); more.appendChild(b); });
-  if (S.tries && S.tries.items.length) { const b = btn("tolist", "More to try: " + S.tries.items.length + " questions"); b.onclick = openTries; more.appendChild(b); }
+  if (S.tries && S.tries.items.length) {
+    const b = btn("tolist", "More to try");
+    b.appendChild(el("span", "", plural(S.tries.items.length, "question") + " ›"));
+    b.onclick = openTries;
+    more.appendChild(b);
+  }
   buildData();
   renderQ(); renderMem();
 }
@@ -2614,8 +2753,11 @@ function render(first) {
   }
   if (first) renderOnce();
   if (!S.busy && !playing) { runningStep = null; runningTry = ""; }
+  if (batching() && S.batch.now) {  // the item the batch runs now
+    if ("step" in S.batch.now) runningStep = S.batch.now.step; else runningTry = S.batch.now.text;
+  }
   // Rebuild the controls only when something changed: a button replaced under the pointer loses its click.
-  const now = JSON.stringify([S.next_step, S.busy, playing, S.done, S.can_why, S.can_correct, S.can_change, runningStep, S.spent, S.tries, S.loading, S.switch_error]);
+  const now = JSON.stringify([S.next_step, S.busy, playing, S.done, S.can_why, S.can_correct, S.can_change, runningStep, runningTry, S.spent, S.tries, S.loading, S.switch_error, S.batch, S.offers]);
   if (now !== drawn) { drawn = now; renderSets(); renderBar(); if (cur && cur.closed) renderQ(); }
 }
 

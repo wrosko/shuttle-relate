@@ -148,7 +148,17 @@ you can make a hit of your own; "Limits" asks what the data cannot answer, or to
 item names its asker, never the one that taught the question it depends on. One that depends
 on a question not asked yet is dimmed, with "after: step 1" or "after: <the question in a few
 words>"; it still runs. Once run, an item shows its verdict and seconds, and the tab counts
-how many came from memory ("5 of 8 from memory"). The lists are `Tour.tries` in
+how many came from memory ("5 of 8 from memory"). "Run all N · about $X" on the tab runs every
+item not run yet, in list order, one after another, with 1.5 s between results; "Run the
+rest" on the tour tab does the same for the steps left, the correction, "why" and data-change
+steps included, each exactly as its own click runs it. "Stop" ends a batch after the question
+under way. A batch also stops on an error, when the budget is spent, or at a tour step that
+cannot run yet; the data-set switch waits for it. The estimate counts measured averages
+($0.0016 a tour step, $0.0018 a question worked out, $0.0006 one from memory); when the
+budget has less left, the button says so and runs what fits. The batch runs in the server, so
+a reloaded page shows it going on and never runs an item twice. The list is one click away
+everywhere: "More to try" beside "n of N", a row in "Ask your own", and, when the tour is
+done, the band's main button and a "Run all · Pick one" row above the last answer. The lists are `Tour.tries` in
 [`tours.py`](../src/shuttle/session/tours.py); every item was run live in order, three times
 after the full tour and once from an empty memory, before it was kept. Like the tour, an
 item can still come out otherwise in a given run: the verdict on the item is what happened.
