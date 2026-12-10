@@ -121,11 +121,12 @@ input, select { font: inherit; color: var(--ink); background: var(--surface); bo
 
 svg text { font-family: var(--sans); fill: var(--ink); font-size: 11px; }
 svg .cnt { fill: var(--soft); font-variant-numeric: tabular-nums; }
+.dn text.cnt { fill: var(--ink); opacity: .75; }
 svg .halo { paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
 svg .hit { cursor: pointer; }
 
 /* data graph */
-.dn circle.c { fill: var(--sunken); stroke: var(--line-strong); stroke-width: 1.5; transition: fill 200ms, stroke 200ms; }
+.dn circle.c { fill: var(--sunken); stroke: var(--soft); stroke-width: 1.2; transition: fill 200ms, stroke 200ms; }
 .dn text.nm { font-weight: 600; text-anchor: middle; font-size: 12px; }
 .dn text.cnt { text-anchor: middle; }
 .dn .ord { display: none; }
@@ -135,8 +136,9 @@ svg .hit { cursor: pointer; }
 .de path { fill: none; stroke: var(--line-strong); stroke-width: 1; transition: stroke 200ms; }
 .de text { display: none; font: 10px var(--mono); text-anchor: middle; fill: var(--soft); }
 .de:hover text, .de.on text, .de.trail text { display: block; }
-#dsvg.lit .dn:not(.on):not(.trail):not(.wrote) { opacity: .55; }
-#dsvg.lit .de:not(.on):not(.trail) { opacity: .45; }
+#dsvg.lit .dn:not(.on):not(.trail):not(.wrote) circle.c { opacity: .6; }
+#dsvg.lit .dn:not(.on):not(.trail):not(.wrote) text { opacity: .85; }
+#dsvg.lit .de:not(.on):not(.trail) { opacity: .5; }
 .dn.trail, .de.trail { opacity: .72; }
 .dn, .de { transition: opacity 250ms; }
 .dn.worked circle.c { stroke: var(--worked); fill: var(--worked-tint); stroke-width: 2.5; }
@@ -185,6 +187,7 @@ svg text.rel { fill: var(--soft); font: 10px var(--mono); text-anchor: middle; }
 .mn.s-corrected .lb, .mn.s-replaced .lb { fill: var(--soft); }
 .mn .lb { stroke-width: 5px; }
 .mn .tag { font-weight: 700; font-size: 10.5px; }
+.mn .asker { font-weight: 700; fill: var(--soft); }
 .mn.s-corrected .tag { fill: var(--corrected); }
 .mn.s-changed .tag, .mn.s-replaced .tag { fill: var(--changed); }
 .mn .sub { fill: var(--soft); font-size: 10.5px; stroke-width: 5px; }
@@ -255,7 +258,7 @@ svg text.rel { fill: var(--soft); font: 10px var(--mono); text-anchor: middle; }
 .hrow i.error { background: var(--error); }
 
 /* detail on demand */
-#pop { position: fixed; z-index: 20; width: 380px; max-height: 420px; overflow: auto; background: var(--surface);
+#pop { position: fixed; z-index: 20; width: 380px; max-width: calc(100vw - 16px); max-height: 420px; overflow: auto; background: var(--surface);
   border: 1px solid var(--line-strong); border-radius: var(--r-md); padding: 10px 12px; box-shadow: 0 6px 24px rgba(0, 0, 0, .16); font-size: 13px; }
 #pop .pk { font-size: 12px; font-weight: 600; color: var(--soft); }
 #pop .pt { font-weight: 600; margin: 1px 0 4px; }
@@ -557,10 +560,12 @@ async function lightData(e) {
 
 /* ================= the memory graph ================= */
 const MW = 720, ROW = 23, TOP = 24;
-const LANE = {Agent: 60, Question: 178, Answer: 322, Query: 418, Template: 548, Finding: 548, Evidence: 640};
-const LANES = [["Agent", 60], ["Question", 178], ["Answer", 322], ["Query", 418], ["Stored", 548], ["Evidence", 640]];
-const ORDER = ["Agent", "Question", "Answer", "Query", "Template", "Finding", "Evidence"];
-const M = {nodes: new Map(), edges: new Map(), cur: {}, band: TOP, maxY: TOP - ROW, eg: null, ng: null, folded: {}, flagged: new Set()};
+// One question's trace is drawn at a time: what this question used and what it added.
+const LANE = {Question: 60, Answer: 300, Query: 420, Template: 600, Finding: 600};
+const LANES = [["Question", 60], ["Answer", 300], ["Query", 420], ["Stored", 600]];
+const ORDER = ["Question", "Answer", "Query", "Template", "Finding"];
+const M = {nodes: new Map(), edges: new Map(), cur: {}, band: TOP, maxY: TOP - ROW, eg: null, ng: null, folded: {}, flagged: new Set(),
+  all: new Map(), shelf: new Map(), kept: false, asker: new Map()};
 const rows = new Map();  // answer id -> the rows a step returned for it
 
 function buildMemory() {
@@ -578,10 +583,11 @@ function buildMemory() {
   const head = $("mhead");
   head.replaceChildren();
   LANES.forEach(([name, x]) => head.appendChild(sv("text", {class: "lane", x, y: 14}, name)));
-  [[119, "← ASKED_BY"], [250, "GOT →"], [370, "FROM_QUERY →"], [483, "INSTANCE_OF →"], [594, "← ABOUT"]].forEach(([x, name]) => head.appendChild(sv("text", {class: "rel", x, y: 27}, name)));
+  [[180, "GOT →"], [360, "FROM_QUERY →"], [510, "INSTANCE_OF →"]].forEach(([x, name]) => head.appendChild(sv("text", {class: "rel", x, y: 27}, name)));
   M.eg = sv("g"); M.ng = sv("g");
   svg.appendChild(M.eg); svg.appendChild(M.ng);
   M.nodes = new Map(); M.edges = new Map(); M.cur = {}; M.band = TOP; M.maxY = TOP - ROW; M.flagged = new Set();
+  M.all = new Map(); M.shelf = new Map(); M.asker = new Map();
   const leg = $("mfoot");
   leg.replaceChildren();
   const item = (shape, text) => { const s = el("span", "lg"); const i = sv("svg", {viewBox: "-7 -7 14 14"}); i.appendChild(shape); s.appendChild(i); s.appendChild(document.createTextNode(text)); leg.appendChild(s); };
@@ -594,10 +600,17 @@ function buildMemory() {
   item(fill(sv("circle", {r: 3.5}), "var(--k-query)"), "Query");
   item(fill(sv("rect", {x: -5, y: -5, width: 10, height: 10, rx: 2}), "var(--ink)"), "Stored query");
   item(fill(sv("path", {d: "M0,-6.5 L6.5,0 L0,6.5 L-6.5,0 z"}), "var(--ink)"), "Stored conclusion");
-  item(fill(sv("circle", {r: 3.5}), "var(--k-evidence)"), "Evidence");
   item(fill(sv("circle", {r: 5}), "none", "var(--memory)"), "Used now");
   item(fill(sv("circle", {r: 5}), "none", "var(--corrected)"), "Corrected");
   item(fill(sv("circle", {r: 5}), "none", "var(--changed)"), "Changed");
+}
+
+function keptBy(id) {
+  // who taught a stored item and who was answered from it since
+  const item = M.shelf.get(id);
+  if (!item) return [];
+  const again = item.reused_by;
+  return [item.taught_by ? "taught by " + item.taught_by : "", again.length ? "reused by " + again[0] + (again.length > 1 ? " +" + (again.length - 1) : "") : ""].filter(Boolean);
 }
 
 function nodeState(d) {
@@ -617,15 +630,8 @@ function drawNode(n) {
   const state = nodeState(d);
   if (state) g.classList.add("s-" + state);
   let r = 7, label = "", sub = "", tag = "";
-  if (d.label === "Agent") {
-    const w = Math.max(54, d.name.length * 6.3 + 16);
-    body.appendChild(sv("rect", {class: "ring", x: -w / 2 - 3, y: -13, width: w + 6, height: 26, rx: 13}));
-    body.appendChild(sv("rect", {class: "wave", x: -w / 2, y: -10, width: w, height: 20, rx: 10}));
-    body.appendChild(sv("rect", {class: "shape", x: -w / 2, y: -10, width: w, height: 20, rx: 10}));
-    body.appendChild(sv("text", {y: 4}, d.name));
-    return;
-  }
-  if (d.label === "Question") { label = clip(d.text, 25); }
+  let who = "", under = [];
+  if (d.label === "Question") { label = clip(d.text, 34); who = M.asker.get(d.id) || ""; }
   else if (d.label === "Answer") {
     const kind = answerKind(d);
     g.classList.add("a-" + kind);
@@ -633,21 +639,28 @@ function drawNode(n) {
     sub = kind === "miss" ? "not stored" : plural(Number(d.row_count), "row");
   } else if (d.label === "Query") { r = 4; }
   else if (d.label === "Template") {
-    label = clip(d.question, 24);
+    label = clip(d.question, 30);
     if (state === "unverified") g.classList.add("t-unverified");
-    tag = state === "corrected" ? "Corrected" : state === "unverified" ? "" : "";
-    if (state === "unverified") sub = "unverified";
+    tag = state === "corrected" ? "Corrected" : state === "unverified" ? "unverified" : "";
+    under = keptBy(d.id);
   } else if (d.label === "Finding") {
-    label = clip(d.title, 24);
+    label = clip(d.title, 30);
     tag = state === "replaced" ? "Replaced" : state === "changed" ? "Changed" : "";
-  } else if (d.label === "Evidence") { r = 4; sub = d.kind; g.classList.add("e-" + d.kind); }
+    under = keptBy(d.id);
+  }
   const big = d.label === "Template" || d.label === "Finding";
   body.appendChild(sv("circle", {class: "ring", r: big ? 13 : r + 4}));
   body.appendChild(sv("circle", {class: "wave", r: big ? 11 : r + 2}));
   if (d.label === "Template") body.appendChild(sv("rect", {class: "shape", x: -8, y: -8, width: 16, height: 16, rx: 3}));
   else if (d.label === "Finding") body.appendChild(sv("path", {class: "shape", d: "M0,-10 L10,0 L0,10 L-10,0 z"}));
   else body.appendChild(sv("circle", {class: "shape", r}));
-  if (label) g.appendChild(sv("text", {class: "lb halo", x: big ? 10 : -r, y: big ? -13 : -10, "text-anchor": big ? "end" : "start"}, label));
+  if (label) {
+    const text = sv("text", {class: "lb halo", x: big ? 10 : -r, y: big ? -13 : -10, "text-anchor": big ? "end" : "start"});
+    if (who) text.appendChild(sv("tspan", {class: "asker"}, who + "  "));
+    text.appendChild(document.createTextNode(label));
+    g.appendChild(text);
+  }
+  under.forEach((line, i) => g.appendChild(sv("text", {class: "sub halo", x: 10, y: 24 + i * 12, "text-anchor": "end"}, line)));
   if (sub) g.appendChild(sv("text", {class: "sub halo", x: r + 6, y: 4}, sub));
   if (tag) g.appendChild(sv("text", {class: "tag halo", x: 15, y: 4}, tag));
 }
@@ -657,7 +670,7 @@ function edgePath(a, b, type) {
     const bulge = 26 + Math.min(40, Math.abs(a.y - b.y) * .18);
     return {d: "M" + (a.x + 9) + "," + a.y + " C" + (a.x + bulge + 9) + "," + a.y + " " + (b.x + bulge + 9) + "," + b.y + " " + (b.x + 10) + "," + b.y, lx: a.x + bulge * .78 + 12, ly: (a.y + b.y) / 2 + 3, side: true};
   }
-  const dir = b.x > a.x ? 1 : -1, pad = (n) => (n.d.label === "Agent" ? Math.max(27, n.d.name.length * 3.15 + 8) : n.d.label === "Template" || n.d.label === "Finding" ? 11 : n.d.label === "Query" || n.d.label === "Evidence" ? 5 : 8);
+  const dir = b.x > a.x ? 1 : -1, pad = (n) => (n.d.label === "Template" || n.d.label === "Finding" ? 11 : n.d.label === "Query" ? 5 : 8);
   const sx = a.x + dir * pad(a), ex = b.x - dir * (pad(b) + 2), mid = (sx + ex) / 2;
   const far = Math.abs(a.x - b.x) > 160;  // it passes over another lane: bow away from the row
   const bow = far ? (type === "ASKED_BY" || type === "WRITTEN_BY" ? 13 : -13) : 0;
@@ -698,123 +711,133 @@ function fitMemory() {
 }
 
 function newBand() {
-  // A new question starts under everything drawn so far; what is there stays where it is.
-  M.band = M.maxY + ROW + (M.nodes.size ? 8 : 0);
-  M.cur = {};
-  M.nodes.forEach((n) => { n.g.classList.add("old"); n.g.classList.remove("read", "pulse", "in"); });
-  M.edges.forEach((e) => { e.g.classList.add("old"); e.g.classList.remove("new", "live", "in"); });
-  M.eg.querySelectorAll(".uselink").forEach((g) => g.remove());
+  // A new question starts on an empty panel: only its own trace is drawn.
+  if (!M.ng) return;
+  M.eg.replaceChildren(); M.ng.replaceChildren();
+  M.nodes = new Map(); M.edges = new Map(); M.cur = {}; M.band = TOP; M.maxY = TOP - ROW;
 }
 
-async function growMemory(e, x) {
-  if (e.start) buildMemory();
+function keepMemory(e, x) {
+  // What the memory holds, kept apart from what is drawn.
+  if (e.start) { buildMemory(); M.kept = (e.shelf || []).length > 0; }
   M.folded = e.folded || M.folded;
+  (e.add_nodes || []).forEach((d) => M.all.set(d.id, d));
+  (e.change || []).forEach((d) => M.all.set(d.id, d));
   (e.flagged || []).forEach((id) => M.flagged.add(id));
-  // 1. what the step read
-  const read = (e.read || []).filter((id) => !x || !x.added.has(id));
-  read.forEach((id) => {
-    const n = M.nodes.get(id);
-    if (!n) return;
-    n.g.classList.remove("old", "pulse");
-    void n.g.getBoundingClientRect();
-    n.g.classList.add("pulse");
-    if (x) x.ids.add(id);
-  });
-  (e.used || []).forEach((id) => { const n = M.nodes.get(id); if (n && !(x && x.added.has(id))) { n.g.classList.remove("old"); n.g.classList.add("read"); if (x) x.ids.add(id); } });
-  if (["why", "find", "recall"].includes(e.tool) && (e.used || []).length > 1) {
-    const used = new Set(e.used);
-    M.edges.forEach((edge) => { if (used.has(edge.k.start) && used.has(edge.k.end)) { edge.g.classList.remove("old"); edge.g.classList.add("live"); } });
+  if (e.shelf) M.shelf = new Map(e.shelf.map((item) => [item.id, item]));
+  const st = e.stage;
+  if (st && x) {
+    st.added.forEach((d) => { x.added.add(d.id); if (d.label === "Question" && st.who) M.asker.set(d.id, st.who); });
+    [...st.used, ...st.added, ...st.changed].forEach((d) => x.ids.add(d.id));
+    if (st.asked) M.all.set(st.asked.id, st.asked);
+    x.mem.push(e);
   }
-  if (e.tool === "find" && x) {
-    const asked = [...x.added].map((id) => M.nodes.get(id)).filter((n) => n && n.d.label === "Question").pop();
-    (e.used || []).forEach((id) => {
-      const found = M.nodes.get(id);
-      if (!asked || !found || found.d.label !== "Finding") return;
-      const g = sv("g", {class: "me uselink"});
-      g.appendChild(sv("path", {d: edgePath(asked, found, "USED").d}));
-      g.appendChild(sv("title", {}, "answered from this stored conclusion"));
-      M.eg.appendChild(g);
-    });
-  }
-  if (e.tool === "why" && x && !x.data.length) $("dfoot").replaceChildren(el("span", "soft", "Read from the memory graph only."));
-  if (read.length && !e.start) await pause(520);
-  // 2. the statements it ran on the data meanwhile (held until the read is shown)
-  if (x) { for (const held of x.held.splice(0)) await lightData(held); }
-  // 3. what it added
+  memoryCount();
+}
+
+async function drawStage(e, x, quiet) {
+  // One stage of the question's trace: what it used, then what ran on the data, then what it added.
+  const st = e.stage;
+  if (!st) return;
   const lane = (d) => (d.label === "Finding" ? "Template" : d.label);
-  const fresh = [...(e.add_nodes || [])].sort((a, b) => ORDER.indexOf(a.label) - ORDER.indexOf(b.label) || String(a.at || "").localeCompare(String(b.at || "")));
-  const placed = new Set();
-  fresh.forEach((d) => {
+  const place = (d, how) => {
+    d = M.all.get(d.id) || d;
+    const had = M.nodes.get(d.id);
+    if (had) { had.d = d; drawNode(had); if (how && !quiet) { had.g.classList.remove("pulse"); void had.g.getBoundingClientRect(); had.g.classList.add(how); } return had; }
     let y = M.cur[lane(d)] === undefined ? M.band : M.cur[lane(d)];
     const beside = [];
-    (e.add_edges || []).forEach((k) => {
+    (e.trace_edges || []).forEach((k) => {
       const other = k.start === d.id ? k.end : k.end === d.id ? k.start : null;
-      if (other && placed.has(other)) beside.push(M.nodes.get(other).y);
+      if (other && fresh.has(other) && M.nodes.has(other)) beside.push(M.nodes.get(other).y);
     });
     if (beside.length) y = Math.max(y, Math.min(...beside));
     const g = sv("g", {transform: "translate(" + LANE[d.label] + "," + y + ")"});
     const n = {d, x: LANE[d.label], y, g};
-    if (!e.start) g.classList.add("in");
     g.onclick = (ev) => popNode(n, ev);
     M.ng.appendChild(g);
     M.nodes.set(d.id, n);
     drawNode(n);
-    if (!e.start) g.classList.add("in");
-    placed.add(d.id);
-    if (x) { x.ids.add(d.id); x.added.add(d.id); }
-    M.cur[lane(d)] = y + ROW;
-    M.maxY = Math.max(M.maxY, y);
-  });
-  (e.change || []).forEach((d) => { const n = M.nodes.get(d.id); if (n) { n.d = d; drawNode(n); if (x) x.ids.add(d.id); n.g.classList.remove("old"); } });
-  (e.flagged || []).forEach((id) => { const n = M.nodes.get(id); if (n) { drawNode(n); n.g.classList.remove("old"); } });
-  (e.add_edges || []).forEach((k) => {
+    if (!quiet) g.classList.add(how === "pulse" ? "pulse" : "in");
+    fresh.add(d.id);
+    M.cur[lane(d)] = y + ROW * (d.label === "Template" || d.label === "Finding" ? 2.8 : 1);
+    M.maxY = Math.max(M.maxY, y + (d.label === "Template" || d.label === "Finding" ? 28 : 0));
+    return n;
+  };
+  const fresh = new Set();
+  const sort = (list) => [...list].sort((a, b) => ORDER.indexOf(a.label) - ORDER.indexOf(b.label) || String(a.at || "").localeCompare(String(b.at || "")));
+  // 0. the question itself, also when the memory already held it
+  if (st.asked) { if (st.who) M.asker.set(st.asked.id, st.who); place(st.asked, ""); }
+  // 1. what it used from the memory
+  sort(st.used).forEach((d) => { const n = place(d, "pulse"); if (!x.added.has(d.id)) n.g.classList.add("read"); });
+  const edges = () => (e.trace_edges || []).forEach((k) => {
     const key = k.start + "|" + k.type + "|" + k.end;
-    if (M.edges.has(key)) return;
+    if (M.edges.has(key) || !M.nodes.has(k.start) || !M.nodes.has(k.end)) return;
     const g = drawEdge(k);
     if (!g) return;
-    if (!e.start) g.classList.add("new", "in");
+    const live = (st.used.length > 1 && st.used.some((d) => d.id === k.start) && st.used.some((d) => d.id === k.end)) ||
+      (st.tool === "ask" && st.hit && (k.end === st.used[0].id || k.type === "FROM_QUERY"));
+    g.classList.add(live ? "live" : "new");
+    if (!quiet) g.classList.add("in");
     M.edges.set(key, {k, g});
   });
-  // the stored query that served this answer, and the path from it to the new answer
-  const served = e.tool === "ask" ? (e.used || [])[0] : "";
-  if (served && M.nodes.has(served)) {
-    const ids = new Set((e.add_nodes || []).map((d) => d.id));
-    M.edges.forEach((edge) => { if (edge.k.end === served && ids.has(edge.k.start)) edge.g.classList.add("live"); });
-    M.edges.forEach((edge) => { if (edge.k.type === "FROM_QUERY" && ids.has(edge.k.start) && ids.has(edge.k.end)) edge.g.classList.add("live"); });
-  }
+  edges();
+  if (st.tool === "why" && !x.data.length && !quiet) $("dfoot").replaceChildren(el("span", "soft", "Read from the memory graph only."));
   fitMemory();
-  memoryCount();
-  if (fresh.length && !e.start) await pause(620);
+  if (st.used.length && !quiet) await pause(520);
+  // 2. the statements it ran on the data meanwhile (held until what it used is shown)
+  if (!quiet) { for (const held of x.held.splice(0)) await lightData(held); }
+  // 3. what it added and changed
+  sort(st.added).forEach((d) => place(d, ""));
+  sort(st.changed).forEach((d) => place(d, ""));
+  (st.flagged || []).forEach((id) => { const n = M.nodes.get(id); if (n) drawNode(n); });
+  if (st.tool === "find" && st.hit) {  // answered from a stored conclusion: the memory stores no relationship for that
+    const asked = [...M.nodes.values()].filter((n) => n.d.label === "Question" && x.added.has(n.d.id)).pop();
+    st.used.filter((d) => d.label === "Finding").forEach((d) => {
+      const found = M.nodes.get(d.id), key = "used|" + d.id;
+      if (!asked || !found || M.edges.has(key)) return;
+      const g = sv("g", {class: "me uselink"});
+      g.appendChild(sv("path", {d: edgePath(asked, found, "USED").d}));
+      M.eg.appendChild(g);
+      M.edges.set(key, {k: {start: asked.d.id, type: "used", end: d.id}, g});
+    });
+  }
+  edges();
+  fitMemory();
+  if ((st.added.length || st.changed.length) && !quiet) await pause(620);
+}
+
+async function growMemory(e, x) {
+  keepMemory(e, x);
+  if (x && shown === x) await drawStage(e, x, false);
+}
+
+async function showTrace(x) {
+  // An earlier question, drawn again from what it did.
+  newBand();
+  if (x) for (const e of x.mem) await drawStage(e, x, true);
 }
 
 function memoryCount() {
-  const folded = Object.entries(M.folded || {});
-  const hidden = folded.reduce((sum, [, n]) => sum + n, 0);
-  $("mcount").textContent = M.nodes.size ? plural(M.nodes.size, "node") + " · " + plural(M.edges.size, "relationship") + (hidden ? " · " + hidden + " more folded" : "") : "empty";
-  $("mcount").title = folded.map(([label, n]) => label + " " + n).join(", ");
-}
-
-function focusMemory(ids) {
-  const svg = $("msvg");
-  M.nodes.forEach((n) => n.g.classList.toggle("pick", !!ids && ids.has(n.d.id)));
-  M.edges.forEach((e) => e.g.classList.toggle("pick", !!ids && ids.has(e.k.start) && ids.has(e.k.end)));
-  svg.classList.toggle("focus", !!ids);
+  const items = [...M.shelf.values()];
+  const q = items.filter((item) => item.kind === "query").length, c = items.length - q;
+  $("mcount").textContent = items.length ? plural(q, "stored query", "stored queries") + " · " + plural(c, "conclusion") + (M.kept ? " · kept from earlier" : "") : "empty";
 }
 
 /* ================= questions ================= */
 const X = [];  // one entry per question or command
 let cur = null, shown = null, pendingN = null;
 function exchange(kind, who, text) {
-  const x = {kind, who: who || "", text: text || "", n: pendingN, steps: [], data: [], held: [], ids: new Set(), added: new Set(), notes: [], pill: null, second: null, answer: "", failure: "", closed: false, doing: ""};
+  const x = {kind, who: who || "", text: text || "", n: pendingN, steps: [], data: [], held: [], mem: [], ids: new Set(), added: new Set(), notes: [], pill: null, second: null, answer: "", failure: "", closed: false, doing: ""};
   pendingN = null;
   X.push(x);
   cur = x; shown = x;
-  focusMemory(null);
   newBand();
   clearData(true);
   renderNow(); renderHist();
   return x;
 }
+const DOING = {ask: "Looking for a stored query", find: "Looking for a stored conclusion", run: "Running a query on the data",
+  remember: "Storing the query", note: "Storing the conclusion", recall: "Correcting the stored query", why: "Reading the path", schema: "Reading the schema"};
 const HOLD = new Set(["ask", "find", "why", "recall"]);  // these read the memory before they touch the data
 
 async function handle(e) {
@@ -823,16 +846,22 @@ async function handle(e) {
   if (e.t === "memory" && e.start) { await growMemory(e, null); return; }
   if (!cur || cur.closed) {
     if (e.t === "data" || e.t === "change") exchange("change", "", "The data changes");
-    else if (e.t === "why" || e.t === "memory") exchange("why", "", "Why this answer");
+    else if (e.t === "why" || e.t === "memory" || (e.t === "doing" && e.tool === "why")) exchange("why", "", "Why this answer");
     else if (e.t !== "error" && e.t !== "text") exchange("ask", "", "");
   }
   const x = cur;
-  if (e.t === "data") {
+  if (e.t === "doing") {  // a tool call starts: say which stage is in progress
+    x.doing = DOING[e.tool] || "";
+    x.stage = e.stage;
+    if (shown === x) renderNow();
+    await pause(260);
+  } else if (e.t === "data") {
     x.data.push(e);
     if (HOLD.has(e.tool) && e.kind === "query") x.held.push(e); else await lightData(e);
   } else if (e.t === "step") {
     x.steps.push(e);
     x.doing = e.did + ": " + e.outcome;
+    x.stage = "";
     if (e.answer_id && e.columns) rows.set(e.answer_id, {columns: e.columns, rows: e.rows || [], row_count: e.row_count});
     if ((e.lines || []).some((line) => /^CHANGED:/.test(line))) x.second = ["changed", "Changed"];
     renderNow();
@@ -1037,9 +1066,9 @@ function renderHist() {
     row.appendChild(el("span", "hf", (x.pill ? x.pill[1] : "") + (x.seconds !== undefined ? " · " + secs(x.seconds) + " · " + money(x.cost) : "")));
     row.title = x.text;
     row.onclick = () => {
-      const again = shown === x && $("msvg").classList.contains("focus");
+      if (playing) return;
       shown = x;
-      focusMemory(again || x === cur ? null : x.ids);
+      showTrace(x);
       renderNow(); renderHist(); if (!$("drawer").hidden) renderDrawer();
     };
     list.appendChild(row);
@@ -1115,9 +1144,11 @@ function pop(ev, kind, title, build) {
   if (title) box.appendChild(el("div", "pt", title));
   build(box);
   box.hidden = false;
-  const w = 380, h = Math.min(420, box.scrollHeight + 2);
-  box.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, ev.clientX + 14)) + "px";
-  box.style.top = Math.max(8, Math.min(window.innerHeight - h - 8, ev.clientY - 20)) + "px";
+  box.style.maxHeight = Math.min(420, window.innerHeight - 16) + "px";
+  box.style.left = "0px"; box.style.top = "0px";
+  const size = box.getBoundingClientRect();  // measured as drawn, then kept inside the window
+  box.style.left = Math.max(8, Math.min(window.innerWidth - size.width - 8, ev.clientX + 14)) + "px";
+  box.style.top = Math.max(8, Math.min(window.innerHeight - size.height - 8, ev.clientY - 20)) + "px";
   ev.stopPropagation();
 }
 function facts(box, pairs) {
@@ -1127,7 +1158,7 @@ function facts(box, pairs) {
 }
 function hidePop() { $("pop").hidden = true; D.nodes.forEach((n) => n.g.classList.remove("uses")); }
 document.addEventListener("click", (ev) => { if (!$("pop").contains(ev.target)) hidePop(); });
-document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { hidePop(); $("drawer").hidden = true; focusMemory(null); } });
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { hidePop(); $("drawer").hidden = true; } });
 
 function popLabel(l, ev) {
   const links = (S.schema.links || []).filter((k) => k.start === l.name || k.end === l.name);
@@ -1149,7 +1180,8 @@ function popNode(n, ev) {
   pop(ev, (names[d.label] || d.label) + " · :" + d.label, d.label === "Agent" ? d.name : d.label === "Template" ? d.question : d.label === "Finding" ? d.title : d.label === "Question" ? d.text : "", (box) => {
     if (d.label === "Template") {
       const state = nodeState(d);
-      facts(box, [["state", state === "corrected" ? "Corrected" : state === "unverified" ? "unverified" : "served"], ["written by", by(d.written_by)], ["reads", (d.uses || []).join(", ")]]);
+      const kept = M.shelf.get(d.id) || {reused_by: []};
+      facts(box, [["state", state === "corrected" ? "Corrected" : state === "unverified" ? "unverified" : "served"], ["taught by", by(d.written_by)], ["reused by", kept.reused_by.join(", ")], ["reads", (d.uses || []).join(", ")]]);
       box.appendChild(el("pre", "code", d.text));
       (d.uses || []).forEach((name) => { const node = D.nodes.get(name); if (node) node.g.classList.add("uses"); });
     } else if (d.label === "Query") {
@@ -1165,7 +1197,8 @@ function popNode(n, ev) {
       } else if (Array.isArray(d.columns) && d.columns.length) facts(box, [["columns", d.columns.join(", ")]]);
     } else if (d.label === "Finding") {
       const state = nodeState(d);
-      facts(box, [["state", state === "replaced" ? "Replaced" : state === "changed" ? "Changed" : "current"]]);
+      const kept = M.shelf.get(d.id) || {reused_by: [], taught_by: ""};
+      facts(box, [["state", state === "replaced" ? "Replaced" : state === "changed" ? "Changed" : "current"], ["taught by", kept.taught_by], ["reused by", kept.reused_by.join(", ")]]);
       const text = el("div", "", d.text);
       text.style.margin = "4px 0";
       box.appendChild(text);

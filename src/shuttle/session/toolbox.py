@@ -58,6 +58,7 @@ class Toolbox:
         # called with (statement, the tool that ran it or "change") as each statement on the
         # data finishes
         self.on_data: Callable[[Statement, str], None] | None = None
+        self.on_call: Callable[[str, dict[str, Any]], None] | None = None  # a tool call starts
         self._tool = ""
         try:
             self.provider = provider_for(self.ledger)
@@ -121,6 +122,8 @@ class Toolbox:
         self._traced.take()
         self._data.take()
         self._tool = name
+        if self.on_call is not None:
+            self.on_call(name, args)
         started = time.perf_counter()
         data: dict[str, Any] | None = None
         try:

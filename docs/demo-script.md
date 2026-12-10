@@ -15,16 +15,16 @@ retype what the page shows.
 uv sync
 cp .env.example .env                       # the two keys; keep this file off screen
 uv run shuttle doctor                      # both keys set
-uv run shuttle try --web --fresh           # one full practice run; about $0.013; Ctrl-C to stop
+uv run shuttle try --web                   # one full practice run; about $0.013; Ctrl-C to stop
 ```
 
 Then start the take:
 
 ```sh
-uv run shuttle try --web --fresh
+uv run shuttle try --web
 ```
 
-`--fresh` starts from an empty memory and a fresh working copy of the data, so every take
+The page starts from an empty memory and a fresh working copy of the data, so every take
 begins the same way. The wording of the agent's answers, the query text and the timings
 differ from take to take. In step 4 the agent chooses one of two readings by itself; the
 script works for either.
@@ -57,10 +57,11 @@ for the verdict (the coloured pill under the question) before speaking over the 
    Five groups of steps, step 1 marked next. Left graph: 15 labels with counts. Right graph:
    lane names only.
 2. Left: Customer, Subscription, Invoice light in violet with 1, 2, 3 and the relationship
-   names; under the graph, "Query written now" and the query text. Right: support-agent, a
-   question, two answers, a query, a black square (the stored query) and its evidence. The
+   names; under the graph, "Query written now" and the query text. Right: the question tagged
+   support-agent, two answers, a query and a black square (the stored query, "taught by
+   support-agent"). The
    strip: "Worked out now", seconds, cost, the answer.
-3. Right: finance-agent and a new question appear; the black square gets a green ring and
+3. Right: the panel clears and a new question tagged finance-agent appears; the black square gets a green ring and
    green lines. Left: the same three labels in green; "Stored query, run again". The strip:
    "From memory".
 4. Right only: the path from the question through answer and query to the stored query and
@@ -94,7 +95,7 @@ for the verdict (the coloured pill under the question) before speaking over the 
 - In step 7 a grey "Reminded once" may appear beside the verdict: the session reminded the
   agent to store its conclusion. It is part of the session; leave it in.
 - If a take goes wrong (a reworded question is not matched, or no conclusion is stored in
-  step 7), stop with Ctrl-C and start again with `--fresh`. How often that happened in the
+  step 7), stop with Ctrl-C and start again. How often that happened in the
   checked runs: [live-demo.md](live-demo.md#how-it-was-checked).
 - If the video runs long, shorten inside beats 5 to 7 in the edit; keep beats 2, 3, 8 and 9
   whole (reuse, and a conclusion checked against changed data).

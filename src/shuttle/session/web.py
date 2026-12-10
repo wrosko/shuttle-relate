@@ -130,12 +130,24 @@ class WebShell(Shell):
         self.done: list[int] = []  # the suggested steps that were run, by index
         self._asking = ""
         self._graph: dict[str, Any] = {}  # the memory graph as the page has it
+        self.trace: dict[str, Any] = {}  # the current question, stage by stage
+        self.shelf: list[dict[str, Any]] = []  # what the memory keeps
+        self._flagged: set[str] = set()
+        self._found: dict[str, list[str]] = {}  # conclusion id -> who was answered from it
         self.toolbox.on_data = self._ran_on_data
+        self.toolbox.on_call = self._calls
         self.memory_event(start=True)
 
     def _ran_on_data(self, statement: Any, tool: str) -> None:
         """A statement finished on the data: the page lights up what it names."""
         self.emit(graphview.data_event(statement, tool, self.toolbox.graph.schema))
+
+    def _calls(self, tool: str, args: dict[str, Any]) -> None:
+        """A tool call starts: the page marks its stage as the one in progress."""
+        self.emit({"t": "doing", "tool": tool, "stage": graphview.STAGE_OF.get(tool, "memory")})
+
+    def _begin_trace(self, who: str, question: str, kind: str = "ask") -> None:
+        self.trace = {"kind": kind, "who": who, "question": question, "stages": [], "edges": []}
 
     def memory_event(self, step: Step | None = None, *, who: str = "", start: bool = False) -> None:
         """Read the memory graph and send what changed since the last time, with what `step`
@@ -147,13 +159,30 @@ class WebShell(Shell):
         read: list[str] = []
         if step is not None:
             read = graphview.read_ids(step, who, (n["id"] for n in graph["nodes"]), added)
+            used = graphview.used_ids(step, read, graph["edges"])
+            flagged = graphview.changed_findings(step)
+            self._flagged |= set(flagged)
+            if step.tool == "find":
+                by_id = {n["id"]: n for n in graph["nodes"]}
+                for found in used:
+                    if by_id.get(found, {}).get("label") == "Finding":
+                        self._found.setdefault(found, []).append(who or self.who)
+            if not self.trace or self.trace.get("closed"):
+                self._begin_trace(who, "", "why" if step.tool == "why" else "ask")
+            asked = self.trace["question"] if self.trace["kind"] == "ask" else ""
+            stage = graphview.stage(step, who, graph, event, used, asked)
+            self.trace["stages"].append(stage)
+            self.trace["edges"] = graphview.trace_edges(self.trace["stages"], graph)
             event |= {
                 "tool": step.tool,
-                "used": graphview.used_ids(step, read, graph["edges"]),
-                "flagged": graphview.changed_findings(step),
+                "used": used,
+                "flagged": flagged,
+                "stage": stage,
+                "trace_edges": self.trace["edges"],
             }
+        self.shelf = graphview.shelf(graph, self._flagged, self._found)
         if start or step is not None:
-            self.emit({"t": "memory", "start": start, "read": read} | event)
+            self.emit({"t": "memory", "start": start, "read": read, "shelf": self.shelf} | event)
 
     def flush(self) -> None:
         """Send what the session printed as plain lines since the last event."""
@@ -188,6 +217,7 @@ class WebShell(Shell):
     def show_question(self, who: str, question: str) -> None:
         self.flush()
         self._asking = who
+        self._begin_trace(who, question)
         self.emit({"t": "question", "who": who, "text": question})
 
     def do_change(self, statement: str = "") -> None:
@@ -219,6 +249,8 @@ class WebShell(Shell):
     def show_closing(self, exchange: Exchange, before: float | None) -> None:
         statements = [s for step in exchange.steps for s in step.statements]
         loose = self.loose_finding(exchange)
+        if self.trace:
+            self.trace |= {"closed": True, "source": exchange.source}
         self.emit(
             {
                 "t": "closing",
@@ -239,7 +271,9 @@ class WebShell(Shell):
         )
 
     def show_why(self, step: Step) -> None:
+        self._begin_trace("", str((step.data or {}).get("question", "")), "why")
         self.memory_event(step)  # the path it read, before the event that closes the command
+        self.trace["closed"] = True
         self.emit(
             {
                 "t": "why",
@@ -426,6 +460,8 @@ class WebSession:
                     for s in steps
                 ],
                 "watch": dict(shell.tour.watch) if shell.tour else {},
+                "trace": shell.trace,
+                "shelf": shell.shelf,
                 "more": list(shell.tour.more) if shell.tour else [],
                 "can_why": last is not None,
                 "can_correct": shell._last_answered(stored=True) is not None,

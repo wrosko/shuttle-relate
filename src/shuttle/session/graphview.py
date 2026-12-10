@@ -164,3 +164,133 @@ def changed_findings(step: Step) -> list[str]:
 
 def _finding_id(finding: Mapping[str, Any]) -> str:
     return str(finding.get("finding_id") or "")
+
+
+# Which stage of a question's trace a tool call belongs to, in the order the stages run.
+STAGES = ("memory", "data", "stored")
+STAGE_OF = {
+    "ask": "memory", "find": "memory", "why": "memory", "schema": "memory",
+    "run": "data",
+    "remember": "stored", "note": "stored", "recall": "stored",
+}  # fmt: skip
+TRACED = ("Question", "Answer", "Query", "Template", "Finding")  # agents and evidence are told
+STORED = ("Template", "Finding")
+
+
+def _agent(value: Any) -> str:
+    return str(value or "").removeprefix("agent:")
+
+
+def stage(
+    step: Step,
+    who: str,
+    graph: Mapping[str, Any],
+    diff: Mapping[str, Any],
+    used: Iterable[str],
+    question: str = "",
+) -> dict[str, Any]:
+    """One tool call as a stage of the current question's trace: the nodes of the memory
+    graph it used and the ones it added or changed, with the relationships among them and
+    to what earlier stages put in the trace. Agents and evidence are not nodes of a trace:
+    the asker is `who`, and evidence is a count.
+
+    `diff` is `memory_diff` of the graph before and after the step, `used` is `used_ids`.
+    `asked` is the node of `question` as the memory holds it (the same words asked twice are
+    one node), or None before the memory has it.
+    A stage holds whole nodes, so a page can draw it without holding the memory graph."""
+    by_id = {n["id"]: n for n in graph["nodes"]}
+    used_nodes = [by_id[i] for i in used if i in by_id and by_id[i]["label"] in TRACED]
+    added = [n for n in diff.get("add_nodes", []) if n["label"] in TRACED]
+    changed = [n for n in diff.get("change", []) if n["label"] in TRACED]
+    data = step.data or {}
+    asked = [n for n in graph["nodes"] if n["label"] == "Question" and n.get("text") == question]
+    return {
+        "stage": STAGE_OF.get(step.tool, "memory"),
+        "asked": asked[0] if asked and question else None,
+        "tool": step.tool,
+        "who": who,
+        "hit": bool(used_nodes) if step.tool in ("ask", "find") else None,
+        "used": used_nodes,
+        "added": added,
+        "changed": changed,
+        "evidence": sum(1 for n in diff.get("add_nodes", []) if n["label"] == "Evidence"),
+        "flagged": changed_findings(step),
+        "statements_on_data": sum(1 for s in step.data_statements if "$($" not in s.text),
+        "rows": data.get("row_count") if data.get("answer_id") else None,
+        "seconds": round(step.seconds, 2),
+        "failed": bool(step.error),
+    }
+
+
+def trace_edges(stages: Iterable[Mapping[str, Any]], graph: Mapping[str, Any]) -> list[dict]:
+    """The relationships of the memory graph among the nodes of a trace, by their real
+    names, in the graph's order."""
+    ids = {n["id"] for s in stages for part in ("used", "added", "changed") for n in s[part]}
+    ids |= {s["asked"]["id"] for s in stages if s.get("asked")}
+    return [e for e in graph["edges"] if e["start"] in ids and e["end"] in ids]
+
+
+def shelf(
+    graph: Mapping[str, Any],
+    flagged: Iterable[str] = (),
+    found: Mapping[str, Iterable[str]] | None = None,
+) -> list[dict[str, Any]]:
+    """What the memory keeps, one entry per stored query and per stored conclusion, oldest
+    first: its title, its state, who taught it and who reused it.
+
+    A stored query is reused by every agent that got an answer served from it; that is in
+    the graph. A stored conclusion a `find` returned leaves no relationship, so `found`
+    carries who was answered from one in this session (finding id -> agent names) and
+    `flagged` the conclusions a check reported as changed."""
+    out_of: dict[tuple[str, str], list[str]] = {}
+    for edge in graph["edges"]:
+        out_of.setdefault((edge["start"], edge["type"]), []).append(edge["end"])
+    template_of = {
+        start: ends[0] for (start, kind), ends in out_of.items() if kind == "INSTANCE_OF"
+    }
+    reused: dict[str, list[str]] = {}
+    for node in graph["nodes"]:
+        if node["label"] != "Answer" or node.get("path") != "registry":
+            continue
+        for query in out_of.get((node["id"], "FROM_QUERY"), []):
+            template = template_of.get(query)
+            for agent in out_of.get((node["id"], "ASKED_BY"), []):
+                if template:
+                    reused.setdefault(template, []).append(_agent(agent))
+    changed = set(flagged)
+    items = []
+    for node in graph["nodes"]:
+        if node["label"] == "Template":
+            state = (
+                "corrected" if int(node.get("corrected") or 0)
+                else "verified" if node.get("served")
+                else "unverified"
+            )  # fmt: skip
+            by = [_agent(node.get("written_by"))]
+            again = reused.get(node["id"], [])
+            title = node.get("question", "")
+        elif node["label"] == "Finding":
+            state = (
+                "replaced" if int(node.get("superseded") or 0)
+                else "changed" if node["id"] in changed
+                else "current"
+            )  # fmt: skip
+            by = [_agent(a) for a in out_of.get((node["id"], "WRITTEN_BY"), [])]
+            again = list((found or {}).get(node["id"], []))
+            title = node.get("title", "")
+        else:
+            continue
+        items.append(
+            {
+                "id": node["id"],
+                "kind": "query" if node["label"] == "Template" else "conclusion",
+                "title": title,
+                "state": state,
+                "taught_by": ", ".join(a for a in by if a),
+                "reused_by": sorted(set(again)),
+                "reused": len(again),
+                "at": str(node.get("at") or ""),
+            }
+        )
+    order = {n["id"]: i for i, n in enumerate(graph["nodes"])}
+    return sorted(items, key=lambda item: (item["at"], order[item["id"]]))

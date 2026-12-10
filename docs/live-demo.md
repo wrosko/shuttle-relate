@@ -18,10 +18,12 @@ rules are in [DESIGN.md](../DESIGN.md) at the repository root. The page fits one
 - **The data** (left): the store's schema as a graph. One circle per label, sized by its
   count; one line per relationship type. It is read from the store when the session starts
   and again after a change.
-- **shuttle's memory** (right): the memory graph itself, node by node. Agents, questions,
-  answers, queries, stored queries, stored conclusions and evidence are drawn in lanes; the
-  lane header names the relationships between them. The rest of the memory (the data's
-  schema held as nodes, plans, settings) is one count.
+- **shuttle's memory** (right): the trace of one question, from the memory graph. The
+  question with its asker, its answers, their queries and the stored query or conclusion it
+  used or added are drawn in lanes; the lane header names the relationships between them. A
+  stored item says who taught it and who reused it. A new question clears the panel; the
+  header counts what the memory keeps. The page starts from an empty memory unless the
+  session was started with `--keep`.
 - **A strip** under the graphs: the ask box with example questions, the current question
   with its verdict, seconds, cost and answer, and one line per earlier question.
 

@@ -1021,7 +1021,7 @@ def test_the_page_session_sends_the_same_steps_as_events(commits_path, tmp_path)
         kinds = [e["t"] for e in first["events"]]
         # the session's own events, as before; `data` and `memory` events for the two graphs
         # run between them (see the graph tests below)
-        assert [k for k in kinds if k not in ("data", "memory")] == [
+        assert [k for k in kinds if k not in ("data", "memory", "doing")] == [
             "intro", "question", "step", "step", "step", "step", "answer", "closing"
         ]  # fmt: skip
         assert kinds[0] == "memory" and first["events"][0]["start"]
@@ -1393,7 +1393,9 @@ def test_the_page_session_sends_what_each_step_did_to_the_two_graphs(commits_pat
         session.do("next")
         wait(session)
         events = session.state(after=second["next"])["events"]
-        assert [e["t"] for e in events] == ["intro", "memory", "why"]
+        assert [e["t"] for e in events] == ["intro", "doing", "memory", "why"]
+        assert events[1] == {"t": "doing", "tool": "why", "stage": "memory"}
+        events = [e for e in events if e["t"] != "doing"]
         assert taught["id"] in events[1]["used"] and events[1]["add_nodes"] == []
         # the path `why` walked includes the query between the answer and its stored query
         drawn = [n for e in session.state()["events"] for n in e.get("add_nodes", [])]
@@ -1558,6 +1560,153 @@ def test_a_correction_under_a_stored_conclusion_reaches_the_page(tmp_path):
     assert narrate.tidy("5446.8 and 10698.800000000001 of 3 (v2.1.250)") == (
         "5446.8 and 10698.8 of 3 (v2.1.250)"
     )
+
+
+def test_the_page_is_told_each_stage_of_a_question_as_it_runs(commits_path, tmp_path):
+    """What any design of the page needs: a `doing` event when a tool call starts, a `stage`
+    with whole nodes on every memory event, and in the state the current question's trace
+    and the shelf of what the memory keeps, with who taught and who reused each item."""
+    agent = Agent(
+        *teach_files(),
+        [use("ask", question=PARAPHRASE)],
+        [say("Two files.")],
+    )
+    session = web_session(commits_path, tmp_path, agent)
+    try:
+        assert session.state()["trace"] == {} and session.state()["shelf"] == []
+        session.do("ask", "agent-a", FILES)
+        first = wait(session)
+        events = first["events"]
+        # a tool call is announced before anything it does: its statements on the data, its
+        # step and what it did to the memory follow, in that order
+        told = [(e["t"], e.get("tool", "")) for e in events if e["t"] in ("doing", "data", "step")]
+        assert (
+            told.index(("doing", "run")) < told.index(("data", "run")) < told.index(("step", "run"))
+        )
+        assert [e["stage"] for e in events if e["t"] == "doing"] == [
+            "memory", "memory", "data", "stored"
+        ]  # fmt: skip
+        stages = [e["stage"] for e in events if e["t"] == "memory" and "stage" in e]
+        assert [(s["tool"], s["stage"], s["hit"]) for s in stages] == [
+            ("ask", "memory", False),
+            ("find", "memory", False),
+            ("run", "data", None),
+            ("remember", "stored", None),
+        ]
+        assert all(s["who"] == "agent-a" for s in stages)
+        asked, _, ran, kept = stages
+        # a stage carries whole nodes, never agents or evidence
+        assert {n["label"] for n in asked["added"]} == {"Question", "Answer"}
+        assert asked["added"][0]["text"] == FILES or asked["added"][1].get("text") == FILES
+        assert {n["label"] for n in ran["added"]} == {"Query", "Answer"}
+        assert ran["rows"] == 2 and ran["statements_on_data"] == 1
+        assert [n["label"] for n in kept["added"]] == ["Template"] and kept["evidence"] >= 1
+        trace = first["trace"]
+        assert trace["who"] == "agent-a" and trace["question"] == FILES and trace["closed"]
+        assert trace["source"] == "worked out now" and trace["stages"] == stages
+        ids = {n["id"] for s in stages for part in ("used", "added") for n in s[part]}
+        assert trace["edges"] and all(e["start"] in ids and e["end"] in ids for e in trace["edges"])
+        assert {"GOT", "FROM_QUERY"} <= {e["type"] for e in trace["edges"]}
+        assert "ASKED_BY" not in {e["type"] for e in trace["edges"]}
+        (item,) = first["shelf"]
+        template = kept["added"][0]
+        assert item == {
+            "id": template["id"],
+            "kind": "query",
+            "title": template["question"],
+            "state": "verified",
+            "taught_by": "agent-a",
+            "reused_by": [],
+            "reused": 0,
+            "at": str(template["at"]),
+        }
+
+        session.do("ask", "agent-b", PARAPHRASE)
+        second = wait(session)
+        events = session.state(after=first["next"])["events"]
+        served = next(e["stage"] for e in events if e["t"] == "memory" and e.get("tool") == "ask")
+        assert served["hit"] and [n["id"] for n in served["used"]] == [template["id"]]
+        assert served["statements_on_data"] == 1 and served["rows"] == 2
+        assert second["trace"]["who"] == "agent-b" and len(second["trace"]["stages"]) == 1
+        assert second["trace"]["source"] == FROM_MEMORY
+        asked_again = next(n for n in served["added"] if n["label"] == "Question")
+        assert served["asked"] == asked_again and asked["asked"]["text"] == FILES
+        # the served answer's query is an instance of the stored query it used
+        assert {
+            "start": next(n["id"] for n in served["added"] if n["label"] == "Query"),
+            "type": "INSTANCE_OF",
+            "end": template["id"],
+        } in second["trace"]["edges"]
+        (item,) = second["shelf"]
+        assert item["reused_by"] == ["agent-b"] and item["reused"] == 1
+        # every memory event carries the shelf as it is then
+        assert [e["shelf"] for e in events if e["t"] == "memory"][-1] == second["shelf"]
+    finally:
+        session.close()
+
+
+def test_the_shelf_says_what_is_kept_who_taught_it_and_who_reused_it():
+    from shuttle.session import graphview
+
+    graph = {
+        "nodes": [
+            {"label": "Agent", "id": "agent:a", "name": "a"},
+            {"label": "Template", "id": "t1", "question": "Q1", "served": True, "corrected": 1,
+             "written_by": "agent:a", "at": "2"},
+            {"label": "Template", "id": "t2", "question": "Q2", "served": False, "corrected": 0,
+             "written_by": "agent:b", "at": "3"},
+            {"label": "Query", "id": "q1"},
+            {"label": "Answer", "id": "a1", "path": "registry"},
+            {"label": "Answer", "id": "a2", "path": "registry"},
+            {"label": "Answer", "id": "a3", "path": "agent"},
+            {"label": "Finding", "id": "f1", "title": "F1", "superseded": 0, "at": "1"},
+            {"label": "Finding", "id": "f2", "title": "F2", "superseded": 1, "at": "4"},
+        ],
+        "edges": [
+            {"start": "q1", "type": "INSTANCE_OF", "end": "t1"},
+            {"start": "a1", "type": "FROM_QUERY", "end": "q1"},
+            {"start": "a2", "type": "FROM_QUERY", "end": "q1"},
+            {"start": "a3", "type": "FROM_QUERY", "end": "q1"},  # the answer it was taught from
+            {"start": "a1", "type": "ASKED_BY", "end": "agent:b"},
+            {"start": "a2", "type": "ASKED_BY", "end": "agent:c"},
+            {"start": "a3", "type": "ASKED_BY", "end": "agent:a"},
+            {"start": "f1", "type": "WRITTEN_BY", "end": "agent:c"},
+        ],
+    }  # fmt: skip
+    kept = graphview.shelf(graph, flagged=["f1"], found={"f1": ["d", "d", "e"]})
+    assert [(i["id"], i["kind"], i["state"]) for i in kept] == [
+        ("f1", "conclusion", "changed"),
+        ("t1", "query", "corrected"),
+        ("t2", "query", "unverified"),
+        ("f2", "conclusion", "replaced"),
+    ]
+    by_id = {i["id"]: i for i in kept}
+    assert by_id["t1"]["taught_by"] == "a" and by_id["t1"]["reused_by"] == ["b", "c"]
+    assert by_id["t1"]["reused"] == 2 and by_id["t2"]["reused_by"] == []
+    assert by_id["f1"]["taught_by"] == "c" and by_id["f1"]["reused_by"] == ["d", "e"]
+    assert by_id["f1"]["reused"] == 3 and by_id["f2"]["taught_by"] == ""
+    assert graphview.shelf(graph)[0]["state"] == "current"
+
+
+def test_the_page_starts_from_an_empty_memory_unless_told_to_keep_one(tmp_path):
+    def args(*argv):
+        return cli_try_args(["try", *argv])
+
+    assert cli_try.starts_empty(args("--web"))
+    assert not cli_try.starts_empty(args("--web", "--keep"))
+    assert not cli_try.starts_empty(args("--web", "--memory", "mine.rl"))
+    assert cli_try.starts_empty(args("--web", "--keep", "--fresh"))
+    assert not cli_try.starts_empty(args()) and cli_try.starts_empty(args("--fresh"))
+    # the memory that was there is moved aside, not deleted; --fresh deletes it
+    store, memory = tmp_path / "data.rl", tmp_path / "m.rl"
+    memory.write_text("earlier")
+    cli_try._prepare(store, memory, None, fresh=True, aside=True)
+    assert not memory.exists() and (tmp_path / "m.previous.rl").read_text() == "earlier"
+    memory.write_text("again")
+    cli_try._prepare(store, memory, None, fresh=False, aside=True)
+    assert memory.read_text() == "again"
+    cli_try._prepare(store, memory, None, fresh=True)
+    assert not memory.exists() and (tmp_path / "m.previous.rl").read_text() == "earlier"
 
 
 def test_the_page_uses_the_colours_and_words_of_design_md():

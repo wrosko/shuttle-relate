@@ -64,7 +64,13 @@ def register(commands: Any) -> None:
     command.add_argument(
         "--fresh",
         action="store_true",
-        help="start from an empty memory and, for --data, a fresh copy of the data",
+        help="start from an empty memory and, for --data, a fresh copy of the data "
+        "(--web does this by itself)",
+    )
+    command.add_argument(
+        "--keep",
+        action="store_true",
+        help="with --web: go on with the memory and the data copy of the last session",
     )
     command.add_argument(
         "--budget", type=float, default=1.0, help="stop once the session has spent this (USD)"
@@ -144,12 +150,29 @@ def _check_keys(settings: Settings, client: Any, out: Callable[[str], None]) -> 
     out("keys     Anthropic: accepted (a key with no credit shows on the first question)")
 
 
-def _prepare(store: Path, memory: Path, dump: Path | None, fresh: bool) -> None:
+def starts_empty(args: argparse.Namespace) -> bool:
+    """Whether the session starts from an empty memory. The page does unless told to keep
+    one (`--keep`, or a memory file of your own with `--memory`): a first screen that shows
+    what an earlier session stored reads as if it were prepared. The terminal session keeps
+    the memory unless `--fresh` is given."""
+    if args.fresh:
+        return True
+    return bool(args.web) and not args.keep and not args.memory
+
+
+def _prepare(
+    store: Path, memory: Path, dump: Path | None, fresh: bool, aside: bool = False
+) -> None:
+    """`fresh` starts from an empty memory. With `aside` the memory that was there is moved
+    next to it as `<name>.previous.rl` (one is kept), not deleted."""
     from shuttle.graph.dumpio import load_dump
 
     memory.parent.mkdir(parents=True, exist_ok=True)
     if fresh and memory.exists():
-        memory.unlink()
+        if aside:
+            memory.replace(memory.with_name(memory.stem + ".previous" + memory.suffix))
+        else:
+            memory.unlink()
     if dump is not None and (fresh or not store.exists()):
         store.parent.mkdir(parents=True, exist_ok=True)
         result = load_dump(dump, store, force=True)
@@ -198,7 +221,9 @@ def _try(
     out(f"memory   {memory} (one Relate file; everything the agents learn goes here)")
     if args.dry_run:
         build = (
-            f"build {store} from {dump}; " if dump and (args.fresh or not store.exists()) else ""
+            f"build {store} from {dump}; "
+            if dump and (starts_empty(args) or not store.exists())
+            else ""
         )
         out(
             f"dry run: would {build}open the memory for writing and start the session. The "
@@ -313,7 +338,7 @@ def _web(
             client = AnthropicAgent(settings.key("anthropic"), args.model)
             if not args.no_check:
                 _check_keys(settings, client, lambda line: None)
-        _prepare(store, memory, dump, args.fresh)
+        _prepare(store, memory, dump, starts_empty(args), aside=not args.fresh)
         provider_for = provider_for or (
             lambda ledger: build_provider(settings, ledger.iter_decisions(), lazy_generate=True)
         )

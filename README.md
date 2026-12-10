@@ -154,8 +154,10 @@ values. `uv run shuttle try --dry-run` prints what would be used and calls nothi
 one year (2022) of the US NTSB aviation accident database, as published, with its coded
 column names (`ev_highest_injury`, `far_part`). It has five suggested steps and no
 correction or data-change step. `uv run shuttle try --web --store yours.rl --memory memory.rl` runs it
-on your own Relate store, opened read-only; only `memory.rl` is written. `--fresh` starts
-again from an empty memory.
+on your own Relate store, opened read-only; only `memory.rl` is written. The page starts
+from an empty memory every time (the last one is moved to `<name>.previous.rl`); `--keep`
+goes on with the memory and the data copy of the last session, and the page then says
+"kept from earlier". In the terminal session the memory is kept unless you pass `--fresh`.
 
 The demo company is synthetic ([data/README.md](data/README.md)): it is small enough to read,
 has business questions anyone recognises, has one built-in ambiguity ("Enterprise"), and its

@@ -337,18 +337,25 @@ The data graph is laid out once, when the page loads, by a force layout written 
 grows with the square root of its node count (10 to 25px radius). It does not move
 afterwards.
 
-The memory graph is laid out in lanes, one per kind, in the order a question flows: Agent,
-Question, Answer, Query, Stored, Evidence. The lane header names the relationship between
-neighbouring lanes. Each question takes a band of rows below the last one, so a node is
-placed once and never moves. When the bands outgrow the panel the graph is scaled down to a
-floor of 78% and then scrolls; the newest band is kept in view.
+The memory panel draws one question at a time: the trace of the current question, or of an
+earlier one picked in the list. It is laid out in lanes in the order a question flows:
+Question, Answer, Query, Stored. The lane header names the relationship between neighbouring
+lanes. A new question clears the panel, so its size does not depend on how much the memory
+holds. Agents are not nodes: the asker is a tag on the question, and a stored item says
+"taught by X" and "reused by Y" under it. Evidence is not drawn.
+
+This panel is an interim. Its look is to be replaced; what stays is the data under it. The
+server sends, per tool call, a `doing` event when the call starts and a `stage` (the nodes it
+used, added and changed, whole) when it ends, and keeps in the state the current `trace`
+(stages in order, with the relationships among their nodes) and the `shelf` (every stored
+query and conclusion with its state, who taught it and who reused it).
 
 Density limits:
 
 - The data graph shows labels and relationship types, never single records.
 - A relationship's name is drawn only while it is lit; all names are in the node popovers.
-- The memory graph draws seven kinds of node. The rest of the memory (the data's schema,
-  plans, settings) is one count: "n more folded".
+- The memory panel draws five kinds of node, for one question. What the memory keeps is one
+  count in the panel's header: stored queries and conclusions.
 - A table in a popover shows at most 8 rows, then says how many there are.
 - Value lookups (the memory reading the distinct values of a field) flash their label and
   leave no trail; they are counted apart from queries.
@@ -386,9 +393,14 @@ moves for decoration.
 | A dashed green line from the question to a stored conclusion | this question was answered from it; the memory stores no relationship for that, so the line is dashed and goes when the next question starts | the same list, for a `find` |
 | A node grows in (`add-node`); a relationship draws itself (`add-edge`) | the step created it | a `memory` event's `add_nodes` and `add_edges` |
 | A dot fades in and out (`pulse`) | the agent is working | the session being busy |
+| The line under the question names what is being done | a tool call is running | a `doing` event, sent when the call starts |
 
 Order within a step is the order of the story: what the memory read, then what ran on the
-data, then what the memory gained. When a question starts, the last question's nodes and
+data, then what the memory gained. Events are sent as they happen (a `doing` when a tool call
+starts, a `data` as each statement runs, a `step` and a `memory` when the call ends). They
+can arrive milliseconds apart, so the page queues them and gives each a minimum time on
+screen (about a quarter of a second for a `doing`, half a second for what was used and for
+what was added, shorter when a backlog builds); nothing is shown that did not run. When a question starts, the last question's nodes and
 paths fade to rest and its lit path on the data graph clears.
 
 Events are played from a queue. With a backlog the pauses shorten; on a reload everything
@@ -471,8 +483,7 @@ question, full strength; earlier, faded; read, a wave; used, a ring in `memory`;
 ring in `corrected`, the caption in `ink-soft`, "Corrected" beside it; replaced or changed,
 the same in `changed`. No caption is struck through: a relationship passing behind a caption
 must never look like a state. Relationships at rest are thin curves; those created or followed in
-the current question are drawn in the meaning colour. `ASKED_BY` is faint and dotted because
-it joins every answer to an agent.
+the current question are drawn in the meaning colour. `ASKED_BY` is not drawn: the asker is the tag on the question.
 
 **Popover** (`popover`). Opens on a click on any node, closes on a click elsewhere or
 Escape. Data label: count, fields, relationships in and out with their counts. Stored query:
