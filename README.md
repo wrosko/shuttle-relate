@@ -157,7 +157,7 @@ embedders. Claude Code wrote the code, tests and documentation, and ran the meas
 
 ## Tests, licence, data
 
-`uv run pytest` prints "830 passed, 4 skipped" on a fresh clone, with no key and no network
+`uv run pytest` prints "838 passed, 4 skipped" on a fresh clone, with no key and no network
 (the 4 download weights or call models and are opt-in). The agent benchmark is in
 [bench/](bench/README.md). Every command and file: [docs/reference.md](docs/reference.md).
 
