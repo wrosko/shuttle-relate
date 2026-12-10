@@ -41,6 +41,20 @@ def value(v: Any) -> str:
     return str(v)
 
 
+_FLOAT_NOISE = re.compile(r"(?<![\w.])-?\d+\.\d{7,}(?![\w.]*\d)")
+
+
+def tidy(text: str) -> str:
+    """Prose with the binary tails taken off its numbers: an agent that copies a sum from its
+    rows writes 267761.00000000006. A number with seven or more decimals is rounded to four
+    and its trailing zeros dropped; shorter numbers, ids and versions are left as written."""
+
+    def short(match: re.Match[str]) -> str:
+        return f"{round(float(match.group()), 4):.4f}".rstrip("0").rstrip(".")
+
+    return _FLOAT_NOISE.sub(short, text)
+
+
 def table(columns: Sequence[str], rows: Sequence[Sequence[Any]], limit: int = ROWS_SHOWN) -> list:
     """Rows as an aligned text table, the first `limit` of them, cells cut at 40 characters."""
     if not columns:
@@ -311,7 +325,10 @@ def _recall(data: Mapping[str, Any], corrected: bool) -> tuple[str, str, list[st
             hang="  ",
         )
     for finding in data.get("findings") or []:
-        fresh = (finding.get("freshness") or {}).get("status", "")
+        # `recall` gives freshness as the bare status (findings.flow.resting_on_template)
+        fresh = finding.get("freshness") or ""
+        if isinstance(fresh, Mapping):
+            fresh = fresh.get("status", "")
         detail += wrap(
             f'a stored conclusion rests on it: "{finding.get("title", "")}"'
             + (f" ({FRESHNESS.get(fresh, fresh)})" if fresh else "")

@@ -147,14 +147,19 @@ def used_ids(step: Step, read: Iterable[str], edges: Iterable[Mapping[str, Any]]
 
 
 def changed_findings(step: Step) -> list[str]:
-    """The stored conclusions a `find` reported as no longer matching the data."""
-    if step.tool != "find" or step.error:
+    """The stored conclusions a step reported as no longer matching the data: those a `find`
+    returned, and those resting on a stored query that a `recall` corrected. `find` gives a
+    conclusion's freshness as a mapping with a `status`; `recall` gives the bare status."""
+    if step.tool not in ("find", "recall") or step.error:
         return []
-    return [
-        _finding_id(f)
-        for f in (step.data or {}).get("findings") or []
-        if _finding_id(f) and (f.get("freshness") or {}).get("status") == "rows_changed"
-    ]
+    out = []
+    for finding in (step.data or {}).get("findings") or []:
+        fresh = finding.get("freshness") or ""
+        if isinstance(fresh, Mapping):
+            fresh = fresh.get("status", "")
+        if _finding_id(finding) and fresh == "rows_changed":
+            out.append(_finding_id(finding))
+    return out
 
 
 def _finding_id(finding: Mapping[str, Any]) -> str:

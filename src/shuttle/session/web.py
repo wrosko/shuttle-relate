@@ -214,7 +214,7 @@ class WebShell(Shell):
             )
             self.emit({"t": "reminded", "text": f"the session reminded the agent to {what}"})
         elif kind == "answer":
-            self.emit({"t": "answer", "text": payload})
+            self.emit({"t": "answer", "text": narrate.tidy(payload)})
 
     def show_closing(self, exchange: Exchange, before: float | None) -> None:
         statements = [s for step in exchange.steps for s in step.statements]

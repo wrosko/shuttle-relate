@@ -369,6 +369,7 @@ answered from, and the state after the last step were changed after that review:
 | 8 | `--data ntsb` at 1280 wide: three example questions | Two were worked out and stored. `How many accidents happened in instrument weather?` ended unverified and was replaced. | $0.0044 |
 | 9 | `--data ntsb` on the final page: the five steps, then the example `Which aircraft makes appear most often?` | Step 1's query did not pass its check (stored as unverified), so step 2 was worked out again, not served from memory; the page shows the stored query dashed, "unverified". Step 5 came from the stored conclusion (4.1 s against 17.7 s). The example was worked out and stored. | $0.0105 |
 | 10 | `--data ntsb` once more: the same | Step 2 from memory (4.4 s against 5.2 s); step 5 from the stored conclusion (3.4 s against 18.3 s). The example was worked out and stored. | $0.0091 |
+| 11 | Step 1; ops-agent asks the same in other words and is told to keep a conclusion resting on that answer; then a correction of that stored query in other words (`count only invoices more than 30 days overdue`), sent as the page's `correct` action | Done. The correction lists the stored conclusion that rests on the query, with its check. Before the fix in `narrate._recall` this ended the question with "the session failed". | $0.0050 |
 
 ## Where it falls short
 

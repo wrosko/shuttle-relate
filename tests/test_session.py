@@ -387,6 +387,19 @@ def test_a_refusal_and_an_unverified_query_are_said_plainly():
     assert narrate.step_lines(failed)[1:] == ("failed", ["Error: boom"])
 
 
+def test_a_correction_names_the_stored_conclusions_that_rest_on_it():
+    # recall returns each resting finding's freshness as a bare status string
+    data = {
+        "served": [],
+        "corrected": {"answers": 1},
+        "recompute": {"recomputed": [], "skipped": []},
+        "findings": [{"title": "Top five", "freshness": "rows_changed", "detail": "x"}],
+    }
+    did, outcome, detail = narrate.step_lines(Step("recall", {"correct_with": "t2"}, data))
+    assert outcome == "1 answer marked, 0 recomputed, none deleted"
+    assert any("Top five" in line and "CHANGED" in line for line in detail)
+
+
 def test_a_finding_is_shown_with_its_steps_and_whether_it_still_holds():
     finding = {
         "title": "Overdue by segment",
@@ -1455,6 +1468,96 @@ def test_a_change_to_the_data_and_a_flagged_conclusion_reach_the_page(tmp_path):
         assert checked and checked[0]["kind"] == "query"  # the conclusion's query, run again
     finally:
         session.close()
+
+
+def test_a_correction_under_a_stored_conclusion_reaches_the_page(tmp_path):
+    """A stored conclusion rests on an answer of the stored query being corrected: `recall`
+    lists it with its freshness as a bare status, and the page is told, not a traceback."""
+    from shuttle.session import graphview, web
+
+    path = tmp_path / "billing.rl"
+    conn = relate.connect(database=str(path))
+    for statement in BILLING:
+        conn.execute(statement)
+    conn.close()
+    segment = OVERDUE.replace("RETURN", "WHERE c.segment IS NOT NULL RETURN")
+    q, again = "What do enterprise accounts owe?", "How much do enterprise accounts owe us?"
+    agent = Agent(
+        [use("ask", question=q)],
+        [use("run", query=OVERDUE, question=q)],
+        lambda m: [use("remember", answer_id=result_of(m)["answer_id"])],
+        [say("600 in all.")],
+        # another agent is served the stored query and keeps a conclusion that rests on it
+        [use("ask", question=again)],
+        lambda m: [
+            use(
+                "note",
+                text="Enterprise accounts owe 267761.00000000006 in all.",
+                title="Enterprise balance",
+                question=again,
+                answer_ids=[result_of(m)["answer_id"]],
+            )
+        ],
+        [say("They owe 267761.00000000006, by version 1.2.3 of the query, id 0.12345678.9.")],
+        # the correction
+        [use("run", query=segment, question=q)],
+        lambda m: [use("remember", answer_id=result_of(m)["answer_id"])],
+        lambda m: [
+            use(
+                "recall",
+                template_id=session.shell.exchanges[1].template_id,
+                correct_with=result_of(m)["template_id"],
+                recompute=True,
+                note="enterprise is a segment",
+            )
+        ],
+        [say("Corrected.")],
+    )
+    session = web.WebSession(facts={"model": "scripted"})
+    session.open(
+        lambda emit: web.WebShell(
+            Toolbox(path, tmp_path / "web.rl", lambda ledger: FakeProvider(decide)),
+            agent,
+            emit=emit,
+        )
+    )
+    try:
+        session.do("ask", "finance-agent", q)
+        wait(session)
+        session.do("ask", "ops-agent", again)
+        served = wait(session)
+        events = served["events"]
+        noted = next(e for e in events if e["t"] == "memory" and e.get("tool") == "note")
+        finding = next(n for n in noted["add_nodes"] if n["label"] == "Finding")
+        # the answer's own text, with the binary tail of a float taken off; the rest untouched
+        said = [e["text"] for e in events if e["t"] == "answer"][-1]
+        assert said == "They owe 267761, by version 1.2.3 of the query, id 0.12345678.9."
+
+        assert session.do("correct", "", "enterprise means the customer segment") == ""
+        wait(session)
+        events = session.state(after=served["next"])["events"]
+        assert not [e for e in events if e["t"] == "error"]
+        recalled = next(e for e in events if e["t"] == "step" and e["tool"] == "recall")
+        assert recalled["status"] != "failed"
+        assert recalled["outcome"] == "2 answers marked, 2 recomputed, none deleted"
+        assert any(
+            'a stored conclusion rests on it: "Enterprise balance"' in line
+            for line in recalled["lines"]
+        )
+        memory = next(e for e in events if e["t"] == "memory" and e.get("tool") == "recall")
+        assert finding["id"] in memory["read"]  # the conclusion pulses on the memory graph
+        assert events[-1]["t"] == "closing" and not events[-1]["failure"]
+    finally:
+        session.close()
+    # a conclusion `recall` reports as changed is flagged, whichever shape its freshness has
+    for fresh in ("rows_changed", {"status": "rows_changed"}):
+        step = Step("recall", {}, {"findings": [{"finding_id": "f1", "freshness": fresh}]})
+        assert graphview.changed_findings(step) == ["f1"]
+    held = Step("recall", {}, {"findings": [{"finding_id": "f1", "freshness": "supported"}]})
+    assert graphview.changed_findings(held) == []
+    assert narrate.tidy("5446.8 and 10698.800000000001 of 3 (v2.1.250)") == (
+        "5446.8 and 10698.8 of 3 (v2.1.250)"
+    )
 
 
 def test_the_page_uses_the_colours_and_words_of_design_md():
