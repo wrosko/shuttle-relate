@@ -13,6 +13,13 @@ from shuttle.graph.ledger import Ledger
 if os.environ.get("SHUTTLE_REAL_EMBED") != "1":
     os.environ["SHUTTLE_EMBEDDER"] = "hash"
 
+
+@pytest.fixture(autouse=True)
+def _no_checkout_env_file(monkeypatch):
+    """A `.env` in the checkout (the README says to make one) must not reach a test."""
+    monkeypatch.setattr("shuttle.config._source_root", lambda: None)
+
+
 MOVIES = [
     """CREATE (keanu:Person:Actor {name: 'Keanu Reeves', born: 1964}),
               (carrie:Person:Actor {name: 'Carrie-Anne Moss', born: 1967}),

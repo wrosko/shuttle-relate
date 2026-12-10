@@ -183,6 +183,12 @@ def parse_env_file(path: Path) -> dict[str, str]:
     return out
 
 
+def _source_root() -> Path | None:
+    """The project root of a source checkout, or None for an installed package."""
+    root = Path(__file__).resolve().parents[2]
+    return root if (root / "pyproject.toml").is_file() else None
+
+
 def find_env_file(environ: Mapping[str, str], cwd: Path) -> Path | None:
     explicit = environ.get("SHUTTLE_ENV_FILE")
     if explicit:
@@ -191,8 +197,8 @@ def find_env_file(environ: Mapping[str, str], cwd: Path) -> Path | None:
             raise ConfigError(f"SHUTTLE_ENV_FILE points at a file that does not exist: {path}")
         return path
     candidates = [d / ".env" for d in (cwd, *cwd.parents)]
-    source_root = Path(__file__).resolve().parents[2]
-    if (source_root / "pyproject.toml").is_file():
+    source_root = _source_root()
+    if source_root is not None:
         candidates.append(source_root / ".env")
     home = environ.get("HOME")
     if home:
