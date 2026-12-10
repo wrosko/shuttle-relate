@@ -95,9 +95,23 @@ This is teach mode: the agent writes the queries and teaches the memory, so shut
 needs only `OPENROUTER_API_KEY`. Also served: `why`, `impact`, `recall`, `definitions`. One `.rl` file admits one open connection,
 so stop the explorer before an agent uses the same `memory.rl`. More: [docs/mcp.md](docs/mcp.md).
 
+## Findings: a conclusion and the steps that led to it
+
+A single query is cheap to write again; a conclusion that took several is not. In teach mode an
+agent stores one with `note`: its text, the answers it rests on, and the ordered steps it took,
+dead ends included (its flow). `find` searches findings with one Relate statement (full-text,
+vector and graph lookups fused by rank) and returns each with its flow and a freshness status,
+computed by running its queries again and comparing rows: `supported`, `rows_changed` or
+`cannot_check`. `rerun` runs a flow again with one component changed, with no model call and no write
+to the data. `why`, `impact` and `recall` list the findings that rest on a field or a stored query.
+`uv run shuttle demo setup` writes `data/memory-findings.rl` with three findings from a
+recorded agent run; `uv run shuttle ui --demo` shows them under More. Measured on 14 multi-step
+tasks and 42 follow-ons: with findings, follow-ons had 5 points more facts right and took fewer
+tool calls, at about twice the cost, and `rerun` went nearly unused: [docs/findings.md](docs/findings.md).
+
 ## How shuttle uses Relate
 
-All Cypher is in `src/shuttle/graph/`, every value a parameter. Eleven statements to paste into
+All Cypher is in `src/shuttle/graph/`, every value a parameter. Fourteen statements to paste into
 a Relate shell, with their results on the recorded memory: [docs/memory-queries.md](docs/memory-queries.md).
 
 | Relate feature | What it does for the user | File |
@@ -140,7 +154,7 @@ note is a prompt to look, not a verdict. A correction puts another agent's readi
 it is not ground truth. Only 28 to 40% of reworded questions were answered from memory. All of this is
 one synthetic company plus one public dataset; no real users' questions were tested, and most rows are a single run.
 
-**Reproduce.** `uv run pytest` runs 596 tests with no key and no network. The agent benchmark
+**Reproduce.** `uv run pytest` runs 673 tests with no key and no network. The agent benchmark
 is in [bench/](bench/README.md); every command takes `--dry-run`, which prints the expected cost.
 
 ## What we learned

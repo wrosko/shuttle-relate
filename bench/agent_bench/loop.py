@@ -32,6 +32,8 @@ PRICES = {
     "claude-haiku-5-5@long": {"in": 0.50, "cw": 0.625, "cr": 0.05, "out": 2.50},
 }
 MAX_TURNS = 25
+# The investigation sets need more steps; one cap for every arm and phase on those sets.
+INVESTIGATION_MAX_TURNS = 40
 MAX_TOKENS = 8000
 NUDGE = "Call submit_answer with your final answer."
 USAGE_KEYS = (
@@ -63,6 +65,9 @@ class Arm:
     system: str
     tools: list[dict]
     execute: Callable[[str, dict], ToolResult]
+    # a tool that must have been called without error before `submit_answer` is taken: a
+    # first submit without it is answered once with a reminder (counted in `Run.reminders`)
+    require: str | None = None
 
 
 @dataclass
@@ -77,6 +82,7 @@ class Run:
     final: dict | None = None
     failure: str | None = None
     nudges: int = 0
+    reminders: int = 0
     stop_reasons: list = field(default_factory=list)
     per_turn_cache_read: list = field(default_factory=list)
     calls: list = field(default_factory=list)  # name, input, error, events, result (cut short)
@@ -172,6 +178,28 @@ def run_question(
         uses = [b for b in content if b.get("type") == "tool_use"]
         submitted = [b for b in uses if b["name"] == SUBMIT["name"]]
         if submitted:
+            done = any(c["tool"] == arm.require and not c["error"] for c in run.calls)
+            if arm.require and not done and not run.reminders:
+                run.reminders += 1
+                messages.append({"role": "assistant", "content": content})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": b["id"],
+                                "content": f"Not submitted yet: call {arm.require} first, as "
+                                "instructed, then submit the same answer again."
+                                if b["name"] == SUBMIT["name"]
+                                else "Not run: submit again after the missing step.",
+                                "is_error": True,
+                            }
+                            for b in uses
+                        ],
+                    }
+                )
+                continue
             run.final = submitted[-1].get("input")
             return run
         if stop == "tool_use" and uses:

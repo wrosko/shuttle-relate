@@ -74,6 +74,11 @@ def register(demo_commands: Any, commands: Any) -> None:
     doctor.set_defaults(run=_doctor)
     doctor.add_argument("--data", help="folder with the demo data (default: ./data)")
     doctor.add_argument("--json", action="store_true", help="print the checks as JSON")
+    doctor.add_argument(
+        "--live", action="store_true",
+        help="also ask OpenRouter whether it accepts the key and what it may still spend "
+        "(one free request; no model call)",
+    )  # fmt: skip
 
 
 def _paths(args: argparse.Namespace) -> tuple[Path, Path, Path]:
@@ -224,6 +229,13 @@ def _doctor(args: argparse.Namespace) -> None:
             "store_exists": (data / STORE_NAME).exists(),
             "recording": recording.recording_state(data / FOLDER, script),
         }
+    if args.live:
+        from shuttle.providers.openrouter import key_status
+
+        key = settings.key("openrouter") if settings.has_key(KEY_VARS["openrouter"]) else ""
+        report["openrouter"] = (
+            key_status(key) if key else {"ok": False, "detail": "OPENROUTER_API_KEY is not set"}
+        )
     from shuttle import cli_targets
 
     demo_data = None if "problem" in report["demo"] else data
@@ -237,6 +249,9 @@ def _doctor(args: argparse.Namespace) -> None:
             f"key        {name}: {'set' if present else 'not set'}"
             + ("" if present else " (needed for live mode only)")
         )
+    if "openrouter" in report:
+        state = report["openrouter"]
+        print(f"openrouter {'ok' if state['ok'] else 'PROBLEM'}: {state['detail']}")
     print(f"ledger     {report['ledger'] or '(SHUTTLE_LEDGER not set; the demo needs none)'}")
     demo = report["demo"]
     for line in report["targets"]:

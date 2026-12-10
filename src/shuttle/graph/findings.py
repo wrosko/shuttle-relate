@@ -112,7 +112,13 @@ WINDOW = """
 MATCH (g:Agent {name: $by})<-[:ASKED_BY]-(a:Answer)<-[:GOT]-(q:Question)
 WHERE a.at > $since AND q.graph = $graph AND NOT a.id IN $cited
   AND NOT (a.status = 'refused' AND a.detail ENDS WITH $miss)
+  AND NOT EXISTS { (a)<-[:ANSWERED_BY]-(:Step)<-[:FLOW_STEP]-(:Plan {method: 'rerun'}) }
 RETURN a.id AS id ORDER BY a.at DESC LIMIT $cap
+"""
+_ANSWER_STARTS = """
+UNWIND $starts AS start
+OPTIONAL MATCH (a:Answer) WHERE a.id STARTS WITH start
+RETURN start, collect(a.id)[0..2] AS ids
 """
 ATTEMPTS = """
 MATCH (g:Agent {name: $by})<-[:TRIED_BY]-(n:Attempt)
@@ -573,6 +579,23 @@ def graphs(conn: Connection) -> list[str]:
     return [row["graph"] for row in rows if row["graph"]]
 
 
+def answer_ids(conn: Connection, refs: Sequence[str]) -> list[str]:
+    """Each reference as a full answer id: itself when it is one, else the one answer id it
+    starts (the short form `findings show` prints). A start that matches none is returned as
+    given; one that matches several is an error."""
+    short = [r for r in refs if len(r) < 32]
+    found = (
+        {r["start"]: r["ids"] for r in _run(conn, _ANSWER_STARTS, starts=short)} if short else {}
+    )
+    out = []
+    for ref in refs:
+        ids = found.get(ref) or []
+        if len(ids) > 1:
+            raise LedgerError(f"several answers start with {ref}: give more of the id")
+        out.append(ids[0] if ids else ref)
+    return out
+
+
 def answers(conn: Connection, ids: Sequence[str]) -> list[dict[str, Any]]:
     """One row per id asked for, in order; `answer` is None for an id that names no answer."""
     return _run(conn, ANSWERS, ids=list(ids)) if ids else []
@@ -794,8 +817,9 @@ def window(
     cited: Sequence[str] = (), miss: str = "\x00",
 ) -> list[str]:  # fmt: skip
     """Ids of the answers this agent was given after `since`, newest first, at most `cap`:
-    not the `cited` ones, and not a refusal whose detail ends with `miss` (nothing stored
-    matched: not a step of the agent's own)."""
+    not the `cited` ones, not a refusal whose detail ends with `miss` (nothing stored
+    matched: not a step of the agent's own), and not a step of a rerun (that run has its own
+    flow; cite its answers to rest a finding on them)."""
     rows = _run(conn, WINDOW, graph=graph, by=by, since=since, cap=cap, cited=list(cited),
                 miss=miss)  # fmt: skip
     return [r["id"] for r in rows]

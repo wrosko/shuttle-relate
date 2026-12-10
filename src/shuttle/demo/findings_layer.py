@@ -26,6 +26,7 @@ from shuttle.pipeline import open_graph
 from shuttle.providers import FakeProvider
 
 LAYER = "findings.json"
+STORE_NAME = "memory-findings.rl"  # what `demo setup` writes beside the recorded memory
 VERSION = 1
 
 

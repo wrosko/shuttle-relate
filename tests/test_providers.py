@@ -506,3 +506,23 @@ def test_an_exhausted_account_is_a_typed_one_line_quota_error():
     with pytest.raises(QuotaError, match="OpenRouter is not accepting calls"):
         provider.decide("s", (IN_SCOPE,))
     assert len(calls) == 1
+
+
+def test_key_status_says_accepted_rejected_or_at_its_limit():
+    import httpx
+
+    from shuttle.providers.openrouter import key_status
+
+    def client(status, body):
+        return httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(status, json=body))
+        )
+
+    ok = key_status("k", client(200, {"data": {"limit": 9.0, "limit_remaining": 2.5}}))
+    assert ok["ok"] and ok["limit_remaining"] == 2.5 and "$2.50 left" in ok["detail"]
+    assert key_status("k", client(200, {"data": {"limit": None, "limit_remaining": None}}))["ok"]
+    spent = key_status("k", client(200, {"data": {"limit": 9.0, "limit_remaining": 0}}))
+    assert not spent["ok"] and "spending limit" in spent["detail"]
+    bad = key_status("k", client(403, {"error": "no"}))
+    assert not bad["ok"] and "HTTP 403" in bad["detail"]
+    assert "k" not in json.dumps({key: val for key, val in bad.items() if key != "ok"}).split()

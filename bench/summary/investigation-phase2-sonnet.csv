@@ -1,0 +1,5 @@
+type,n,find called,find first,finding returned,right finding on top,right finding returned,matched (arm:count),freshness shown,rerun called,flow re-run via run,steps run with other values,flow reused,started over
+all,42,42/42,42/42,42/42,37/42,42/42,dead_ends:9 fields:42 questions:42 session:33 text:42 vector:42,supported:42,4/42,2/42,1/42,7/42,35/42
+reworded,14,14/14,14/14,14/14,13/14,14/14,dead_ends:3 fields:14 questions:14 session:11 text:14 vector:14,supported:14,1/14,1/14,0/14,2/14,12/14
+adjacent,14,14/14,14/14,14/14,11/14,14/14,dead_ends:3 fields:14 questions:14 session:11 text:14 vector:14,supported:14,2/14,1/14,0/14,3/14,11/14
+changed,14,14/14,14/14,14/14,13/14,14/14,dead_ends:3 fields:14 questions:14 session:11 text:14 vector:14,supported:14,1/14,0/14,1/14,2/14,12/14

@@ -163,6 +163,19 @@ old answers stay. The MCP tool `recall` does the same ([mcp.md](mcp.md)).
 The graph additions are additive: `FILTERS`, `CORRECTS`, `SchemaElement.value_set`,
 `SchemaElement.value_set_at` and `Template.filters_at`. Nothing that existed was changed.
 
+### Findings
+
+A conclusion an agent reached over several queries is kept with `note`: the text, who wrote
+it, a `RESTS_ON` relationship to each answer with the digest of its rows, the fields it is
+about (derived from the answers' queries), and the ordered steps the agent took, including the
+ones that led nowhere. `find` searches findings with one statement (full-text, vector, and
+paths through fields, entities, question wordings, the caller's recent answers and dead-end
+steps, fused by reciprocal rank) and runs the queries under each hit again to say whether the
+supporting rows are the same. `rerun` runs a finding's steps again, as they were or with one
+component changed, with no model call. `why`, `impact` and `recall` list the findings that
+rest on an answer, a field or a stored query. Details, limits and the measurement:
+[`findings.md`](findings.md).
+
 ### More than one store
 
 - **Targets.** `src/shuttle/targets/` holds a `Target` protocol (`describe`,
@@ -230,6 +243,12 @@ uv run shuttle blindspots --store data/company.rl --ledger data/memory.rl [--for
 uv run shuttle recall TEMPLATE_ID --ledger data/memory.rl [--json]   # every answer that rested on one stored query
 uv run shuttle recall TEMPLATE_ID --correct-with OTHER_ID --by me --recompute \
     --store data/company.rl --ledger data/memory.rl [--note TEXT] [--dry-run]   # correct it once, recompute
+uv run shuttle note "TEXT" --title "TITLE" --answer ANSWER_ID --caller me \
+    --store data/company.rl --ledger data/memory.rl [--dry-run]   # keep a conclusion with the answers it rests on
+uv run shuttle find "QUESTION" --store data/company.rl --ledger data/memory.rl [--ruled-out] [--no-check]   # stored conclusions, with freshness
+uv run shuttle rerun FINDING_ID [--params JSON] [--replace OLD=NEW] [--overrides JSON] [--dry-run] \
+    --store data/company.rl --ledger data/memory.rl   # run a finding's steps again, as they were or changed
+uv run shuttle findings list | show FINDING_ID      # stored findings: docs/findings.md
 uv run shuttle mcp --store data/company.rl          # the same tools for an AI agent: docs/mcp.md
 uv run shuttle ui --ledger data/ledger.rl --store data/company.rl   # the explorer on your memory store
 ```
@@ -297,6 +316,7 @@ Questions (small): 483 over 107 shapes: 451 answerable over 75 shapes and 32 una
 ```sh
 uv sync
 uv run shuttle config show     # resolved backends, models and whether each key is set
+uv run shuttle doctor --live   # also: does OpenRouter accept the key, and what may it still spend
 uv run ruff check . && uv run ruff format --check . && uv run pytest
 ```
 
@@ -322,6 +342,9 @@ change to a prompt, a decision state or `data/demo/script.json`, record the demo
 - `src/shuttle/trust.py`, `compare.py`, `present.py`: the trust rule, result comparison, and
   outcomes as JSON.
 - `src/shuttle/mcp_server.py`: the MCP server.
+- `src/shuttle/findings/`: findings (`model.py` the contract, `flow.py` note, find, freshness
+  and rerun, `present.py` the JSON shapes); `src/shuttle/graph/findings.py`: their Cypher;
+  `src/shuttle/demo/findings_layer.py`: export and replay of a run's findings for the demo.
 - `src/shuttle/blindspot.py`: pure reading of a stored query's comparisons with fixed values
   and the note wording; `src/shuttle/graph/blindspots.py`: `FILTERS`, `value_set` and the note
   per answer; `src/shuttle/graph/weave.py`: the weave, recall, second-opinion, since-corrected
@@ -370,7 +393,9 @@ one path query over it. `FILTERS` and `CORRECTS` were added for blind-spot notes
 `FILTERS` carries `constants`, `params`, `negated` and `at`, `CORRECTS` carries `by`, `note`
 and `at`; `SchemaElement` gained `value_set` and `value_set_at` and `Template` gained
 `filters_at`. They are additive, and the explorer's graph view, the recall page and "Not known
-yet" read them:
+yet" read them. `Finding`, `Entity` and the flow relationships (`REACHED_BY`,
+`FLOW_FOR`, `FLOW_STEP`, `READS`, `DERIVED_FROM`) hold what agents concluded and how
+([`findings.md`](findings.md)):
 
 ```mermaid
 flowchart LR
@@ -389,6 +414,16 @@ flowchart LR
     Plan -->|HAS_STEP| Step
     Step -->|ANSWERED_BY| Answer
     Step -->|DEPENDS_ON| Step
+    Finding -->|RESTS_ON| Answer
+    Finding -->|ABOUT| SchemaElement
+    Finding -->|ABOUT| Entity
+    Finding -->|ANSWERS| Question
+    Finding -->|SUPERSEDES| Finding
+    Finding -->|WRITTEN_BY| Agent
+    Finding -->|REACHED_BY| Plan
+    Plan -->|FLOW_STEP| Step
+    Step -->|READS| SchemaElement
+    Plan -->|DERIVED_FROM| Plan
     SchemaSnapshot -->|HAS| SchemaElement
     SchemaElement -->|PROPERTY_OF| SchemaElement
     SchemaElement -->|RENAMED_TO| SchemaElement

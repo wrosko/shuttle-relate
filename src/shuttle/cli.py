@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -550,12 +551,33 @@ def _demo_setup(args: argparse.Namespace) -> None:
             f"recorded memory of the demo agents: {loaded['nodes']} nodes, {loaded['rels']} "
             f"relationships, {state} -> {loaded['store']}"
         )
+        _demo_findings(data, Path(loaded["store"]), result.store)
     print("\nNext (offline, no key):  uv run shuttle demo run   or   uv run shuttle ui --demo")
     question = result.question or "How many customers are active?"
     store = _relative(result.store)
     print("With your keys in .env (see README):")
     ledger = store.parent / "ledger.rl"
     print(f'  uv run shuttle ask --store {store} --ledger {ledger} "{question}"')
+
+
+def _demo_findings(data: Path, recorded: Path, store: Path) -> None:
+    """A second memory store, the recorded one plus the findings layer, when the layer file is
+    there. The recorded store itself is left as loaded. No model call."""
+    from shuttle.demo import findings_layer
+    from shuttle.errors import ShuttleError
+
+    layer = findings_layer.layer_path(data)
+    if not layer.is_file():
+        return
+    out = recorded.with_name(findings_layer.STORE_NAME)
+    shutil.copyfile(recorded, out)
+    try:
+        done = findings_layer.apply(layer, out, store)
+    except ShuttleError as exc:
+        out.unlink(missing_ok=True)
+        print(f"the findings layer was not applied: {' '.join(str(exc).split())}")
+        return
+    print(f"the same memory with {len(done['findings'])} findings of a recorded run -> {out}")
 
 
 def _relative(path: Path) -> Path:

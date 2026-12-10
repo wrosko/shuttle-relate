@@ -19,16 +19,24 @@ from __future__ import annotations
 import argparse
 import asyncio
 import datetime as dt
+import inspect
 import json
 import os
+import re
 import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
-from agent_bench.loop import Arm, ToolResult
-from agent_bench.prompts import PLAIN_TOOL_BULLETS, PROMPTS, SYSTEM_PLAIN
+from agent_bench.loop import AccountStop, Arm, ToolResult
+from agent_bench.prompts import (
+    PLAIN_TOOL_BULLETS,
+    PROMPTS,
+    SYSTEM_FINDINGS_INVESTIGATOR,
+    SYSTEM_FINDINGS_REUSE,
+    SYSTEM_PLAIN,
+)
 
 MAX_ROWS = 50
 TIMEOUT_S = 15.0
@@ -182,6 +190,104 @@ def plain_arm(graph: PlainGraph) -> Arm:
 
 WRITERS_TOOLS = ("ask", "resolve", "ask_compound", "schema")
 TEACH_TOOLS = (*WRITERS_TOOLS, "run", "remember")
+FINDINGS_TOOLS = ("note", "find", "rerun")
+NO_FINDINGS = "findings tools not available in this shuttle build"
+CALLER_A = "analyst-a"  # phase 1, the investigator
+CALLER_B = "analyst-b"  # phase 2, the later agent
+
+
+# What shuttle says when its decision backend will take no calls: the key was rejected (HTTP
+# 401 or 403, which is also what a key at its own spending limit returns) or the account has no
+# credit (402). A run that went on would measure shuttle without its decisions.
+DECISION_STOP = re.compile(r"OpenRouter rejected the key|HTTP 40[123]\b|no credit left")
+
+
+def decision_stop(text: str) -> str | None:
+    """The reason to stop a run, when a tool error says the decision backend refused the key or
+    is out of credit; None for any other text."""
+    found = DECISION_STOP.search(text or "")
+    if not found:
+        return None
+    return (
+        f"shuttle's decision backend refused the call ({' '.join(text.split())[:200]}). "
+        "Nothing after this would be measured with decisions: fix the key or its limit and "
+        "rerun (finished records are kept)."
+    )
+
+
+class FindingsUnavailable(RuntimeError):
+    """The shuttle server does not list `note`, `find` and `rerun`."""
+
+
+def norm_query(query: Any) -> str:
+    """A Cypher text with whitespace collapsed, for comparing a run with a recorded step."""
+    return " ".join(str(query or "").split())
+
+
+def query_shape(query: Any) -> str:
+    """A Cypher text with its quoted strings and numbers masked, for telling a recorded step
+    run again with other values from a query written from scratch."""
+    import re
+
+    text = re.sub(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"", "?", norm_query(query))
+    return re.sub(r"(?<![\w$.])\d+(?:\.\d+)?", "?", text)
+
+
+def findings_events(name: str, args: dict, data: dict) -> dict:
+    """What the findings analysis needs from one tool result (the record keeps result text
+    cut to 600 characters). Read from `note`, `find`, `rerun` and `run` results."""
+    if name == "note":
+        flow = data.get("flow") or {}
+        return {
+            "finding_id": data.get("finding_id"),
+            "note_status": data.get("status"),
+            "plan_id": flow.get("plan_id"),
+            "answer_ids": list(args.get("answer_ids") or []),
+        }
+    if name == "find":
+        found = []
+        for f in data.get("findings") or []:
+            flow = f.get("flow") or {}
+            fresh = f.get("freshness") or {}
+            found.append(
+                {
+                    "finding_id": f.get("finding_id"),
+                    "kind": f.get("kind"),
+                    "score": f.get("score"),
+                    "matched": list(f.get("matched") or []),
+                    "freshness": fresh.get("status"),
+                    "changed": bool(f.get("changed")),
+                    "plan_id": flow.get("plan_id"),
+                    "step_queries": [norm_query(st.get("query")) for st in flow.get("steps") or []],
+                    "rests_on": [
+                        {"answer_id": r.get("answer_id"), "query": norm_query(r.get("query"))}
+                        for r in f.get("rests_on") or []
+                    ],
+                }
+            )
+        return {"find_status": data.get("status"), "findings": found}
+    if name == "rerun":
+        return {
+            "rerun_status": data.get("status"),
+            "rerun_id": args.get("id"),
+            "derived_from": data.get("derived_from"),
+            "overrides": sorted((args.get("overrides") or {}).keys()),
+            "replace": dict(args.get("replace") or {}),
+            "params": sorted((args.get("params") or {}).keys()),
+            "dry_run": bool(args.get("dry_run")),
+            "steps": [
+                {
+                    "step": st.get("step"),
+                    "matches_recorded": st.get("matches_recorded"),
+                    "overridden": st.get("overridden"),
+                    "row_count": st.get("row_count"),
+                }
+                for st in data.get("steps") or []
+            ],
+        }
+    if name == "run":
+        return {"answer_id": data.get("answer_id"), "run_query": norm_query(args.get("query"))}
+    return {}
 
 
 class ShuttleServer:
@@ -193,7 +299,12 @@ class ShuttleServer:
     SHUTTLE_SCHEMA_NOTES is set, as in every measured run."""
 
     def __init__(
-        self, store: str | Path, memory: str | Path, mode: str, provider: Any = None
+        self,
+        store: str | Path,
+        memory: str | Path,
+        mode: str,
+        provider: Any = None,
+        findings: bool = False,
     ) -> None:
         os.environ.setdefault("SHUTTLE_SCHEMA_NOTES", "off")
         os.environ["SHUTTLE_MISS"] = mode
@@ -211,16 +322,27 @@ class ShuttleServer:
         self.graph = open_graph(store)
         if provider is None:  # tests pass a FakeProvider
             provider = build_provider(settings, self.ledger.iter_decisions(), lazy_generate=True)
+        kwargs: dict[str, Any] = {}
+        if findings and "findings" in inspect.signature(build_server).parameters:
+            kwargs["findings"] = True  # for a build that gates the tools behind a flag
         self.server = build_server(
             self.graph,
             self.ledger,
             provider,
             _ask_settings(argparse.Namespace(order=None), settings),
             teach=TeachSettings() if self.mode == "teach" else None,
+            **kwargs,
         )
         self.loop = asyncio.new_event_loop()
         names = TEACH_TOOLS if self.mode == "teach" else WRITERS_TOOLS
         listed = {t.name: t for t in self.loop.run_until_complete(self.server.list_tools())}
+        self.findings = findings
+        self.findings_available = all(n in listed for n in FINDINGS_TOOLS)
+        if findings:
+            if not self.findings_available:
+                self.close()
+                raise FindingsUnavailable(NO_FINDINGS)
+            names = (*names, *FINDINGS_TOOLS)
         self.tools = [
             {
                 "name": n,
@@ -253,6 +375,9 @@ class ShuttleServer:
             is_error = bool(getattr(result, "is_error", False))
         except Exception as error:  # a tool error is the agent's to handle, not a crash
             text, is_error = f"Error: {' '.join(str(error).split())}", True
+        stop = decision_stop(text) if is_error else None
+        if stop:  # an account problem, not the agent's: stop the run loudly
+            raise AccountStop(stop)
         seconds = time.perf_counter() - t0
         after = self.spend()
         events: dict[str, Any] = {
@@ -264,6 +389,10 @@ class ShuttleServer:
         try:
             data = json.loads(text)
             events.update({k: data.get(k) for k in ("status", "path", "trust") if k in data})
+            if isinstance(data, dict) and (
+                name in FINDINGS_TOOLS or (name == "run" and self.findings)
+            ):
+                events.update(findings_events(name, args, data))
         except ValueError:
             pass
         return ToolResult(text, is_error, seconds, events)
@@ -286,6 +415,59 @@ def shuttle_arm(server: ShuttleServer, prompt: str) -> Arm:
         return server.call(name, args)
 
     return Arm(f"shuttle-{server.mode}", PROMPTS[prompt], server.tools, execute)
+
+
+def findings_arm(server: ShuttleServer, phase: int, caller: str) -> Arm:
+    """The teach-mode server plus `note`, `find` and `rerun`, for one phase.
+
+    Phase 1 (the investigator) gets `note`; phase 2 (a later agent) does not, so the one
+    memory only changes through the investigator's notes and recorded runs. Tool names,
+    descriptions and schemas are the server's. `caller` is added to every call of a tool whose
+    schema has a `caller` property, unless the agent set it."""
+    tools = [t for t in server.tools if not (phase == 2 and t["name"] == "note")]
+    names = {t["name"] for t in tools}
+    takes_caller = {
+        t["name"]
+        for t in tools
+        if "caller" in ((t.get("input_schema") or {}).get("properties") or {})
+    }
+
+    def execute(name: str, args: dict) -> ToolResult:
+        if name not in names:
+            return ToolResult(f"Error: unknown tool {name}", True)
+        if name in takes_caller and not args.get("caller"):
+            args = {**args, "caller": caller}
+        return server.call(name, args)
+
+    system = SYSTEM_FINDINGS_INVESTIGATOR if phase == 1 else SYSTEM_FINDINGS_REUSE
+    return Arm(f"shuttle-findings-p{phase}", system, tools, execute, "note" if phase == 1 else None)
+
+
+def findings_probe(store: str | Path) -> bool:
+    """Whether this shuttle build lists `note`, `find` and `rerun`. Builds a throwaway
+    server with a fake provider on a temporary copy of the store and an empty memory store
+    (both deleted afterwards), so a dry run leaves the real files alone."""
+    import shutil
+    import tempfile
+
+    from shuttle.providers import FakeProvider
+
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / "probe-store.rl"
+        shutil.copyfile(store, copy)
+        server = ShuttleServer(copy, Path(tmp) / "probe-memory.rl", "teach", FakeProvider())
+        try:
+            return server.findings_available
+        finally:
+            server.close()
+
+
+def investigation_arm(arm: Arm) -> Arm:
+    """The same arm with the investigation note appended to its system prompt (every arm on
+    the investigation sets gets the identical note)."""
+    from agent_bench.prompts import INVESTIGATION_NOTE
+
+    return Arm(arm.name, arm.system + INVESTIGATION_NOTE, arm.tools, arm.execute, arm.require)
 
 
 # ---------------------------------------------------------------------------- relate-mcp

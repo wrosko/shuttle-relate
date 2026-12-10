@@ -1864,7 +1864,9 @@ function flowList(flow, ctx) {
 }
 function restsOn(f, ctx) {
   return h("ul", { class: "plainlist" }, f.rests_on.map((a) => {
-    const n = ctx.where.get(a.answer_id), name = a.question || "An answer";
+    // what this step was for says more than the question it shares with the others
+    const step = ((f.flow || {}).steps || []).find((x) => x.answer_id === a.answer_id && x.purpose && x.purpose !== a.question);
+    const n = ctx.where.get(a.answer_id), name = (step && step.purpose) || a.question || "An answer";
     return h("li", {}, n == null ? name : h("a", { href: ctx.tail(`#/questions/${n + 1}`) }, name),
       h("span", { class: "muted" }, ` · ${plural(a.row_count, "row")}`),
       a.template_id ? [h("span", { class: "muted" }, " · "), h("a", { href: ctx.tail(`#/query/${a.template_id}`) }, "stored query")] : null,

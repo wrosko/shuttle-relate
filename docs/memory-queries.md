@@ -284,3 +284,67 @@ data and that no stored query reads. `REFUSED` lists the questions that only eve
 how many times, when, why and who asked. Together they are the "Not known yet" page.
 
 Result on the recorded memory: 63 parts of the data model are read by no stored query; 10 different questions were refused, 15 times in all.
+
+## The memory with findings and the statements 12 to 14
+
+A finding is an agent's conclusion stored with the answers it rests on and the ordered steps
+that led to it (its flow). `docs/findings.md` describes the nodes and the tools. When
+`data/demo/findings.json` is present, `uv run shuttle demo setup` also writes
+`data/memory-findings.rl`: a copy of the recorded memory with three findings that a
+`claude-haiku-5-5` agent wrote in a benchmark run, replayed with no model call. The recorded
+memory itself (`data/memory.rl`) holds no finding. The statements below were run against that
+copy.
+
+## 12. A flow, step by step, dead ends included
+
+```cypher
+MATCH (f:Finding)-[:REACHED_BY]->(:Plan)-[:FLOW_STEP]->(s:Step)
+OPTIONAL MATCH (s)-[:READS]->(e:SchemaElement)
+RETURN f.title AS finding, s.ord AS step, s.role AS role, s.status AS status,
+       s.row_count AS row_count, count(e) AS reads
+ORDER BY finding, step
+```
+
+One row per step of each finding's flow: whether the finding cites it (`support`), whether it
+was run and not cited (`explored`), or returned nothing or failed (`dead_end`), and how many
+parts of the data model its query reads.
+
+Result on the memory with findings: 14 steps over three flows. "Active customers at churn
+risk" has three: ticket statuses (4 rows, support), tickets with an escalated tag (0 rows, dead
+end), the customers (3 rows, support). "Deployment-caused incidents" has six, one of them
+explored and not cited (50 rows).
+
+## 13. Findings that rest on a field, and findings whose flows read the same fields
+
+```cypher
+MATCH (e:SchemaElement {graph: 'company', name: 'Ticket.status'})
+MATCH (e)<-[:TOUCHES]-(:Query)<-[:FROM_QUERY]-(a:Answer)<-[:RESTS_ON]-(f:Finding)
+RETURN f.title AS finding, count(DISTINCT a) AS answers
+```
+
+Result: one row, "Active customers at churn risk: overdue invoice plus open/pending ticket",
+2 answers. This is the path `shuttle impact Ticket.status` follows to list findings.
+
+```cypher
+MATCH (f:Finding)-[:REACHED_BY]->(:Plan)-[:FLOW_STEP]->(:Step)-[:READS]->(e:SchemaElement)
+      <-[:READS]-(:Step)<-[:FLOW_STEP]-(:Plan)<-[:REACHED_BY]-(o:Finding)
+WHERE f.id < o.id
+RETURN f.title AS a, o.title AS b, count(DISTINCT e) AS shared_fields
+ORDER BY shared_fields DESC
+```
+
+Result: two rows. The deployment-caused incidents finding and the October ticket spike finding
+share 13 parts of the data model; the churn risk finding and the ticket spike finding share 1.
+No text is compared here: two investigations are alike when their steps read the same things.
+
+## 14. What an investigation ruled out
+
+```cypher
+MATCH (f:Finding)-[:REACHED_BY]->(:Plan)-[:FLOW_STEP]->(s:Step {role: 'dead_end'})
+RETURN f.title AS finding, s.ruled_out AS ruled_out
+```
+
+Result: one row, under the churn risk finding: "Count tickets with an escalated tag by status"
+followed by the query that returned nothing. `Step.ruled_out` has its own full-text index, which
+`shuttle find --ruled-out "escalated tickets"` searches, so a later agent can see that this was
+tried and came back empty before trying it again.

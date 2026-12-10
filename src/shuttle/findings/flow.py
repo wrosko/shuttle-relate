@@ -274,11 +274,14 @@ def note(
     caller: str = "",
     dry_run: bool = False,
     settings: FindingSettings | None = None,
+    trace: bool = True,
 ) -> Noted:
     """Store one finding. Everything given is checked before anything is written: the kind,
     the lengths, that each answer id names a recorded answer on this graph, that each entity's
     label is in the schema and that a superseded finding exists. The fields the finding is
-    about and its flow are derived from the memory graph. No model is called."""
+    about and its flow are derived from the memory graph. No model is called. With `trace`
+    off the flow is the cited answers only (for a `caller` that is a client's name and not an
+    id the agent passed to `run`: its other runs are not recorded under that name)."""
     settings = settings or FindingSettings()
     title, text = " ".join((title or "").split()), (text or "").strip()
     if kind not in KINDS:
@@ -296,6 +299,12 @@ def note(
             "none cannot be checked later (only kind dead_end may have none)"
         )
     conn = ledger.conn
+    if any(len(i) < 4 for i in ids):
+        raise ShuttleError("an answer id needs at least its first four characters")
+    try:
+        ids = list(dict.fromkeys(store.answer_ids(conn, ids)))
+    except LedgerError as exc:
+        raise ShuttleError(str(exc)) from None
     rows = store.answers(conn, ids)
     unknown = [r["id"] for r in rows if r["answer"] is None]
     if unknown:
@@ -335,7 +344,8 @@ def note(
             derived.setdefault(key, {"key": key, "name": key.split("|", 2)[-1], "present": True})
     derived = sorted(derived.values(), key=lambda d: d["name"])
     names = {d["key"]: d["name"] for d in derived}
-    steps = _trace(conn, graph, who, rows, purposes or {}, asked, settings, names, writing)
+    tracer = who if trace else ANONYMOUS
+    steps = _trace(conn, graph, tracer, rows, purposes or {}, asked, settings, names, writing)
     flow = Flow("", tuple(_step(_as_row(s)) for s in steps), who, question=asked, graph=graph.name)
     finding = Finding(
         id="", graph=graph.name, title=title, text=text, kind=kind, question=asked, by=who,
@@ -861,6 +871,15 @@ def rerun(
     if params is not None and not isinstance(params, Mapping):
         raise ShuttleError("`params` must be an object")
     shared = dict(params or {})
+    have = sorted({k for s in flow.steps for k, _ in s.params})
+    lost = sorted(set(shared) - set(have))
+    if lost:
+        raise ShuttleError(
+            f"no step of the flow has a value named {lost[0]!r} "
+            f"(values: {', '.join(have) or 'none'}); for text written into a query use `replace`"
+        )
+    if int(from_step or 1) > len(flow.steps):
+        raise ShuttleError(f"the flow has {len(flow.steps)} steps: nothing from {from_step} on")
     swaps = _swaps(replace)
     who = caller.strip() or ANONYMOUS
     done: list[StepRun] = []

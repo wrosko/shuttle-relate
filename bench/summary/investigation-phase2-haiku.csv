@@ -1,0 +1,5 @@
+type,n,find called,find first,finding returned,right finding on top,right finding returned,matched (arm:count),freshness shown,rerun called,flow re-run via run,steps run with other values,flow reused,started over
+all,84,84/84,84/84,84/84,78/84,81/84,dead_ends:7 fields:84 questions:84 session:78 text:84 vector:84,supported:84,1/84,13/84,3/84,17/84,67/84
+reworded,28,28/28,28/28,28/28,26/28,27/28,dead_ends:2 fields:28 questions:28 session:26 text:28 vector:28,supported:28,1/28,7/28,0/28,8/28,20/28
+adjacent,28,28/28,28/28,28/28,26/28,27/28,dead_ends:2 fields:28 questions:28 session:26 text:28 vector:28,supported:28,0/28,6/28,0/28,6/28,22/28
+changed,28,28/28,28/28,28/28,26/28,27/28,dead_ends:3 fields:28 questions:28 session:26 text:28 vector:28,supported:28,0/28,0/28,3/28,3/28,25/28

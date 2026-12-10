@@ -10,6 +10,7 @@ from typing import Any
 from shuttle import findings
 from shuttle.config import load_settings
 from shuttle.errors import ConfigError
+from shuttle.providers import build_provider
 
 CALLER_HELP = "who you are (recorded with the finding; default: anonymous)"
 
@@ -108,7 +109,12 @@ def _open(args: argparse.Namespace, *, write: bool) -> tuple[Any, Any, Any, Any]
     settings = load_settings()
     graph = cli._graph(args)
     ledger = cli._ledger(args, settings, write=write)
-    return graph, ledger, cli._provider(settings, ledger), cli._ask_settings(args, settings)
+    # note, find and rerun only embed (locally): neither model backend is built, so these
+    # commands need no key
+    provider = build_provider(
+        settings, ledger.iter_decisions(), lazy_generate=True, lazy_decide=True
+    )
+    return graph, ledger, provider, cli._ask_settings(args, settings)
 
 
 def finding_lines(data: dict[str, Any]) -> list[str]:

@@ -1,0 +1,148 @@
+{
+ "version": 1,
+ "about": {
+  "exported": "2026-12-09",
+  "model": "claude-haiku-5-5",
+  "command": "cd bench && uv run python -m agent_bench run --arm shuttle --mode findings --set investigation --name findings-1 --phase 1",
+  "note": "Written by an agent in a recorded run; exported, not edited."
+ },
+ "investigations": [
+  {
+   "caller": "analyst-a",
+   "question": "Which active customers are at risk of churning? Treat an active customer as at risk when it has at least one overdue invoice and at least one ticket that is still open, pending or escalated. For each one give the overdue amount, the number of unresolved tickets and the ARR, and state how much ARR is at risk in total.",
+   "steps": [
+    {
+     "query": "MATCH (t:Ticket) WITH t.status AS st, count(*) AS n, collect(distinct t.tags)[0..5] AS sampleTags RETURN st, n, sampleTags",
+     "params": {},
+     "question": "",
+     "cited": true,
+     "purpose": "Ticket status values: closed, open, pending, resolved; no escalated status"
+    },
+    {
+     "query": "MATCH (t:Ticket) WHERE any(x IN t.tags WHERE toLower(x) CONTAINS 'escal') RETURN t.status AS status, count(*) AS n",
+     "params": {},
+     "question": "Count tickets with an escalated tag by status",
+     "cited": false,
+     "purpose": ""
+    },
+    {
+     "query": "MATCH (c:Customer {status:'active'})-[:HAS_SUBSCRIPTION]->(:Subscription)-[:HAS_INVOICE]->(i:Invoice {status:'overdue'}) WITH c, count(i) AS overdue_invoices, sum(i.amount) AS overdue_amount OPTIONAL MATCH (c)-[:OPENED]->(t:Ticket) WHERE t.status IN ['open','pending'] WITH c, overdue_invoices, overdue_amount, count(t) AS unresolved_tickets WHERE unresolved_tickets > 0 RETURN c.id AS customer_id, c.name AS name, overdue_amount, overdue_invoices, unresolved_tickets, c.arr AS arr ORDER BY arr DESC",
+     "params": {},
+     "question": "",
+     "cited": true,
+     "purpose": "Active customers with overdue invoices and open/pending tickets, with amounts and ARR"
+    }
+   ],
+   "finding": {
+    "title": "Active customers at churn risk: overdue invoice plus open/pending ticket",
+    "text": "Three active customers meet both conditions (an invoice with status 'overdue' and at least one ticket with status 'open' or 'pending'): CUS-00008 Nettle Holdings Summit (overdue 8624.0 from 1 invoice, 2 unresolved tickets, ARR 310254.0); CUS-00046 Willow Works Prime (overdue 1380.0, 1 unresolved ticket, ARR 45072.0); CUS-00045 Marlow Robotics Ridge (overdue 1900.0, 1 unresolved ticket, ARR 22800.0). Total ARR at risk = 378126.0. The graph has no 'escalated' ticket status (ticket statuses are closed, open, pending, resolved) and no escalated tag, so unresolved = status open or pending.",
+    "kind": "finding",
+    "entities": []
+   }
+  },
+  {
+   "caller": "analyst-a",
+   "question": "How many tickets were opened in October 2026 compared with September 2026?",
+   "steps": [
+    {
+     "query": "MATCH (t:Ticket) WHERE t.opened_at >= localdatetime('2026-09-01T00:00:00') AND t.opened_at < localdatetime('2026-11-01T00:00:00') RETURN substring(toString(t.opened_at),0,7) AS month, count(t) AS tickets ORDER BY month",
+     "params": {},
+     "question": "",
+     "cited": true,
+     "purpose": "Monthly ticket counts Sep vs Oct 2026"
+    },
+    {
+     "query": "MATCH (t:Ticket)-[:LINKED_TO_INCIDENT]->(i:Incident) WHERE t.opened_at >= localdatetime('2026-10-01T00:00:00') AND t.opened_at < localdatetime('2026-11-01T00:00:00') RETURN i.id AS incident, i.title AS title, i.summary AS summary, count(t) AS tickets ORDER BY tickets DESC LIMIT 10",
+     "params": {},
+     "question": "",
+     "cited": true,
+     "purpose": "Incidents linked to October tickets"
+    },
+    {
+     "query": "MATCH (t:Ticket)-[:ABOUT_PRODUCT]->(p:Product) WHERE t.opened_at >= localdatetime('2026-10-01T00:00:00') AND t.opened_at < localdatetime('2026-11-01T00:00:00') RETURN p.id AS product, p.name AS name, count(t) AS tickets ORDER BY tickets DESC",
+     "params": {},
+     "question": "",
+     "cited": true,
+     "purpose": "October tickets by product"
+    },
+    {
+     "query": "MATCH (i:Incident {id: $inc})-[:CAUSED_BY]->(d:Deployment) OPTIONAL MATCH (d)-[:OF_SERVICE]->(s:Service) OPTIONAL MATCH (d)-[:DEPLOYED_BY]->(e:Employee) OPTIONAL MATCH (i)-[:AFFECTS]->(a:Service) RETURN i.id AS incident, i.severity AS severity, i.started_at AS started, i.duration_minutes AS minutes, d.id AS deployment, d.version AS version, d.status AS deploy_status, d.environment AS env, d.deployed_at AS deployed_at, s.name AS service, e.name AS deployed_by, collect(DISTINCT a.name) AS affected",
+     "params": {
+      "inc": "INC-0054"
+     },
+     "question": "",
+     "cited": true,
+     "purpose": "Cause of INC-0054 (deployment, service, affected)"
+    },
+    {
+     "query": "MATCH (t:Ticket) WHERE t.opened_at >= localdatetime('2026-09-01T00:00:00') AND t.opened_at < localdatetime('2026-10-01T00:00:00') OPTIONAL MATCH (t)-[:LINKED_TO_INCIDENT]->(i:Incident) RETURN count(t) AS sept_tickets, count(i) AS sept_linked",
+     "params": {},
+     "question": "",
+     "cited": true,
+     "purpose": "September tickets linked to incidents for context"
+    }
+   ],
+   "finding": {
+    "title": "October 2026 ticket spike: INC-0054 / DEP-000826 and product breakdown",
+    "text": "October 2026 had 41 tickets opened (by opened_at) vs 20 in September 2026 (about double). Of the October tickets, 10 were linked to incidents (LINKED_TO_INCIDENT); INC-0054 \"courier-worker: high latency\" (SEV1, started 2026-10-07T13:25:08, 147 min) drove 9 of them; INC-0055 \"parcel-queue: partial outage\" had 1. INC-0054 was CAUSED_BY deployment DEP-000826 (version 3.24.3, status rolled_back, production, deployed 2026-10-07T12:32:08 on service courier-worker, deployed by Calton Jarren); it affects courier-worker. Its summary: \"courier-worker showed high latency. Traced to a recent deployment; mitigated by rollback or hotfix.\" Tickets by product in October 2026: Larkspur Relay (PRD-04) 13, Larkspur Flow (PRD-01) 12, Larkspur Insight (PRD-02) 9, Larkspur Vault (PRD-03) 6, Larkspur Pulse (PRD-05) 1; Relay was the most. Definitions: month by Ticket.opened_at; incident link via LINKED_TO_INCIDENT; product via ABOUT_PRODUCT.",
+    "kind": "finding",
+    "entities": []
+   }
+  },
+  {
+   "caller": "analyst-a",
+   "question": "How many incidents were caused by a deployment, out of how many in total? Break the deployment-caused ones down by the deployment's status, and say which service and which engineer are behind the most of them.",
+   "steps": [
+    {
+     "query": "MATCH (i:Incident) OPTIONAL MATCH (i)-[:CAUSED_BY]->(d:Deployment) WITH i, collect(DISTINCT d.status) AS statuses, count(d) AS nd RETURN count(i) AS total_incidents, sum(CASE WHEN nd > 0 THEN 1 ELSE 0 END) AS deployment_caused, sum(nd) AS caused_edges",
+     "params": {},
+     "question": "",
+     "cited": true,
+     "purpose": "Total incidents (57) and deployment-caused incidents (43)"
+    },
+    {
+     "query": "MATCH (i:Incident)-[:CAUSED_BY]->(d:Deployment) RETURN d.status AS deployment_status, count(DISTINCT i) AS incidents ORDER BY incidents DESC",
+     "params": {},
+     "question": "",
+     "cited": true,
+     "purpose": "Status breakdown of causing deployments"
+    },
+    {
+     "query": "MATCH (i:Incident)-[:CAUSED_BY]->(d:Deployment) OPTIONAL MATCH (d)-[:OF_SERVICE]->(s:Service) OPTIONAL MATCH (d)-[:DEPLOYED_BY]->(e:Employee) OPTIONAL MATCH (i)-[:AFFECTS]->(s2:Service) RETURN i.id AS incident, d.id AS deployment, s.name AS deploy_service, s2.name AS affected_service, e.name AS deployed_by",
+     "params": {},
+     "question": "For each deployment-caused incident, list the deployment's service, affected service and deployer",
+     "cited": false,
+     "purpose": ""
+    },
+    {
+     "query": "MATCH (i:Incident)-[:CAUSED_BY]->(d:Deployment)-[:OF_SERVICE]->(s:Service) RETURN s.name AS service, count(DISTINCT i) AS incidents ORDER BY incidents DESC",
+     "params": {},
+     "question": "",
+     "cited": true,
+     "purpose": "Distinct incidents per deployment service"
+    },
+    {
+     "query": "MATCH (i:Incident)-[:CAUSED_BY]->(d:Deployment)-[:DEPLOYED_BY]->(e:Employee) RETURN e.id AS employee_id, e.name AS engineer, count(DISTINCT i) AS incidents ORDER BY incidents DESC LIMIT 10",
+     "params": {},
+     "question": "",
+     "cited": true,
+     "purpose": "Distinct incidents per deployer"
+    },
+    {
+     "query": "MATCH (i:Incident)-[:CAUSED_BY]->(d:Deployment) OPTIONAL MATCH (d)-[:OF_SERVICE]->(s:Service) OPTIONAL MATCH (d)-[:DEPLOYED_BY]->(e:Employee) RETURN count(i) AS incident_deployment_edges, count(DISTINCT d) AS deployments, sum(CASE WHEN s IS NULL THEN 1 ELSE 0 END) AS no_service, sum(CASE WHEN e IS NULL THEN 1 ELSE 0 END) AS no_deployer",
+     "params": {},
+     "question": "",
+     "cited": true,
+     "purpose": "Completeness check of service and deployer links"
+    }
+   ],
+   "finding": {
+    "title": "Deployment-caused incidents: totals, status, service and engineer",
+    "text": "Of 57 Incident nodes, 43 were caused by a deployment (CAUSED_BY -> Deployment); each of the 43 has exactly one causing deployment. Breakdown by deployment status: rolled_back 18, succeeded 18, failed 7. Service (via deployment OF_SERVICE): beacon-worker is top with 7, then juno-worker 4; inkwell-queue, ledger-queue, parcel-queue, atlas-api, cinder-gateway 3 each. Engineer (via deployment DEPLOYED_BY): Delren Ostrham (EMP-00046) is top with 6, then Bramdric Sableford (EMP-00051) 4 and Talo Kestrford (EMP-00062) 4. Every deployment-caused incident has a service and a deployer link.",
+    "kind": "finding",
+    "entities": []
+   }
+  }
+ ],
+ "reruns": []
+}

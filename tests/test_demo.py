@@ -242,3 +242,38 @@ def test_cli_generate_dump_load_and_questions(tmp_path, capsys):
     assert fingerprint_of(copy) == fingerprint_of(store)
     assert cli.main(["demo", "questions", "--store", str(store), "--dry-run"]) == 0
     capsys.readouterr()
+
+
+def test_demo_setup_adds_a_second_memory_with_the_findings_layer(tmp_path, capsys, monkeypatch):
+    """The recorded memory is loaded as before; the shipped layer goes onto a copy beside it,
+    and `find` and `rerun --dry-run` read that copy with no key set."""
+    for name in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "none.env").write_text("")
+    monkeypatch.setenv("SHUTTLE_ENV_FILE", str(tmp_path / "none.env"))
+    data = tmp_path / "data"
+    (data / "demo").mkdir(parents=True)
+    for name in ("company-small.jsonl.gz", "questions.jsonl", "demo/memory.jsonl.gz",
+                 "demo/findings.json"):  # fmt: skip
+        (data / name).write_bytes((DATA / name).read_bytes())
+    assert cli.main(["demo", "setup", "--data", str(data), "--no-sql"]) == 0
+    out = capsys.readouterr().out
+    assert "the same memory with 3 findings of a recorded run" in out
+    both = [relate.connect(database=str(data / n), read_only=True)
+            for n in ("memory.rl", "memory-findings.rl")]  # fmt: skip
+    try:
+        count = "MATCH (f:Finding) RETURN count(f) AS n"
+        assert [c.execute(count).data()[0]["n"] for c in both] == [0, 3]
+    finally:
+        for conn in both:
+            conn.close()
+    env = ["--store", str(data / "company.rl"), "--ledger", str(data / "memory-findings.rl")]
+    assert cli.main(["find", "customers with overdue invoices and open tickets", "--json",
+                     *env]) == 0  # fmt: skip
+    found = json.loads(capsys.readouterr().out)
+    top = found["findings"][0]
+    assert "churn risk" in top["title"] and top["freshness"]["status"] == "supported"
+    assert any(s["role"] == "dead_end" for s in top["flow"]["steps"])
+    assert cli.main(["rerun", top["finding_id"], "--dry-run", "--replace", "overdue=paid",
+                     *env]) == 0  # fmt: skip
+    assert "would run flow" in capsys.readouterr().out

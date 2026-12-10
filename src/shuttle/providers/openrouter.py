@@ -115,6 +115,12 @@ class OpenRouterDecisions(LocalEmbedding):
                 raise ProviderError(
                     "OpenRouter rejected the key in OPENROUTER_API_KEY "
                     f"(HTTP {response.status_code})"
+                    + (
+                        ": the key is not accepted, or it has reached its own spending limit "
+                        "(`shuttle doctor --live` says which)"
+                        if response.status_code == 403
+                        else ""
+                    )
                 )
             if response.status_code == 402:
                 raise QuotaError("OpenRouter", "HTTP 402: the account has no credit left")
@@ -125,6 +131,43 @@ class OpenRouterDecisions(LocalEmbedding):
             if response.status_code not in RETRY_STATUS:
                 break
         raise ProviderError(f"OpenRouter decision call failed: {error}")
+
+
+KEY_URL = "https://openrouter.ai/api/v1/key"
+
+
+def key_status(api_key: str, client: httpx.Client | None = None) -> dict[str, Any]:
+    """Whether OpenRouter accepts this key and what it may still spend: one GET that costs
+    nothing. Returns `ok`, a one-line `detail` and, when the key has a limit of its own,
+    `limit_remaining` in USD. The key is never part of the result."""
+    own = client is None
+    client = client or httpx.Client(timeout=10.0)
+    try:
+        response = client.get(KEY_URL, headers={"Authorization": f"Bearer {api_key}"})
+    except httpx.HTTPError as exc:
+        return {"ok": False, "detail": f"could not reach OpenRouter ({type(exc).__name__})"}
+    finally:
+        if own:
+            client.close()
+    if response.status_code != 200:
+        return {"ok": False, "detail": f"OpenRouter rejected the key (HTTP {response.status_code})"}
+    try:
+        data = response.json().get("data") or {}
+    except ValueError:
+        data = {}
+    remaining = data.get("limit_remaining")
+    if isinstance(remaining, (int, float)) and remaining <= 0:
+        return {
+            "ok": False,
+            "limit_remaining": float(remaining),
+            "detail": "the key has reached its own spending limit: decision calls will be "
+            "refused (HTTP 403) until the limit is raised",
+        }
+    out: dict[str, Any] = {"ok": True, "detail": "accepted"}
+    if isinstance(remaining, (int, float)):
+        out["limit_remaining"] = float(remaining)
+        out["detail"] = f"accepted; ${remaining:.2f} left under the key's own limit"
+    return out
 
 
 def _criteria(question: DecisionQuestion) -> tuple[dict[str, str], dict[str, str]]:

@@ -597,3 +597,51 @@ def test_rerun_swaps_a_value_the_author_wrote_into_the_query(commits, ledger, pr
     assert "step 1: text ada -> bo" in done.changed
     with pytest.raises(ShuttleError, match="replace"):
         findings.rerun(noted.finding.id, commits, ledger, replace={"": "x"}, dry_run=True)
+
+
+def test_a_reruns_steps_are_not_read_as_steps_of_the_callers_next_finding(
+    commits, ledger, provider
+):
+    finding, first, second = investigated(commits, ledger, provider)
+    again = findings.rerun(finding.id, commits, ledger, params={"who": "bo"}, caller="ada-agent")
+    assert again.plan_id and any(s.answer_id for s in again.steps)
+    one = ran(commits, ledger, TOUCHED, {"who": "ada"})
+    noted = findings.note("ada still has two files.", "Again", commits, ledger, provider,
+                          answer_ids=[one], question=QUESTION, caller="ada-agent")  # fmt: skip
+    assert [s.role for s in noted.finding.flow.steps] == ["support"]
+    # an answer of the rerun can still be cited, and is then a step
+    cited = next(s.answer_id for s in again.steps if s.answer_id)
+    more = findings.note("bo has other files.", "bo's files", commits, ledger, provider,
+                         answer_ids=[cited], question=QUESTION, caller="ada-agent")  # fmt: skip
+    assert [s.answer_id for s in more.finding.flow.steps if s.role == "support"] == [cited]
+
+
+def test_note_takes_the_short_answer_id_that_show_prints(commits, ledger, provider):
+    first = ran(commits, ledger, TOUCHED, {"who": "ada"})
+    noted = findings.note(TEXT, TITLE, commits, ledger, provider, answer_ids=[first[:8]],
+                          question=QUESTION, caller="ada-agent", dry_run=True)  # fmt: skip
+    assert [s.answer_id for s in noted.finding.rests_on] == [first]
+    with pytest.raises(ShuttleError, match="no recorded answer"):
+        findings.note(TEXT, TITLE, commits, ledger, provider, answer_ids=["zzzzzzzz"],
+                      question=QUESTION, dry_run=True)  # fmt: skip
+    with pytest.raises(ShuttleError, match="first four"):
+        findings.note(TEXT, TITLE, commits, ledger, provider, answer_ids=["ab"],
+                      question=QUESTION, dry_run=True)  # fmt: skip
+
+
+def test_over_mcp_a_note_without_a_caller_keeps_only_the_cited_steps(commits, ledger, provider):
+    server = build_server(commits, ledger, provider, AskSettings(writer=WriterSettings()),
+                          teach=teach.TeachSettings())  # fmt: skip
+    one = call(server, "run", query=TOUCHED, params={"who": "ada"}, question=QUESTION)
+    call(server, "run", query=NOTHING, question=QUESTION)
+    noted = call(server, "note", text=TEXT, title=TITLE, answer_ids=[one["answer_id"]],
+                 dry_run=True)  # fmt: skip
+    assert [s["role"] for s in noted["flow"]["steps"]] == ["support"]
+
+
+def test_rerun_says_when_a_change_would_change_nothing(commits, ledger, provider):
+    finding, _first, _second = investigated(commits, ledger, provider)
+    with pytest.raises(ShuttleError, match="no step of the flow has a value named 'status'"):
+        findings.rerun(finding.id, commits, ledger, params={"status": "x"}, dry_run=True)
+    with pytest.raises(ShuttleError, match="nothing from 99 on"):
+        findings.rerun(finding.id, commits, ledger, from_step=99, dry_run=True)
