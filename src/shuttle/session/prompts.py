@@ -35,8 +35,10 @@ REMINDER = (
     "Before you finish: the memory has not been taught what you just worked out, so the next "
     "agent would start from nothing. If one of your runs answers the question, call `remember` "
     "with its answer_id. If your answer rests on several runs, call `note` once with the "
-    "conclusion and their answer_ids. If no run answers the question, do neither. Then give "
-    "your final answer again."
+    "conclusion and their answer_ids. If no run answers the question, do neither. Store only "
+    "what the rows establish: a guess, or a stand-in you could not confirm for something the "
+    "data does not hold, stays out of what you store (say it in your answer); if nothing "
+    "established is left, store nothing. Then give your final answer again."
 )
 
 # Sent once when the agent is about to finish an answer that rests on several runs without
@@ -46,7 +48,9 @@ NOTE_REMINDER = (
     "for them. `remember` keeps one query; it does not keep what several add up to. Call "
     "`note` once: `text` your conclusion with the specific values, `title` a short title, "
     "`question` the user's question, `answer_ids` the runs it rests on in order, `purposes` "
-    "one line per answer_id. Then give your final answer again."
+    "one line per answer_id. Put in `text` only what the rows establish: a guess, or a "
+    "stand-in you could not confirm, stays out (say it in your answer); if nothing established "
+    "is left, store nothing. Then give your final answer again."
 )
 
 CORRECTION = """A person says a stored query is wrong.

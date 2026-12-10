@@ -208,6 +208,29 @@ def exact_repeat(
     return Matched(record, query, trust, 1.0, None, True, decision_ids)
 
 
+_TEXT_LITERAL = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"")
+
+
+def hard_coded(record: TemplateRecord, question: str) -> str:
+    """A text value the template's query holds as a literal (the parameter reader did not turn
+    it into a parameter, e.g. `trim(s.name) = 'ALASKA'`) that its own question names but this
+    question does not: the template cannot answer for another value, so it must not be served
+    for one. "" when there is none."""
+
+    def named(value: str, text: str) -> bool:
+        return re.search(rf"(?<!\w){re.escape(value)}(?!\w)", text, re.I) is not None
+
+    for match in _TEXT_LITERAL.finditer(record.template.text):
+        value = (match.group(1) if match.group(1) is not None else match.group(2) or "").strip()
+        if (
+            len(value) >= 2
+            and named(value, record.canonical_question)
+            and not named(value, question)
+        ):
+            return value
+    return ""
+
+
 def template_trust(
     record: TemplateRecord, schema: SchemaSummary | None, settings: RegistrySettings
 ) -> Trust:
@@ -355,6 +378,13 @@ def match_template(
             answerable=gate(),
         )
     record = next(t for t in shortlisted if t.id == answer.choice)
+    written_for = hard_coded(record, question)
+    if written_for:
+        return Declined(
+            RefusalReason.UNGROUNDED_VALUE,
+            f"the closest stored query is written for {_shown(written_for)}, which it holds as "
+            "text, not as a parameter, and the question does not ask about it",
+        )
     filled = fill_parameters(question, record, schema, decide, ground, settings)
     if isinstance(filled, Declined):
         return filled
@@ -473,15 +503,31 @@ def fill_parameters(
     ground: Ground,
     settings: RegistrySettings,
 ) -> dict[str, Any] | Declined:
-    """Values for every parameter of a template, each chosen by `decide` from grounded options."""
+    """Values for every parameter of a template, each chosen by `decide` from grounded options.
+
+    A fixed parameter (its value was not stated in the template's own question) is not taken
+    on trust either: the question being answered may name another value for it ("Texas" where
+    the template was written for "Alaska", stored as the code AK). It is asked about in the
+    same call, with the template's value as one option among the stored values the question
+    may mean (`_fixed_check`); a question that wants a value the data does not offer is
+    declined, never served with the template's value."""
     questions: list[DecisionQuestion] = []
     meanings: dict[str, dict[str, Any]] = {}
     lists: dict[str, list[tuple[str, Any]]] = {}
+    keeps: dict[str, str] = {}  # fixed parameter -> its yes/no "same value?" slot
     for spec in record.parameters:
-        if spec.fixed:
-            continue
         info = _property(schema, spec)
         usage = _usage(spec)
+        if spec.fixed:
+            check = _fixed_check(question, record, spec, info, schema, ground, settings)
+            if check is not None:
+                asked, meaning = check
+                if meaning is None:
+                    keeps[spec.name] = asked.id
+                else:
+                    meanings[asked.id] = meaning
+                questions.append(asked)
+            continue
         if spec.type == "LIST":
             values = _stored(question, spec, info, schema, ground, settings)
             if not values:
@@ -519,7 +565,7 @@ def fill_parameters(
         )
     constants = {spec.name: spec.example for spec in record.parameters if spec.fixed}
     if not questions:
-        return constants
+        return constants  # only fixed parameters the question cannot bear on
     state = json.dumps(
         {
             "task": SLOT_TASK,
@@ -533,6 +579,17 @@ def fill_parameters(
     params: dict[str, Any] = dict(constants)
     for spec in record.parameters:
         if spec.fixed:
+            if spec.name in keeps:
+                answer = result.answer(keeps[spec.name])
+                if answer is None or answer.declined or answer.p_true < 0.5:
+                    return _other_value(spec)
+            elif f"param-{spec.name}" in meanings:
+                answer = result.answer(f"param-{spec.name}")
+                if answer is None or answer.declined or answer.choice == NONE_OF_THESE:
+                    return _other_value(spec)
+                if answer.probability < settings.min_slot_probability:
+                    return _unsure(spec, answer.probability)
+                params[spec.name] = meanings[f"param-{spec.name}"][str(answer.choice)]
             continue
         if spec.name in lists:
             chosen = []
@@ -561,6 +618,81 @@ def _ungrounded(spec: ParameterSpec) -> Declined:
         RefusalReason.UNGROUNDED_VALUE,
         f"the question gives no usable value for ${spec.name} ({target})",
         (f"a value for ${spec.name} ({target})",),
+    )
+
+
+def _other_value(spec: ParameterSpec) -> Declined:
+    target = f"{spec.owner}.{spec.property}" if spec.property else spec.type.lower()
+    return Declined(
+        RefusalReason.UNGROUNDED_VALUE,
+        f"the question asks for another ${spec.name} ({target}) than the stored query's "
+        f"{_shown(spec.example)}, and none the data holds was found for it",
+        (f"a value for ${spec.name} ({target})",),
+    )
+
+
+def _shown(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _fixed_check(
+    question: str,
+    record: TemplateRecord,
+    spec: ParameterSpec,
+    info: PropertyInfo | None,
+    schema: SchemaSummary,
+    ground: Ground,
+    settings: RegistrySettings,
+) -> tuple[DecisionQuestion, dict[str, Any] | None] | None:
+    """How a fixed parameter is checked against the question being answered.
+
+    A choice (meaning: option id -> value) when there are values the question may mean
+    besides the template's own: the stored values of the property (the whole enumeration,
+    else those the question names, directly or through another field of the same node), or
+    the numbers and dates the question states. The template's value is one of the options.
+    A yes/no "does the question want the same value?" (meaning None) when no alternative can
+    be offered. None when the question cannot bear on it: a number, date or row limit, and the
+    question states no number or date."""
+    usage = _usage(spec)
+    stated = (
+        f'The stored question "{record.canonical_question}" was answered with '
+        f"${spec.name} = {_shown(spec.example)} (`{usage}`)."
+    )
+    slot = f"param-{spec.name}"
+    text_search = spec.operator in ("CONTAINS", "STARTS WITH", "ENDS WITH")
+    offered: list[tuple[str, str, Any]] = []
+    if spec.type in ("BOOLEAN", "LIST") or text_search:
+        pass
+    elif spec.role == "limit" or spec.type in (*TEMPORAL, "INTEGER", "FLOAT"):
+        offered = _options(question, spec, info, schema, ground, settings)
+        if not [o for o in offered if o[2] != spec.example or spec.role != "limit"]:
+            return None  # the question states no number or date that could replace it
+    elif info is not None:
+        offered = _options(question, spec, info, schema, ground, settings)
+    own = str(spec.example)
+    others = [o for o in offered if o[0] != own and o[2] != spec.example]
+    if not others:
+        return (
+            DecisionQuestion(
+                slot,
+                DecisionType.NOUL,
+                f"{stated} Does the user's question want that same value for it (or not "
+                "mention this at all)? No if it names or implies a different value.",
+            ),
+            None,
+        )
+    choices = [(own, "the value the stored question was answered with", spec.example), *others]
+    options = [Option(key, text) for key, text, _ in choices]
+    options.append(Option(NONE_OF_THESE, "the question wants a value not listed here"))
+    return (
+        DecisionQuestion(
+            slot,
+            DecisionType.CHOICE,
+            f"{stated} Which value does the user's question give for it? Choose "
+            f"{_shown(spec.example)} if it means the same value or does not mention this.",
+            tuple(options),
+        ),
+        {key: value for key, _, value in choices},
     )
 
 

@@ -2,6 +2,7 @@
 `remember` keeps it behind one independent result check. FakeProvider only; tmp_path stores."""
 
 import asyncio
+import dataclasses
 import json
 
 import pytest
@@ -411,12 +412,33 @@ def test_remember_twice_and_by_a_second_agent_adds_wordings_not_duplicates(commi
     assert memory.phrasings(ledger.conn, first.template_id) == (FILES, "Files ada worked on?")
 
 
-def test_a_failed_reuse_stops_a_taught_query_being_served(commits, ledger):
+def test_a_failed_reuse_stops_a_taught_query_being_served_only_for_its_own_question(
+    commits, ledger
+):
     _ran, kept = taught(commits, ledger, FakeProvider(decisions()))
     doubtful = FakeProvider(decisions(template=(kept.template_id, 0.92), param_p1="bo", verify=0.1))
     outcome = teach.ask("What did bo change?", commits, ledger, doubtful)
     assert isinstance(outcome, teach.Miss) and "cross-check" in outcome.detail
+    # another wording: that match or its value was wrong, not the taught query
+    assert TemplateStore(ledger.conn).get(kept.template_id).trust == MEDIUM
+    settings = AskSettings()
+    repeats_off = dataclasses.replace(
+        settings, registry=dataclasses.replace(settings.registry, exact_repeats=False)
+    )
+    own = FakeProvider(decisions(template=(kept.template_id, 0.92), param_p1="ada", verify=0.1))
+    assert isinstance(teach.ask(FILES, commits, ledger, own, repeats_off), teach.Miss)
     assert TemplateStore(ledger.conn).get(kept.template_id).trust == LOW
+
+
+def test_a_fresh_passing_check_answers_older_failures_and_the_step_says_so(commits, ledger):
+    """QA: re-teaching a demoted query printed "it will not be served" beside "an independent
+    check put p=0.81", with `verify_min` 0.7: older failures outweighed the fresh check."""
+    taught_once = Evidence(EVIDENCE_TAUGHT, "agent:a", "q", "2026-01-01T00:00:00")
+    verified = Evidence(EVIDENCE_VERIFIED, "result-check", "p=0.8", "2026-01-01T00:00:01")
+    failed = Evidence("check_failed", "result-check", "q (p=0.10)", "2026-01-01T00:00:02")
+    assert assess([taught_once, verified, failed]).level == LOW
+    again = Evidence(EVIDENCE_VERIFIED, "result-check", "p=0.81", "2026-01-01T00:00:03")
+    assert assess([taught_once, verified, failed, again]).level == MEDIUM
 
 
 def test_a_teach_session_replays_from_the_memory_store_alone(commits, ledger):

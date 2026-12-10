@@ -45,6 +45,15 @@ WHERE any(term IN $terms WHERE toLower(toString(v)) CONTAINS term)
 RETURN v LIMIT $cap
 """,
 }
+# values of a node property whose node has another text field the question names: the code
+# "TX" of the states node whose name is "TEXAS" for a question that says "Texas"
+_ALIASED = """
+MATCH (x:$($owner)) WHERE x[$property] IS NOT NULL
+UNWIND keys(x) AS k
+WITH x, k WHERE k <> $property AND x[k] IS :: STRING AND size(trim(x[k])) >= $min
+  AND toLower($question) CONTAINS toLower(trim(x[k]))
+RETURN DISTINCT x[$property] AS v, trim(x[k]) AS alias LIMIT $cap
+"""
 MIN_TERM = 3  # shorter terms match too much to be evidence
 SCAN_CAP = 2000
 
@@ -92,6 +101,32 @@ def stored_values(
     )
     out: list[Any] = []
     for value in exact + partial:
+        if value not in out:
+            out.append(value)
+    return tuple(out[:limit])
+
+
+def aliased_values(
+    conn: Connection, kind: str, owner: str, property: str, question: str, *, limit: int = 3
+) -> tuple[Any, ...]:
+    """Values of `owner.property` on nodes whose other text field the question names as whole
+    words, longest name first: the question says "Texas", the property holds the code "TX"
+    of the node whose `name` is "TEXAS". Nothing for a relationship owner."""
+    if kind != NODE:
+        return ()
+    params = {"owner": owner, "property": property, "question": question, "cap": SCAN_CAP}
+    try:
+        rows = conn.execute(_ALIASED, {**params, "min": MIN_TERM}).data()
+    except relate.Error as exc:
+        raise StoreError(f"could not read values of {owner}.{property}: {exc}") from None
+    text = question.lower()
+    named = [
+        (len(row["alias"]), plain(row["v"]))
+        for row in rows
+        if not isinstance(row["v"], bool) and _whole_words(str(row["alias"]).lower(), text)
+    ]
+    out: list[Any] = []
+    for _, value in sorted(named, key=lambda nv: (-nv[0], str(nv[1]))):
         if value not in out:
             out.append(value)
     return tuple(out[:limit])

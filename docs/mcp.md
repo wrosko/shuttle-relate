@@ -158,7 +158,7 @@ with the configured embedder (the local hash embedder when none is configured).
 | Tool | Arguments | Returns | Use it when |
 | --- | --- | --- | --- |
 | `note` | `text` (the conclusion, in your words), `title`, `kind` (`finding`, `definition`, `route`, `dead_end`), `answer_ids` (from `run` or `ask`), optional `question`, `purposes` (answer id to one line), `entities` (`{label, key, name}`), `supersedes`, `caller`, `dry_run` | `noted`: `finding_id`, `rests_on` (each answer's question, query and values), `fields` (derived by following the answers to their queries), `entities`, `flow` | You reached a conclusion over several queries and a later agent should not have to work it out again. |
-| `find` | `question`, optional filters `fields`, `labels`, `entities`, `agent`, `kind`, `since`, `ruled_out` (search what flows tried and ruled out); `caller`, `check` (default true), `limit` (at most 20; the first five are checked for freshness) | `found` or `none` (an unrelated question is `none`: see the vector floor below); each finding with `title`, `text`, `by`, `at`, `matched`, `word_overlap`, `rests_on`, `fields`, `flow`, `freshness`, and `changed` when something under it changed | Before a multi-step investigation. |
+| `find` | `question`, optional filters `fields`, `labels`, `entities`, `agent`, `kind`, `since`, `ruled_out` (search what flows tried and ruled out); `caller`, `check` (default true), `limit` (at most 20; the first five are checked for freshness) | `found` (some finding is about the question) or `none`; each finding about it with `title`, `text`, `by`, `at`, `matched`, `word_overlap`, `on_question`, `judged` (the decision model's p, when asked), `rests_on`, `fields`, `flow`, `freshness`, and `changed` when something under it changed; `nearby`: findings returned by the search that are not about the question, title and how reached only (see [findings.md](findings.md), "Which findings are about the question") | Before a multi-step investigation. |
 | `rerun` | `id` (a finding id or a flow's `plan_id`, of the server's graph), `params` (values replaced by name in every step), `replace` (a value written into the queries, swapped in every step: a whole quoted string or number, never a name, keyword or part of a longer value), `overrides` (per step: `params`, `query` or `template_id`), `from_step`, `caller`, `dry_run`. A `params` name or `replace` value that no step that runs has is an error | `reran`: per step `rows`, `row_count`, `answer_id`, `matches_recorded`, `overridden`; `plan_id` of the recorded run and `derived_from` | You want to check a finding's flow still holds, or run the same investigation with one component changed. |
 
 What `note` stores: the text as written, who wrote it, the question it answers, and a
@@ -189,8 +189,9 @@ order, so a result whose rows only changed places still reads `supported`; and a
 `ORDER BY ... LIMIT` over tied rows may read `rows_changed` when the store returns another of
 the tied rows.
 
-On a miss, `ask` adds `findings` to the brief: up to three stored findings that share at
-least half of the question's words, each with its text, the queries it rests on and its
+On a miss, `ask` adds `findings` to the brief: up to three stored findings about the question
+by the words test of [findings.md](findings.md) ("Which findings are about the question"; no
+model call), each with its text, the queries it rests on and its
 freshness. The key is absent when there are none.
 
 `find`'s filters hold inside every search arm, before the arm keeps its best candidates. The

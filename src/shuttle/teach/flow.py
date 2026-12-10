@@ -57,6 +57,7 @@ from shuttle.graph.registry import LABEL, PROPERTY, RELATIONSHIP
 from shuttle.pipeline import (
     MISS_TEACH,
     NOT_IN_MEMORY,
+    STORED_FOR,
     AskSettings,
     Graph,
     Recorder,
@@ -255,7 +256,7 @@ def remember(
         template = register_from_answer(
             ledger, store, graph.handle, graph.schema, answer_id,
             proposed_by=f"agent:{who}", literals=True, timeout_s=settings.statement_timeout_s,
-            reading=f'The stored query for "{record.question_text}"',
+            reading=f'{STORED_FOR}{record.question_text}"',
         )  # fmt: skip
     except RegistryError as exc:
         return Remembered(answer_id, False, detail=f"not stored: {exc}")
@@ -278,6 +279,11 @@ def remember(
         )
         if served:
             _refresh(ledger)
+        elif p is not None and p >= teach.verify_min:  # say why a passed check is not enough
+            detail = (
+                f"the result check passed (p={p:.2f}), but it is still not served: "
+                + "; ".join(trust.reasons)
+            )
         return Remembered(
             answer_id, True, served, template.id, trust.level, trust.reasons, p, detail, cost
         )

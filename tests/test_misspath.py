@@ -348,21 +348,30 @@ def test_an_uncertain_registry_match_is_verified_and_falls_through_on_doubt(movi
     assert "Row count: 1" in state and 'director="Lana Wachowski"' in state
     assert "Graph schema" not in state  # minimal context
     assert isinstance(outcome, Answer) and outcome.path == "writer"
-    # the failed check demotes the template (medium to low): it is no longer served
+    # the failed check was of another wording (the match was wrong for FILMS): it is recorded
+    # against that reuse and the template, which answers its own question, keeps its trust
     store = TemplateStore(ledger.conn)
-    demoted = store.get(first.template_id)
-    assert demoted.trust == LOW and "failed the result check" in demoted.trust_reasons[-1]
-    store.approve(first.template_id, by="reviewer")  # a person approves it: high, less one
-    assert store.get(first.template_id).trust == MEDIUM
+    kept = store.get(first.template_id)
+    assert kept.trust == MEDIUM and [e.kind for e in kept.evidence][-1] == "reuse_failed"
+    assert FILMS in kept.evidence[-1].note
+    store.approve(first.template_id, by="reviewer")  # a person approves it: high
+    assert store.get(first.template_id).trust == HIGH
     # a confident match is not verified, and a passing verification serves the template
     sure = FakeProvider(decisions(template=first.template_id, param_title="The Matrix"))
     assert ask("Who directed The Matrix, then?", movies, ledger, sure).path == "registry"
     assert "verify" not in [q.id for _, qs in sure.decide_calls for q in qs]
     passing = decisions(template=(first.template_id, 0.93), param_title="The Matrix", verify=0.85)
     served = ask("The Matrix: who directed it?", movies, ledger, FakeProvider(passing))
-    assert served.path == "registry"
-    # one pass against one failure: still demoted; a second pass lifts it back to high
-    assert store.get(first.template_id).trust == MEDIUM
+    assert served.path == "registry" and store.get(first.template_id).trust == HIGH
+    # a failed check on the template's own question demotes it one level (high to medium)
+    own = decisions(template=(first.template_id, 0.93), param_title="The Matrix", verify=0.2)
+    repeats_off = dataclasses.replace(
+        SETTINGS, registry=dataclasses.replace(SETTINGS.registry, exact_repeats=False)
+    )
+    ask(DIRECTOR, movies, ledger, FakeProvider(own, writers(None)), repeats_off)
+    demoted = store.get(first.template_id)
+    assert demoted.trust == MEDIUM and "failed the result check" in demoted.trust_reasons[-1]
+    # a second checked pass outweighs the one failure: high again
     ask("Who directed the film The Matrix?", movies, ledger, FakeProvider(passing))
     assert store.get(first.template_id).trust == HIGH
     # below the match threshold the template is not used at all

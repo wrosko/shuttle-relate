@@ -182,6 +182,11 @@ class Hit:
     matched: tuple[str, ...] = ()  # the search arms that reached it
     overlap: float = 0.0  # share of the question's words found in the finding
     freshness: Freshness = Freshness()
+    # whether it is about the question (`flow.on_question`), and not only near it: reached
+    # through a field, a common word or the caller's recent queries. True when filters alone
+    # selected it (no question).
+    on_question: bool = True
+    judged: float | None = None  # p(it answers the question) from the decision model, if asked
 
 
 @dataclass(frozen=True)
@@ -219,7 +224,9 @@ class FindingSettings:
     With the usual constant of 60 the top ranks of an arm are nearly tied, and the structural
     arms, which order findings by what they touch and not by the question, pushed the
     matching finding off the top; at 10 and a quarter weight they break ties. Nothing else
-    here was tuned, `vector_min_cos` included."""
+    here was tuned, `vector_min_cos` included. The floor of what counts as about the question
+    (`on_question_words`, `on_question_share`) was chosen on measured pairs: docs/findings.md,
+    "Which findings are about the question"."""
 
     top: int = 5  # findings returned
     k: int = 20  # candidates per search arm
@@ -243,16 +250,29 @@ class FindingSettings:
     # purpose so that a rewording of a finding's question still passes, at the cost of
     # letting some loosely related findings through. With the hashed bag-of-words embedder
     # (the fallback) cosine says little, so this floor is not used there; instead a finding
-    # reached by the vector arm alone must share at least one word with the question.
+    # reached by the vector arm alone must share at least one word with the question. The
+    # real embedder's cosine on the QA pairs could not be measured (model2vec not installed).
     vector_min_cos: float = 0.3
+    # The absolute floor of "about the question" (`flow.on_question`): a fused ranking always
+    # has a first hit, so a finding is only presented as an answer to the question when it
+    # names enough of the question's words in its own wording (title, question, the questions
+    # of the answers it rests on, its entities): all of them but one (at least two), or at
+    # least `on_question_words` of them and `on_question_share` of the question. A one-word
+    # question needs that word. The rest are returned as near the question, not on it.
+    on_question_words: int = 5
+    on_question_share: float = 0.3
+    # With `find(judge=True)` (the agent-facing tool): the first `judge` hits are put to the
+    # decision model, one call each until one is accepted; at least `judge_min` is about the
+    # question, under it is near. Its verdict replaces the one by words.
+    judge: int = 2
+    judge_min: float = 0.5
     session: int = 12  # the caller's latest answers used as seeds of the flow-shape arm
     w_session: float = 0.25
     w_dead_ends: float = 0.25  # the dead-end steps of flows (what was tried, why it failed)
     flow_steps: int = 30  # a flow keeps at most this many steps
     flow_window_s: int = 3600  # with no earlier finding by the caller: how far back to look
     rerun_rows: int = 50  # rows returned per step by `rerun`
-    brief: int = 3  # findings offered in a miss brief
-    brief_overlap: float = 0.5  # a finding sharing fewer of the question's words is left out
+    brief: int = 3  # findings offered in a miss brief (only findings about the question)
 
 
 @dataclass(frozen=True)

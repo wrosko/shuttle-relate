@@ -17,8 +17,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
 
-from shuttle.errors import ProviderError
+from shuttle.errors import ProviderError, ShuttleError
 from shuttle.graph import Ledger, connect
+from shuttle.graph.registry import TemplateStore
 from shuttle.graph.trace import Statement, Traced, watch
 from shuttle.mcp_server import build_server
 from shuttle.pipeline import AskSettings, Graph, open_graph
@@ -151,6 +152,8 @@ class Toolbox:
             # judged: the session stops with that line.
             raise ProviderError(detail.removeprefix("provider: "))
         after = self.spend()
+        if name == "ask" and data and data.get("status") == "answered":
+            data = self._stored_for(data)
         return Step(
             tool=name,
             args=args,
@@ -164,6 +167,21 @@ class Toolbox:
             judgment_usd=after[0] - before[0],
             judgments=after[1] - before[1],
         )
+
+    def _stored_for(self, data: dict[str, Any]) -> dict[str, Any]:
+        """A served answer with what the session needs to show it plainly: the question its
+        stored query was taught for (`stored_for`) and the values it was taught with
+        (`taught_with`, by parameter). Read off the memory outside the step's trace; what the
+        agent was sent is unchanged."""
+        template_id = str(data.get("template_id") or "")
+        if not template_id:
+            return data
+        try:
+            record = TemplateStore(self.memory_conn, read_only=True).get(template_id)
+        except ShuttleError:
+            return data
+        taught = {spec.name: spec.example for spec in record.parameters}
+        return {**data, "stored_for": record.canonical_question, "taught_with": taught}
 
     def change_data(self, write: Callable[[Any], T]) -> T:
         """Apply a change to the data store: close the read-only connection, open the file for

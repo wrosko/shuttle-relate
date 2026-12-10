@@ -135,7 +135,8 @@ uv run shuttle ui --demo        # More, then Findings
 ```
 
 The first `find` returns the churn risk finding on top (it shares under half of the question's
-words; `reached by` lists the arms that found it), with `freshness: supported` and its flow:
+words, so this command marks it near the question, not about it; an agent's `find` asks the
+judge; `reached by` lists the arms that found it), with its flow:
 
 ```text
   flow 0f679b12:
@@ -238,7 +239,10 @@ finding through the fields arm when its words match a field the finding is about
 memory, "quarterly revenue by region" matches `Customer.region` and `Customer.arr` and returns
 the churn risk finding.
 
-Output on the memory store of a pilot run (two findings written by a Haiku agent; shortened):
+Output on the memory store of a pilot run (two findings written by a Haiku agent; shortened).
+It was taken before the words test: `find` from the CLI now marks both findings "near the
+question, not about it by its words"; the agent's `find` asks the judge, which accepted the
+first in one run (p 0.88):
 
 ```text
 $ uv run shuttle find "why did support tickets jump in October" --caller analyst-c
@@ -260,6 +264,57 @@ finding 3608c66e: "At-risk active customers: overdue invoice plus open/pending t
   reached by: fields, questions, text, vector; shares 20% of the question's words
   ...
 ```
+
+## Which findings are about the question
+
+A fused list always has a top hit, so being returned says nothing about being on the question.
+Each hit carries `on_question`. Only those count as `found`; the others are returned under
+`nearby` with their title and how they were reached, not their text, and an agent session says
+"nothing on this question; N on a nearby subject". A hit selected by filters alone is on the
+question by definition.
+
+Two tests, in order (`findings/flow.py`, `on_question` and `_judged`):
+
+1. Words. The question's words (stop words and a final "s" dropped) against the finding's own
+   wording: its title, its question, the questions of the answers it rests on, and its entity
+   names and keys; not its text. A one-word question needs that word; otherwise at least two
+   shared words, and either all but one of the question's words or at least five and 30% of
+   them (`FindingSettings.on_question_words`, `on_question_share`).
+2. A judge, in the agent-facing MCP `find` only. For the first two hits
+   (`FindingSettings.judge`) the decision model is asked whether the finding answers the
+   question (NOUL `finding_fits`, recorded as a decision like every other judgment); p of at
+   least 0.5 (`judge_min`) is on the question, and the verdict replaces the one by words. It
+   stops at the first accepted hit. A finding written for the same question is accepted without
+   a call; a declined answer leaves the verdict by words; a provider error stops judging. The
+   CLI `find` and the miss brief of `ask` use words only (the CLI prints the near ones too,
+   marked).
+
+Measured on 45 pairs from an off-script QA run of `shuttle try` (NTSB, company and retail data):
+a question and a finding `find` returned for it, labelled about the question or not by the
+Claude Code session that made the change (not by a person). They are in
+`tests/test_findings_floor.py`.
+
+| Test | about the question, kept | not about it, kept |
+| --- | --- | --- |
+| hashed embedder cosine (question against title, text and question) | related 0.39 to 0.64 | unrelated up to 0.56: no floor separates them |
+| words | 9 of 9 | 2 of 36 (gliders against a helicopter count; open tickets against the escalated-ticket guess) |
+| judge (`google/gemini-decision-1`, one run, 46 calls, $0.0014) | 10 of 11 (p 0.84 to 0.99) | 0 of 36 (p 0.01 to 0.13) |
+
+The judge's miss, "What share of accidents had substantial damage?" (p 0.30) against a
+conclusion that states the count, passes the words test. The judge's row includes two rewordings
+the words test misses: the company tour's "Where is the overdue money concentrated?" (one shared
+word with its conclusion; p 0.86) and "why did support tickets jump in October" (p 0.88). The
+words thresholds were chosen on the NTSB pairs and benchmark tasks I01 to I05 (follow-on
+question against parent question: 15 of 15 kept, 15 of 195 unrelated kept) and read on the rest
+(company and retail pairs: 3 of 3 and 1 of 15; I06 to I14: 25 of 27 and 18 of 351). The real
+embedder (model2vec) is not installed in the environment where this was measured, so its cosine
+was not measured. Reproduce: `uv run pytest tests/test_findings_floor.py` (words and hashed
+cosine, no model); `SHUTTLE_LIVE=1 uv run pytest tests/test_findings_floor.py -k live -s` (the
+judge, about $0.002).
+
+The judge adds up to two decision calls to an agent's `find` when the words test does not
+settle it. In the live check of this change, a `find` that asked the judge and accepted took
+2.5 to 3.1 s in the session's timeline, against 1.5 to 2.5 s for a `find` with nothing stored.
 
 ## Freshness
 
@@ -374,6 +429,10 @@ ORDER BY at
 ```
 
 ## What was measured
+
+These figures predate the split of `find`'s results into `findings` and `nearby` (see "Which
+findings are about the question"): the benchmark arms read `findings` only, so its "right
+finding returned" counts and costs per follow-on may differ now and were not measured again.
 
 The benchmark is in [`bench/`](../bench/README.md) ("Investigation set and findings"). 14
 investigation tasks on the synthetic company graph, each with 4 to 6 rubric facts (65 in all)

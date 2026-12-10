@@ -696,9 +696,11 @@ class ParameterSpec:
     `role` is "compare" (compared with `owner.property` using `operator`), "limit" or "other".
     `owner` is a label or relationship type. `type` is a schema type name (STRING, INTEGER,
     FLOAT, BOOLEAN, DATE, LOCAL DATETIME, ZONED DATETIME, LIST). `example` is the value the
-    template was approved with. A `fixed` parameter keeps `example` on every use: its value was
-    not in the question the template was written for (a `false` flag, a list of statuses), so it
-    is part of what the template means, not a slot to fill.
+    template was approved with. A `fixed` parameter's value was not in the question the template
+    was written for (a `false` flag, a list of statuses, a code such as AK for "Alaska"): it is
+    the default, not a constant. Served for another question it is checked again
+    (`shuttle.registry.match.fill_parameters`): kept, replaced by a value the data holds, or
+    the template is not served.
     """
 
     name: str
@@ -717,9 +719,14 @@ EVIDENCE_CALLER = "caller"  # the calling agent chose this reading (`resolve`)
 EVIDENCE_CONTRADICTION = "contradiction"  # same template + parameters gave a different result
 EVIDENCE_CORRECTION = "correction"  # a decision the template rests on was corrected
 # a reuse of the template whose result the result check passed (counts towards high trust)
-# or failed (demotes it); neither approves nor contradicts the template by itself
+# or failed for a wording the template was written or taught for (demotes it); neither
+# approves nor contradicts the template by itself
 EVIDENCE_CHECKED = "checked"
 EVIDENCE_CHECK_FAILED = "check_failed"
+# a reuse for another wording whose result the check failed: the match or the values chosen
+# for that wording were wrong, which says nothing against the template on its own questions.
+# Recorded and shown; not counted against the template's trust
+EVIDENCE_REUSE_FAILED = "reuse_failed"
 # teach mode: a calling agent wrote the query, ran it and kept it (`remember`). Its author
 # vouching for it confirms nothing, so "taught" is not positive evidence; "verified" is an
 # independent result check passing on a taught query, and counts like writer agreement.

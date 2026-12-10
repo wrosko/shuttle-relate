@@ -290,7 +290,9 @@ Three runs from fresh clones of `main` (`git clone`, `uv sync`, keys in `.env`,
 
 Across these three runs a question answered from memory took 2.8 to 5.0 s and one worked out
 with a single query 6.6 to 8.8 s; a question answered from a stored conclusion took 3.7 to
-5.3 s and the investigation behind it 12.7 to 15.3 s.
+5.3 s and the investigation behind it 12.7 to 15.3 s. These timings predate the judge in
+`find` (up to two decision calls when its words do not settle whether a stored conclusion is
+about the question); they were not measured again.
 
 Before that, during development, the ten steps were run 11 times. Two runs left the described
 path, and both causes were then changed:

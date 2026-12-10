@@ -210,8 +210,12 @@ def _find(args: argparse.Namespace) -> None:
         return _dump(data)
     if not hits:
         print("no stored finding matches")
-    for item in data["findings"]:
-        for line in finding_lines(item):
+    for hit in hits:  # a person reads them all; the agent's tool lists the near ones short
+        lines = finding_lines(findings.hit_dict(hit))
+        if not hit.on_question:
+            lines.insert(1, "  near the question, not about it by its words (the agent's `find` "
+                            "asks the decision model; this command asks none)")  # fmt: skip
+        for line in lines:
             print(line)
     return None
 

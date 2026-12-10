@@ -79,7 +79,11 @@ def register(commands: Any) -> None:
         help="with --web: go on with the memory and the data copy of the last session",
     )
     command.add_argument(
-        "--budget", type=float, default=1.0, help="stop once the session has spent this (USD)"
+        "--budget",
+        type=float,
+        default=1.0,
+        help="stop once the session has spent this (USD); no model turn or tool call starts "
+        "after that, so only the call running when it is reached can pass it",
     )
     command.add_argument("--as", dest="who", default="", help="the first agent's name")
     command.add_argument("--tour", action="store_true", help="run every suggested step, then exit")
@@ -200,7 +204,7 @@ def _try(
     from shuttle import cli
     from shuttle.graph import live
     from shuttle.providers import build_provider
-    from shuttle.session.shell import Shell
+    from shuttle.session.shell import Shell, usd
     from shuttle.session.toolbox import Toolbox
     from shuttle.session.tours import TOURS
 
@@ -233,7 +237,7 @@ def _try(
         )
         out(
             f"dry run: would {build}open the memory for writing and start the session. The "
-            f"suggested steps cost {TOUR_COST} in all; the session stops at ${args.budget:.2f}. "
+            f"suggested steps cost {TOUR_COST} in all; the session stops at ${usd(args.budget)}. "
             "Nothing was written and no model was called."
         )
         return
@@ -292,7 +296,7 @@ def _try(
         else:
             _loop(shell, read or _reader(), out)
         out("")
-        shell.do_cost()
+        shell.final_cost()
         out(f"The memory is in {memory}. /mcp in a session prints how to use it from Claude Code.")
     finally:
         toolbox.close()
@@ -391,7 +395,7 @@ def _web(
         if session.shell is not None:
             out("")
             session.shell.out = out
-            session.shell.do_cost()
+            session.shell.final_cost()
     finally:
         server.server_close()
         session.close()

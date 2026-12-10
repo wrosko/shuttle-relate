@@ -162,6 +162,10 @@ MATCH (q:Question)-[:GOT]->(a:Answer)-[:FROM_QUERY]->(x:Query)
 WHERE q.graph = $graph AND a.status = 'answered' AND x.template_id IS NOT NULL
   AND ($as_of = '' OR a.at <= $as_of)
   AND NOT EXISTS { MATCH (n:Answer)-[:RECOMPILED_FROM]->(a) WHERE $as_of = '' OR n.at <= $as_of }
+  AND NOT EXISTS {
+    MATCH (q)-[:GOT]->(later:Answer)-[:FROM_QUERY]->(own:Query)
+    WHERE own.template_id IS NULL AND later.at > a.at AND ($as_of = '' OR later.at <= $as_of)
+  }
 OPTIONAL MATCH (a)-[:USED]->(d:Decision)
 WITH q, a, x, collect(d.id) AS decision_ids
 RETURN q.text AS question, x.template_id AS template_id, x.params AS params, decision_ids
@@ -614,7 +618,9 @@ class Ledger:
     ) -> tuple[tuple[str, str, dict[str, Any], tuple[str, ...]], ...]:
         """(question text, template id, parameter values, decision ids it rested on) of every
         answer served from a template on this graph and not since recompiled, oldest first;
-        `as_of` keeps those recorded (and recompiled) by then."""
+        `as_of` keeps those recorded (and recompiled) by then. An answer the same question got
+        a query of its own for afterwards (the caller ran one, or a writer wrote one) is left
+        out: the served one was not taken, so its values are not this wording's to repeat."""
         rows = self._run(_TEMPLATE_USES, graph=graph, as_of=as_of)
         return tuple(
             (r["question"], r["template_id"], json.loads(r["params"]),

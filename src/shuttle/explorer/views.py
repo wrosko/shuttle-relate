@@ -187,7 +187,12 @@ def evidence_sentence(kind: str, by: str, note: str = "") -> str:
     if kind == "checked":
         return "A later reuse passed the result check."
     if kind == "check_failed":
-        return "A later reuse failed the result check."
+        return "A result check on a question it was written or taught for failed."
+    if kind == "reuse_failed":
+        return (
+            "A reuse for another wording failed the result check: that match or its values "
+            f"were wrong, not this query. {note}"
+        ).strip()
     if kind == "contradiction" and by == "schema-drift":
         return f"Demoted after a schema change: {note or 'an element it uses is gone'}."
     if kind == "contradiction":

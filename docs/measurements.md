@@ -30,6 +30,12 @@ Paths below assume `uv run shuttle demo setup` has built `data/company.rl` and
 
 One row per measurement; the sections below give the detail. Each row is one run.
 
+Measured before 2026-12-10, when a stored query's values not stated in its own question (a
+state code, a weather code, a row limit) stopped being served as constants and became a
+choice for the decision model, and a failed result check of a reuse stopped demoting the
+stored query: the registry, teach-mode, NTSB and agent-benchmark figures below (accuracy,
+reuse, decisions and cost per question) predate that change and were not rerun.
+
 | What | Result | n | Reproduce | Caveat |
 | --- | --- | --- | --- | --- |
 | Demo: first asks against repeats | 13 calls, $0.01315, 13.2 s of model time against 3 calls, $0.00023, 1.0 s | 3 question pairs, 1 run | `uv run shuttle demo run` | questions chosen for the demo |

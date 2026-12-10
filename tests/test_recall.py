@@ -182,6 +182,7 @@ def test_correcting_with_a_stored_query_approves_it_and_retires_the_old_one(mem)
     with opened(mem) as (ledger, graph):
         out = recall.correct(ledger, graph, mem.subject, by="lead", new_id=mem.opinion, note="all")
         assert out["answers"] == 4 and out["dry_run"] is False
+        assert out["served"] is True  # the narration says so (QA: it said "will not be served")
     old, new = report_of(mem), report_of(mem, mem.opinion)
     assert old["trust"] == LOW and old["status"] == "proposed"  # no longer served
     (link,) = old["corrected_by"]

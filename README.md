@@ -128,7 +128,7 @@ the query was kept as an unverified example and will not be served.
 
 | In the terminal session | Does |
 | --- | --- |
-| Enter | the next suggested step (`/tour` lists them) |
+| Enter | on an empty line: the next suggested step (`/tour` lists them); a line of only spaces does nothing |
 | `/as NAME` | ask as another agent: a new conversation that shares only the memory |
 | `/why` | the path from the last answer to its stored query, its checks and its fields |
 | `/relate [N]` | the Relate statements the memory ran for step N of the last answer, to read or paste into a Relate shell |
@@ -139,7 +139,9 @@ the query was kept as an unverified example and will not be served.
 
 **Cost.** All ten steps cost $0.012 to $0.014 in every full run made, in the terminal and on
 the page (59 to 66 seconds of waiting);
-one question is $0.001 to $0.004. The session stops at $1.00 (`--budget`). The agent pays for
+one question is $0.001 to $0.004. The session stops at $1.00 (`--budget`): once it has spent
+that, no model turn or tool call starts, so only the one call running when the budget is
+reached can pass it, by what that call costs. The agent pays for
 its own tokens on the Anthropic key; each judgment by the memory costs about $0.0001 on the
 OpenRouter key.
 

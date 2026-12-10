@@ -146,7 +146,7 @@ def used_ids(step: Step, read: Iterable[str], edges: Iterable[Mapping[str, Any]]
         served = str(data.get("template_id") or "") if step.status == "answered" else ""
         return [served] if served else []
     if step.tool == "find":
-        found = data.get("findings") or []
+        found = [*(data.get("findings") or []), *(data.get("nearby") or [])]
         close = [f for f in found if close_finding(f)]
         return sorted({_finding_id(f) for f in close or found} & set(read))
     if step.tool in ("why", "recall"):

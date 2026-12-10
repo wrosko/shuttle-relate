@@ -189,6 +189,7 @@ _ANSWER_AGENT = "MATCH (:Answer {id: $answer_id})-[:ASKED_BY]->(g:Agent) RETURN 
 _TAUGHT = """
 MATCH (t:Template) WHERE t.graph = $graph AND t.proposed_by STARTS WITH 'agent:'
 OPTIONAL MATCH (x:Query)-[:INSTANCE_OF]->(t)
+WHERE NOT EXISTS { MATCH (x)<-[:FROM_QUERY]-(:Answer)-[:RECOMPILED_FROM]->(:Answer) }
 WITH t, count(x) AS served
 RETURN t.id AS id, t.canonical AS question, t.proposed_by AS taught_by, served,
        COUNT { (:Question)-[:PHRASING_OF]->(t) } AS phrasings
@@ -442,5 +443,6 @@ def touched(conn: Connection, query_id: str) -> tuple[str, ...]:
 
 def taught(conn: Connection, graph: str) -> tuple[dict[str, Any], ...]:
     """The stored queries agents taught, with who taught each, how often it was served since
-    and how many wordings lead to it."""
+    (answers recomputed after a correction are not served, and not counted) and how many
+    wordings lead to it."""
     return tuple(dict(r) for r in _run(conn, _TAUGHT, {"graph": graph}))

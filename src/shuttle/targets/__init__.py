@@ -15,6 +15,7 @@ from typing import Any
 from shuttle.contracts import CompiledQuery, QueryRows, ReadOnlyCheck
 from shuttle.errors import ConfigError, UnsupportedTargetError
 from shuttle.graph import store as relate_store
+from shuttle.graph.values import aliased_values as relate_aliased
 from shuttle.graph.values import stored_values as relate_values
 from shuttle.targets.base import Target
 from shuttle.targets.relate import RelateTarget
@@ -56,11 +57,17 @@ def check_read_only(
 
 def stored_values(
     handle: Any, kind: str, owner: str, property: str, question: str,
-    terms: tuple[str, ...] = (), *, limit: int = 8,
+    terms: tuple[str, ...] = (), *, limit: int = 8, aliases: bool = False,
 ) -> tuple[Any, ...]:  # fmt: skip
-    """Stored values of one property (or column) that a question may refer to."""
+    """Stored values of one property (or column) that a question may refer to. With
+    `aliases`, a Relate store also offers, after them, the values of nodes whose other text
+    field the question names (`shuttle.graph.values.aliased_values`)."""
     if isinstance(handle, relate_store.Connection):
-        return relate_values(handle, kind, owner, property, question, terms, limit=limit)
+        found = relate_values(handle, kind, owner, property, question, terms, limit=limit)
+        if not aliases:
+            return found
+        named = relate_aliased(handle, kind, owner, property, question)
+        return tuple(dict.fromkeys((*found, *named)))
     return handle.values(owner, property, question, terms, limit=limit, kind=kind)
 
 

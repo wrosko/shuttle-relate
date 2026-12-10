@@ -460,6 +460,17 @@ def test_a_correction_lists_who_got_which_answer():
     )
     assert 'not recomputed: "And SMB?" (no stored value for $p1)' in detail
     assert any("a stored conclusion rests on it" in line for line in detail)
+    assert not any("served from now on" in line for line in detail)
+    data["corrected"] = {"answers": 2, "served": True, "by": "you"}
+    _did, _outcome, detail = narrate.step_lines(Step("recall", {"correct_with": "t2"}, data))
+    assert "the correcting query is served from now on: you approved it" in " ".join(detail)
+
+
+def test_a_check_that_passed_but_did_not_make_the_query_served_says_why():
+    detail = "the result check passed (p=0.81), but it is still not served: correction by you"
+    step = Step("remember", {}, {"verified": 0.81, "served": False, "detail": detail})
+    did, outcome, lines = narrate.step_lines(step)
+    assert outcome == "kept, but it will not be served" and "correction by you" in lines[-1]
     looked = narrate.step_lines(
         Step("recall", {}, {"served": [{"agents": ["a"], "question": "q"}]})
     )
@@ -685,7 +696,7 @@ def test_the_session_stops_asking_at_its_budget(toolbox):
     shell.handle(FILES)
     assert shell.spent_usd == pytest.approx(1.2)
     shell.handle(PARAPHRASE)
-    assert printed[-1].startswith("This session has spent $1.20, its limit (--budget 1.00)")
+    assert printed[-1].startswith("This session has spent $1.2000 of its $1.00 budget")
     assert len(shell.exchanges) == 1
 
 
@@ -1958,3 +1969,234 @@ def test_unwrapped_narration_is_one_line_per_paragraph_and_ends_with_the_block()
     with narrate.unwrapped():
         assert len(narrate.wrap(long.strip())) == 1
     assert len(narrate.wrap(long.strip())) > 1
+
+
+# ------------------------------------------------------------------------------- QA fixes
+
+
+def test_a_line_of_spaces_runs_nothing_and_a_step_says_nothing_false_about_the_memory(toolbox):
+    """D5: only an empty line runs the next step; a step written for an empty memory says the
+    memory is empty only when it is."""
+    tour = Tour(
+        "commits",
+        "a test",
+        (
+            TourStep("ask", FILES, "agent-a", "The memory is empty, so the agent works it out."),
+            TourStep("ask", FILES, "agent-c", "The memory is empty. The agent has to find it."),
+        ),
+    )
+    agent = Agent(*teach_files(), [use("ask", question=FILES)], [say("Two files.")])
+    shell, printed = shell_for(toolbox, agent, tour=tour)
+    shell.handle("/as k-6")
+    assert shell.handle("   ") and shell.handle(" \t \n")
+    assert printed[-1].startswith("A line of only spaces does nothing. Enter on an empty line")
+    assert shell.next_step == 0 and agent.seen == [] and shell.who == "k-6"
+    assert not any(line.startswith("step ") for line in printed)
+
+    shell.handle("\n")  # a piped empty line is Enter
+    assert "step 1 of 2: The memory is empty, so the agent works it out." in printed
+    del printed[:]
+    shell.handle("")
+    text = "\n".join(printed)
+    assert "memory is empty" not in text.lower()
+    assert "step 2 of 2: This step was written for an empty memory, but this one already holds" in (
+        " ".join(text.split())
+    )
+    assert "1 stored query and 0 conclusions" in " ".join(text.split())
+    # the shipped tours' claims about an empty memory are all of the form the session checks
+    from shuttle.session.shell import EMPTY_CLAIM
+
+    claims = [s.look_for for tour in TOURS.values() for s in tour.steps if "empty" in s.look_for]
+    assert claims and all(EMPTY_CLAIM.search(claim) for claim in claims)
+
+
+INVOICES = "How many overdue invoices does each customer have?"
+INVOICES_QUERY = (
+    "MATCH (c:Customer)-[:HAS_SUBSCRIPTION]->(:Subscription)-[:HAS_INVOICE]->"
+    "(i:Invoice {status: 'overdue'}) RETURN c.name AS customer, count(i) AS overdue_invoices "
+    "ORDER BY customer"
+)
+PAID = "How many paid invoices does each customer have?"
+
+
+def pick_paid(state, question):
+    """`decide`, except that a value to fill is 'paid' when that is offered."""
+    if question.id.startswith("param-"):
+        for option in question.options:
+            if option.id == "paid":
+                return option.id
+    return decide(state, question)
+
+
+def test_a_stored_query_run_with_another_value_quotes_its_question_and_relabels_columns(tmp_path):
+    """D6: served with $p1 = paid, a query taught for overdue invoices is named by the question
+    it was taught for, with the value it ran with, and its columns are not shown under the
+    taught value's name; the page gets the same."""
+    from shuttle.session import web
+
+    path = tmp_path / "billing.rl"
+    conn = relate.connect(database=str(path))
+    for statement in BILLING:
+        conn.execute(statement)
+    conn.close()
+    box = Toolbox(path, tmp_path / "memory.rl", lambda ledger: FakeProvider(pick_paid))
+    try:
+        agent = Agent(
+            [use("ask", question=INVOICES)],
+            [use("run", query=INVOICES_QUERY, question=INVOICES)],
+            lambda m: [use("remember", answer_id=result_of(m)["answer_id"])],
+            [say("Acme 2, Birch 1.")],
+            [use("ask", question=PAID)],
+            [say("Birch 1.")],
+        )
+        shell, printed = shell_for(box, agent)
+        shell.handle(INVOICES)
+        shell.handle("/as agent-b")
+        del printed[:]
+        shell.handle(PAID)
+        served = shell.exchanges[1].steps[0]
+        assert served.data["params"] == {"p1": "paid"} and shell.exchanges[1].source == FROM_MEMORY
+        text = " ".join(" ".join(printed).split())
+        assert f'The stored query for "{INVOICES}", run with $p1 = paid' in text
+        assert f'"{PAID}"' not in text  # the taught question is never rewritten
+        header = next(line.strip() for line in printed if line.strip().startswith("customer"))
+        assert header.split() == ["customer", "paid_invoices"]
+        assert "paid_invoices is overdue_invoices in the stored query" in text
+        assert "taught with $p1 = overdue" in text
+        assert "AS overdue_invoices" in text  # the stored query itself is shown as stored
+        # /correct names the question the stored query was taught for
+        assert shell._stored_query(shell.exchanges[1])[1] == INVOICES
+
+        event = web.step_event(1, served)
+        assert event["columns"] == ["customer", "paid_invoices"]
+        assert event["rows"] == [["Birch", "1"]]
+        lines = " ".join(event["lines"])
+        assert f'The stored query for "{INVOICES}", run with $p1 = paid' in lines
+        assert "paid_invoices is overdue_invoices" in lines
+    finally:
+        box.close()
+
+    # the same values as taught: the line and the columns are as they were
+    same = {"stored_for": "Q?", "taught_with": {"p1": 2022}, "params": {"p1": 2022.0}}
+    assert narrate.stored_line(same | {"reading": 'The stored query for "Q?"'}) == [
+        'The stored query for "Q?"'
+    ]
+    assert narrate.served_columns(same | {"columns": ["n"]}) == (["n"], [])
+    # a changed value no column names: the names stay, and the note says whose they are
+    other = {"stored_for": "Q?", "taught_with": {"p": "high"}, "params": {"p": "low"}}
+    columns, note = narrate.served_columns(other | {"columns": ["avg_minutes"]})
+    assert columns == ["avg_minutes"]
+    assert " ".join(note) == (
+        "the column names are the stored query's own, from when it was taught with $p = high"
+    )
+
+
+def test_memory_counts_only_answers_served_to_agents_not_recomputed_ones(billing):
+    """D9: answers recorded by a recompute after a correction are not 'answered from memory'."""
+    from shuttle.graph import teach as memory
+
+    segment = OVERDUE.replace("RETURN", "WHERE c.segment IS NOT NULL RETURN")
+    q = "What do enterprise accounts owe?"
+    agent = Agent(
+        [use("ask", question=q)],
+        [use("run", query=OVERDUE, question=q)],
+        lambda m: [use("remember", answer_id=result_of(m)["answer_id"])],
+        [say("600 in all.")],
+        [use("ask", question="How much do enterprise accounts owe us?")],
+        [say("600.")],
+        [use("run", query=segment, question=q)],
+        lambda m: [use("remember", answer_id=result_of(m)["answer_id"])],
+        lambda m: [
+            use(
+                "recall",
+                template_id=shell.exchanges[1].template_id,
+                correct_with=result_of(m)["template_id"],
+                recompute=True,
+            )
+        ],
+        [say("Corrected; two answers recomputed.")],
+    )
+    shell, printed = shell_for(billing, agent)
+    shell.handle(q)
+    shell.handle("/as ops-agent")
+    shell.handle("How much do enterprise accounts owe us?")
+    shell.handle("/correct enterprise means the customer segment")
+    assert any("2 recomputed" in line for line in printed)
+    held = {query["corrected_by"] and "old" or "new": query for query in live.summary(
+        billing.ledger.conn
+    )["queries"]}  # fmt: skip
+    assert held["old"]["answers"] == 1 and held["old"]["agents"] == ["ops-agent"]
+    assert held["new"]["answers"] == 0 and held["new"]["agents"] == []
+    del printed[:]
+    shell.handle("/memory")
+    text = " ".join(" ".join(printed).split())
+    assert "served; answered 0 times from memory" in text
+    assert "corrected, no longer served; answered 1 time from memory to ops-agent" in text
+    served = {row["id"]: row["served"] for row in memory.taught(billing.ledger.conn, "billing")}
+    assert served[held["new"]["id"]] == 0 and served[held["old"]["id"]] == 1
+
+
+def test_cost_then_end_of_input_says_the_spend_once(commits_path, tmp_path, monkeypatch):
+    """D11a: /cost, then the end of piped input, prints the spend line once; spend after the
+    last /cost is still said at the end."""
+    monkeypatch.setenv("SHUTTLE_ENV_FILE", "/dev/null")
+    parsed = cli_try_args(args_for(tmp_path))
+
+    def session(lines, agent):
+        printed, typed = [], iter(lines)
+
+        def read(prompt):
+            line = next(typed, None)
+            if line is None:
+                raise EOFError
+            return line
+
+        cli_try._try(
+            parsed,
+            client=agent,
+            provider_for=lambda ledger: FakeProvider(decide),
+            read=read,
+            out=printed.append,
+        )
+        return [line for line in printed if " questions: $" in line or " question: $" in line]
+
+    assert len(session(["/cost"], Agent())) == 1
+    assert len(session(["/cost", "/quit"], Agent())) == 1
+    spent = session(["/cost", FILES], Agent(*teach_files()))
+    assert [line.split(":")[0] for line in spent] == ["0 questions", "1 question"]
+
+
+def test_a_small_budget_is_shown_as_it_is_and_no_call_starts_once_it_is_spent(toolbox):
+    """D11b and c: a budget of $0.004 is not shown as $0.00; once a model turn has spent the
+    budget, the tool calls it asked for are not started and no further turn is."""
+    from shuttle.session.shell import usd
+
+    assert [usd(x) for x in (0.004, 1.0, 0.5, 0.25, 0.0001, 12.3456)] == [
+        "0.004", "1.00", "0.50", "0.25", "0.0001", "12.3456"
+    ]  # fmt: skip
+    agent = Agent(
+        [use("ask", question=FILES), use("find", question=FILES)],
+        [say("never reached")],
+        cost=0.006,
+    )
+    shell, printed = shell_for(toolbox, agent, budget_usd=0.004)
+    shell.handle("/cost")
+    assert printed[-1].endswith("the session stops at $0.004")
+    shell.handle(FILES)
+    exchange = shell.exchanges[0]
+    assert len(agent.seen) == 1  # no second turn
+    assert [s.error for s in exchange.steps] == [True, True]
+    assert all("spending limit is reached" in s.text for s in exchange.steps)
+    assert exchange.judgment_usd == 0 and shell.spent_usd == pytest.approx(0.006)
+    assert exchange.failure == "the session's spending limit is reached"
+    shell.handle("/cost")
+    assert printed[-1].endswith("the budget is $0.004, passed by $0.0020 by the call that was "
+                                "running when it was reached")  # fmt: skip
+    shell.handle(PARAPHRASE)
+    assert printed[-1].startswith("This session has spent $0.0060 of its $0.004 budget")
+    assert len(shell.exchanges) == 1
+
+
+def test_try_dry_run_shows_a_small_budget_as_it_is(commits_path, tmp_path, capsys):
+    assert main(args_for(tmp_path, "--dry-run", "--budget", "0.004")) == 0
+    assert "the session stops at $0.004." in capsys.readouterr().out

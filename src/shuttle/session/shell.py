@@ -1,14 +1,21 @@
 """The interactive session of `shuttle try`.
 
 A line is a question for the current agent, a command (`/why`, `/relate`, `/memory`,
-`/change`, `/correct`, `/as`, ...) or, when empty, the next suggested step. Every question is
-a new conversation with the model: what carries over is only what is in the memory file.
-`Shell` does no terminal work itself; it prints through `out`, so tests drive it directly.
+`/change`, `/correct`, `/as`, ...) or, when empty, the next suggested step. A line of only
+spaces does nothing: running a step costs money and changes the agent, so it takes a plain
+Enter. Every question is a new conversation with the model: what carries over is only what is
+in the memory file. `Shell` does no terminal work itself; it prints through `out`, so tests
+drive it directly.
+
+The budget: a model turn or a tool call is started only while the session has spent less than
+`budget_usd`. Spend passes the budget only by what the one call that crossed it cost: one turn
+of the agent, or the memory's judgments inside one tool call.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -23,16 +30,29 @@ from shuttle.session.prompts import CORRECTION, EARLIER
 from shuttle.session.toolbox import Toolbox
 from shuttle.session.tours import CHANGES
 
-HELP = """Type a question, or press Enter for the next suggested step.
+HELP = """Type a question, or press Enter on an empty line for the next suggested step.
   /as NAME        ask as another agent (a new conversation that shares only the memory)
   /why            the path from the last answer to the stored query, its checks and its fields
   /relate [N]     the Relate statements behind step N of the last answer (default: the richest)
   /memory         what the memory holds now
   /correct TEXT   say what is wrong with the stored query behind the last answer
   /change [CYPHER]  change the working copy of the data (no argument: the prepared change)
-  /tour           the suggested steps        /cost   what this session has spent
+  /tour           the suggested steps        /cost   what this session has spent and its budget
   /mcp            how to use this same memory from Claude Code or another MCP client
   /quit"""
+
+SPACES = "A line of only spaces does nothing. Enter on an empty line runs the next suggested step."
+# A suggested step's text that says the memory is empty: true only on an empty memory.
+EMPTY_CLAIM = re.compile(r"\bmemory is (?:still )?empty\b", re.I)
+OVER_BUDGET = "Error: not run: the session's spending limit is reached"
+
+
+def usd(amount: float) -> str:
+    """Dollars with as many decimals as the amount needs (at least two, at most six): a budget
+    of $0.004 is not shown as $0.00."""
+    text = f"{amount:.6f}".rstrip("0")
+    whole, _, cents = text.partition(".")
+    return f"{whole}.{cents.ljust(2, '0')}"
 
 
 class Shell:
@@ -61,14 +81,19 @@ class Shell:
         self.next_step = 0
         self.steps: list[Step] = []  # of the last answer or command, for /relate
         self.worked_out: dict[str, float] = {}  # stored query id -> seconds it took to work out
+        self._under_way: Exchange | None = None  # the exchange under way, for the budget
+        self._cost_shown: tuple[int, float] | None = None  # (questions, spent) at the last /cost
 
     # ------------------------------------------------------------------ input
 
     def handle(self, line: str) -> bool:
         """Act on one line. False when the session should end."""
-        line = line.strip()
-        if not line:
+        if not line.strip():
+            if line.strip("\r\n"):  # spaces or tabs, typed: not the Enter that runs a step
+                self.out(SPACES)
+                return True
             return self.advance()
+        line = line.strip()
         if not line.startswith("/"):
             self.ask(self.who, line, follow_up=True)
             return True
@@ -96,7 +121,7 @@ class Shell:
         self.next_step += 1
         self.out("")
         for line in narrate.wrap(
-            f"step {self.next_step} of {len(steps)}: {step.look_for}", narrate.WIDTH, "  "
+            f"step {self.next_step} of {len(steps)}: {self.step_intro(step)}", narrate.WIDTH, "  "
         ):
             self.out(line)
         try:
@@ -104,6 +129,22 @@ class Shell:
         except ShuttleError as error:
             self.out(f"shuttle: {error}")
         return True
+
+    def step_intro(self, step: TourStep) -> str:
+        """What a suggested step shows. A step written for an empty memory says so; that is
+        said only when the memory is in fact empty."""
+        if not EMPTY_CLAIM.search(step.look_for):
+            return step.look_for
+        held = live.summary(self.toolbox.ledger.conn)
+        queries, findings = len(held["queries"]), len(held["findings"])
+        if not queries and not findings:
+            return step.look_for
+        return (
+            "This step was written for an empty memory, but this one already holds "
+            f"{narrate._count(queries, 'stored query', 'stored queries')} and "
+            f"{narrate._count(findings, 'conclusion')}, so the answer may come from memory "
+            "instead of being worked out."
+        )
 
     def run_step(self, step: TourStep) -> None:
         if step.kind == "ask":
@@ -119,8 +160,8 @@ class Shell:
     def ask(self, who: str, question: str, *, message: str = "", follow_up: bool = False) -> None:
         if self.spent_usd >= self.budget_usd:
             self.out(
-                f"This session has spent ${self.spent_usd:.2f}, its limit "
-                f"(--budget {self.budget_usd:.2f}). Start it again to go on."
+                f"This session has spent ${self.spent_usd:.4f} of its ${usd(self.budget_usd)} "
+                f"budget (--budget {usd(self.budget_usd)}). Start it again to go on."
             )
             return
         earlier = self.exchanges[-1] if self.exchanges else None
@@ -131,17 +172,19 @@ class Shell:
         try:
             exchange = run_exchange(
                 self.client,
-                self.toolbox,
+                _Metered(self),
                 who,
                 question,
                 message=message,
                 on_event=self._show,
-                budget_left=lambda e: self.budget_usd - self.spent_usd - e.cost_usd,
+                budget_left=self._budget_left,
                 system=self.system,
             )
         except ShuttleError:
             self.out("")
             raise
+        finally:
+            self._under_way = None
         self.exchanges.append(exchange)
         self.spent_usd += exchange.cost_usd
         taught = exchange.last("remember", "remembered")
@@ -151,6 +194,16 @@ class Shell:
         if exchange.source == FROM_MEMORY:
             before = self.worked_out.get(exchange.template_id)
         self.show_closing(exchange, before)
+
+    def _budget_left(self, exchange: Exchange) -> float:
+        """Dollars left before the next model turn, given the exchange so far."""
+        self._under_way = exchange
+        return self.budget_usd - self.spent_usd - exchange.cost_usd
+
+    def budget_reached(self) -> bool:
+        """Whether the session has spent its budget, the question under way included."""
+        under_way = self._under_way.cost_usd if self._under_way is not None else 0.0
+        return self.spent_usd + under_way >= self.budget_usd
 
     # ------------------------------------------------------------------ showing
     # What a session prints. `shuttle try --web` overrides these to send the same things to a
@@ -254,11 +307,24 @@ class Shell:
         agent = sum(e.agent_usd for e in self.exchanges)
         judged = sum(e.judgment_usd for e in self.exchanges)
         n = len(self.exchanges)
+        over = self.spent_usd - self.budget_usd
+        limit = (
+            f"the budget is ${usd(self.budget_usd)}, passed by ${over:.4f} by the call that "
+            "was running when it was reached"
+            if over > 0
+            else f"the session stops at ${usd(self.budget_usd)}"
+        )
         self.out(
             f"{n} question{'' if n == 1 else 's'}: ${self.spent_usd:.4f} "
             f"(agent ${agent:.4f} on {self.client.model}, memory judgments ${judged:.4f}); "
-            f"the session stops at ${self.budget_usd:.2f}"
+            f"{limit}"
         )
+        self._cost_shown = (n, self.spent_usd)
+
+    def final_cost(self) -> None:
+        """The spend line at the end of a session, unless /cost just said the same."""
+        if self._cost_shown != (len(self.exchanges), self.spent_usd):
+            self.do_cost()
 
     def do_why(self, _: str = "") -> None:
         last = self._last_answered()
@@ -376,8 +442,10 @@ class Shell:
         """The text of the stored query behind an exchange and the question it was stored for."""
         served = exchange.last("ask", "answered")
         if served and served.data and served.data.get("template_id") == exchange.template_id:
-            reading = str(served.data.get("reading", ""))
-            stored_for = reading.split('"')[1] if reading.count('"') >= 2 else exchange.question
+            stored_for = str(served.data.get("stored_for") or "")
+            if not stored_for:  # the reading quotes the question, with today's values in it
+                reading = str(served.data.get("reading", ""))
+                stored_for = reading.split('"')[1] if reading.count('"') >= 2 else exchange.question
             return str(served.data.get("query", "")), stored_for
         taught = exchange.last("remember", "remembered")
         for step in exchange.steps:
@@ -388,3 +456,17 @@ class Shell:
             ):
                 return " ".join(str(step.args.get("query", "")).split()), exchange.question
         return "", exchange.question
+
+
+class _Metered:
+    """The toolbox as the agent loop sees it: a tool call is not started once the session has
+    spent its budget (a model turn may have crossed it), so it comes back as an error step."""
+
+    def __init__(self, shell: Shell):
+        self.shell = shell
+        self.tools = shell.toolbox.tools
+
+    def call(self, name: str, args: dict[str, Any], who: str = "", since: float = 0.0) -> Step:
+        if self.shell.budget_reached():
+            return Step(name, dict(args), None, OVER_BUDGET, True)
+        return self.shell.toolbox.call(name, args, who, since)

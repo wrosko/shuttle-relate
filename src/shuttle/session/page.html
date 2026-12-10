@@ -338,6 +338,8 @@ const sv = (tag, attrs, text) => {
   return node;
 };
 const money = (x) => "$" + Number(x || 0).toFixed(4);
+// a budget with the decimals it needs (as the terminal's /cost): $0.004 is not $0.00
+const budgetMoney = (x) => { const [w, c = ""] = Number(x || 0).toFixed(6).replace(/0+$/, "").split("."); return "$" + w + "." + c.padEnd(2, "0"); };
 const secs = (x) => Number(x).toFixed(1) + " s";
 const plural = (n, one, many) => n + " " + (n === 1 ? one : (many || one + "s"));
 const clip = (text, n) => { text = String(text || ""); return text.length > n ? text.slice(0, n - 1) + "…" : text; };
@@ -1252,7 +1254,7 @@ function render(first) {
     return;
   }
   if (first) renderOnce();
-  $("spend").replaceChildren(el("b", "num", money(S.spent)), document.createTextNode(" spent · " + plural(S.questions || 0, "question") + " · stops at $" + Number(S.budget || 0).toFixed(2)));
+  $("spend").replaceChildren(el("b", "num", money(S.spent)), document.createTextNode(" spent · " + plural(S.questions || 0, "question") + " · stops at " + budgetMoney(S.budget)));
   $("spend").title = "Agent: " + S.model + ". Memory judgments: " + S.decide_model + ".";
   if (!S.busy && !playing) runningStep = null;
   // Rebuild the controls only when something changed: a button replaced under the pointer loses its click.

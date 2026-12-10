@@ -15,7 +15,14 @@ from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from shuttle.graph.trace import Statement, headline
-from shuttle.session.model import FROM_FINDING, FROM_MEMORY, WORKED_OUT, Exchange, Step
+from shuttle.session.model import (
+    FROM_FINDING,
+    FROM_MEMORY,
+    REFUSED,
+    WORKED_OUT,
+    Exchange,
+    Step,
+)
 
 WIDTH = 96
 INDENT = " " * 9
@@ -141,9 +148,13 @@ def relate_note(statements: Sequence[Statement]) -> str:
 
 
 def close_finding(finding: Mapping[str, Any]) -> bool:
-    """Whether `find` matched a stored conclusion on the question itself: through a question it
-    was written for, or because it shares most of this question's words. Anything else came
-    back through a field or a looser text match, and is shown in one line."""
+    """Whether `find` matched a stored conclusion on the question itself. `find` says so
+    (`on_question`, an absolute floor on the words the finding is stated in); a result recorded
+    before it did is judged as it was then: through a question it was written for, or because
+    it shares most of this question's words. Anything else came back through a field or a
+    looser text match, and is shown in one line."""
+    if isinstance(finding.get("on_question"), bool):
+        return bool(finding["on_question"])
     overlap = finding.get("word_overlap")
     return "questions" in (finding.get("matched") or ()) or (
         isinstance(overlap, (int, float)) and overlap >= 0.5
@@ -158,6 +169,10 @@ def finding_lines(finding: Mapping[str, Any], full: bool = True) -> list[str]:
     out = wrap(f'"{finding.get("title", "")}", written by {by}')
     if full:
         out += wrap(tidy(str(finding.get("text", ""))))
+        if isinstance(finding.get("judged"), (int, float)):
+            out += wrap(
+                f"the memory's judge put p={finding['judged']:.2f} on it answering this question"
+            )
     status = str(fresh.get("status", ""))
     if status:
         detail = f" ({fresh['detail']})" if fresh.get("detail") else ""
@@ -186,21 +201,25 @@ def step_lines(step: Step) -> tuple[str, str, list[str]]:
     """(what the agent did, what came back, detail lines) for one tool call."""
     data = step.data or {}
     if step.error:
-        return (TOOL_DID.get(step.tool, f"called {step.tool}"), "failed", wrap(step.text))
+        if step.tool == "note":
+            said = plain_error(step).removeprefix("Error: ").removeprefix("not kept: ")
+            return ("tried to store its conclusion", "not kept", wrap(said))
+        return (TOOL_DID.get(step.tool, f"called {step.tool}"), "failed", wrap(plain_error(step)))
     did = TOOL_DID.get(step.tool, f"called {step.tool}")
     detail: list[str] = []
     if step.tool == "ask":
         return _ask(data)
     if step.tool == "find":
         found = data.get("findings") or []
-        if not found:
-            return (did, "none stored on this", [])
         close = [f for f in found if close_finding(f)]
-        for finding in (close or found)[:2]:
+        near = [f for f in found if not close_finding(f)] + list(data.get("nearby") or [])
+        if not close and not near:
+            return (did, "none stored on this", [])
+        for finding in (close or near)[:2]:
             detail += finding_lines(finding, full=bool(close))
         if close:
             return (did, f"found {len(close)}", detail)
-        return (did, f"nothing on this question; {len(found)} on a nearby subject", detail)
+        return (did, f"nothing on this question; {len(near)} on a nearby subject", detail)
     if step.tool == "run":
         if data.get("status") != "ran":
             reason = f"{data.get('reason', '')}: {data.get('detail', '')}".strip(": ")
@@ -217,6 +236,11 @@ def step_lines(step: Step) -> tuple[str, str, list[str]]:
         )
         if data.get("served"):
             return (did, "kept: the next agent that asks this gets it from memory", wrap(check))
+        passed = isinstance(verified, (int, float)) and data.get("detail", "").startswith(
+            "the result check passed"
+        )
+        if passed:  # the check passed, yet other evidence keeps it unserved: say which
+            return (did, "kept, but it will not be served", wrap(str(data["detail"])))
         return (did, "kept as an unverified example; it will not be served", wrap(check))
     if step.tool == "note":
         steps = (data.get("flow") or {}).get("steps") or []
@@ -241,6 +265,19 @@ def step_lines(step: Step) -> tuple[str, str, list[str]]:
     return (did, str(data.get("status", "done")), [])
 
 
+_TOOL_ERROR = re.compile(r"Error executing tool \w+:\s*")
+_ID_NOTE = re.compile(r"\s*\((?:answer|finding|template|plan|query)?\s*[0-9a-f]{6,}\)")
+_ID = re.compile(r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{8,}\b")
+
+
+def plain_error(step: Step) -> str:
+    """What went wrong in a failed tool call, for the screen: the tool's message without the
+    MCP wrapping and without internal ids (the agent's tool result keeps them)."""
+    text = _TOOL_ERROR.sub("", " ".join(step.text.split()))
+    text = _ID.sub("…", _ID_NOTE.sub("", text))
+    return text or "the tool failed"
+
+
 TOOL_DID = {
     "ask": "asked the memory for a stored query",
     "find": "asked the memory for a stored conclusion",
@@ -253,12 +290,75 @@ TOOL_DID = {
 }
 
 
+def changed_values(data: Mapping[str, Any]) -> list[tuple[str, Any, Any]]:
+    """(parameter, value it was taught with, value used now) for each parameter of a served
+    stored query that ran with another value than the one it was taught with."""
+    taught = data.get("taught_with") or {}
+    out = []
+    for name, now in (data.get("params") or {}).items():
+        if name in taught and not (taught[name] == now or value(taught[name]) == value(now)):
+            out.append((name, taught[name], now))
+    return out
+
+
+def stored_line(data: Mapping[str, Any]) -> list[str]:
+    """Which stored query answered, by the question it was taught for, and the values it ran
+    with now when they differ. The question is quoted as it was taught, never rewritten."""
+    stored_for = data.get("stored_for")
+    reading = str(data.get("reading") or "")
+    if not stored_for:
+        return wrap(reading)
+    line = f'The stored query for "{stored_for}"'
+    changed = changed_values(data)
+    if changed:
+        line += ", run with " + ", ".join(f"${name} = {value(now)}" for name, _, now in changed)
+    out = wrap(line)
+    if reading and 'stored query for "' not in reading:  # a writer's own sentence
+        out += wrap(reading)
+    return out
+
+
+def _token(v: Any) -> str:
+    return re.sub(r"\W+", "_", value(v)).strip("_")
+
+
+def served_columns(data: Mapping[str, Any]) -> tuple[list[str], list[str]]:
+    """The column names to show for a served answer, and a note on them. A stored query that
+    ran with another value than it was taught with keeps the column names chosen for the
+    taught one: a name that holds the taught value gets the value used now, and the note says
+    the names are the stored query's own."""
+    columns = [str(c) for c in data.get("columns") or []]
+    changed = changed_values(data)
+    if not changed:
+        return columns, []
+    shown, renamed = [], []
+    for column in columns:
+        new = column
+        for _, old, now in changed:
+            was, put = _token(old), _token(now)
+            if isinstance(old, str) and isinstance(now, str) and was and put:
+                pattern = rf"(?<![A-Za-z0-9]){re.escape(was)}(?![A-Za-z0-9])"
+                new = re.sub(pattern, lambda _m, v=put: v, new, flags=re.I)
+        shown.append(new)
+        if new != column:
+            renamed.append(f"{new} is {column}")
+    taught = ", ".join(f"${name} = {value(old)}" for name, old, _ in changed)
+    if renamed:
+        note = (
+            f"column names for the values used now ({'; '.join(renamed)} in the stored query, "
+            f"which was taught with {taught})"
+        )
+    else:
+        note = f"the column names are the stored query's own, from when it was taught with {taught}"
+    return shown, wrap(note)
+
+
 def _ask(data: Mapping[str, Any]) -> tuple[str, str, list[str]]:
     did = TOOL_DID["ask"]
     status = data.get("status")
     if status == "answered":
         reasons = data.get("trust_reasons") or []
-        detail = wrap(f"{data.get('reading', '')}")
+        detail = stored_line(data)
         if reasons:
             why = str(reasons[0]).replace("agent:", "")
             if "to the same query returned something else" in why:
@@ -269,7 +369,8 @@ def _ask(data: Mapping[str, Any]) -> tuple[str, str, list[str]]:
                 )
             detail += wrap(f"trust {data.get('trust', '')}: {why}")
         detail += query_lines(data.get("query", ""), data.get("params"))
-        detail += _rows(data)
+        columns, notes = served_columns(data)
+        detail += notes + table(columns, data.get("rows") or [])
         for note in data.get("blind_spots") or []:
             detail += wrap(f"note from the memory: {note.get('note', '')}")
         rows = len(data.get("rows") or [])
@@ -313,6 +414,12 @@ def _recall(data: Mapping[str, Any], corrected: bool) -> tuple[str, str, list[st
     done = recompute.get("recomputed") or []
     marked = (data.get("corrected") or {}).get("answers", len(served))
     outcome = f"{_count(int(marked), 'answer')} marked, {len(done)} recomputed, none deleted"
+    correction = data.get("corrected") or {}
+    if correction.get("served"):  # approved by whoever corrected, whatever a check said before
+        detail += wrap(
+            f"the correcting query is served from now on: {correction.get('by') or 'a person'} "
+            "approved it by making the correction"
+        )
     for answer in done:
         who = ", ".join(answer.get("agents") or ["nobody recorded"])
         filled = ", ".join(f"{f.get('field')} = {value(f.get('value'))}" for f in answer["filled"])
@@ -354,6 +461,8 @@ def closing(exchange: Exchange, worked_out_s: float | None = None) -> str:
         )
     elif source == FROM_FINDING:
         parts.append("answered from a stored conclusion")
+    elif source == REFUSED:
+        parts.append("not answered from the data: the memory judged it cannot answer this")
     elif source == WORKED_OUT:
         parts.append("worked out now")
     parts.append(f"{exchange.seconds:.1f} s")

@@ -12,6 +12,9 @@ FROM_MEMORY = "from memory"
 FROM_FINDING = "from a stored conclusion"
 WORKED_OUT = "worked out now"
 NOT_ANSWERED = "not answered"
+# The agent answered, but on nothing from the data or the memory: `ask` refused (the schema
+# does not hold it), no query of its own ran and no stored conclusion was about the question.
+REFUSED = "refused"
 
 
 @dataclass(frozen=True)
@@ -63,7 +66,9 @@ class Exchange:
 
     @property
     def source(self) -> str:
-        """Where the answer came from, read off the steps."""
+        """Where the answer came from, read off the steps. A `find` counts only when it found a
+        conclusion about the question (status `found`); one that returned only conclusions
+        near the question (`none`, with `nearby`) is not what the answer rests on."""
         if not self.answer:
             return NOT_ANSWERED
         if any(s.tool == "run" and s.status == "ran" for s in self.steps):
@@ -72,6 +77,8 @@ class Exchange:
             return FROM_MEMORY
         if self.last("find", "found"):
             return FROM_FINDING
+        if self.last("ask", "refused"):
+            return REFUSED
         return NOT_ANSWERED if not self.steps else WORKED_OUT
 
     @property

@@ -51,7 +51,12 @@ A schema change since the template was written caps it at medium. Negative evide
 **correction** (`correct` on a decision the template was registered from; `correct` also lists
 the templates reached, the answers served from them and the plans that used those answers);
 either demotes the template
-to low until new positive evidence arrives. The registry serves templates at or above
+to low until new positive evidence arrives. A reuse whose result fails the result check
+demotes the template one level only when the question is one it was written or taught for;
+for another wording it is recorded as `reuse_failed` (the match or the values chosen for that
+wording were wrong) and demotes nothing. A value the template's own question did not state
+is not a constant: when it is served for another question the decision model chooses it
+again, with the stored value as one option, or the template is not served. The registry serves templates at or above
 `SHUTTLE_MIN_TRUST` (default medium). `proposed`/`approved` is derived: approved means medium
 or higher. Every answer carries `trust`, `trust_reasons`, `path` (`registry` or `writer`),
 `reading` and `reused`. Single-writer mode and `SHUTTLE_ON_DISAGREE=serve_primary` serve

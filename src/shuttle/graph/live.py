@@ -1,10 +1,11 @@
 """What the live session reads from the memory graph and writes to its copy of the data.
 
 `summary` is two statements over the memory: the stored queries with how often each was
-served and to whom, and the stored conclusions with what they rest on. `memory_graph` is the
-memory as the page draws it: the nodes of seven labels and the relationships between them.
-`apply` runs one write
-statement on a data store the session opened for writing; it is only ever a working copy.
+served and to whom (answers served to agents; an answer recomputed after a correction,
+`RECOMPILED_FROM`, was not served and is not counted), and the stored conclusions with what
+they rest on. `memory_graph` is the memory as the page draws it: the nodes of seven labels
+and the relationships between them. `apply` runs one write statement on a data store the
+session opened for writing; it is only ever a working copy.
 """
 
 from __future__ import annotations
@@ -20,8 +21,10 @@ QUERIES = """
 MATCH (t:Template)
 RETURN t.id AS id, t.canonical AS question, t.proposed_by AS written_by, t.at AS at,
        t:Servable AS served,
-       COUNT { (t)<-[:INSTANCE_OF]-(:Query)<-[:FROM_QUERY]-(:Answer) } AS answers,
-       COLLECT { MATCH (t)<-[:INSTANCE_OF]-(:Query)<-[:FROM_QUERY]-(:Answer)-[:ASKED_BY]->(g:Agent)
+       COUNT { MATCH (t)<-[:INSTANCE_OF]-(:Query)<-[:FROM_QUERY]-(a:Answer)
+               WHERE NOT EXISTS { (a)-[:RECOMPILED_FROM]->(:Answer) } } AS answers,
+       COLLECT { MATCH (t)<-[:INSTANCE_OF]-(:Query)<-[:FROM_QUERY]-(a:Answer)-[:ASKED_BY]->(g:Agent)
+                 WHERE NOT EXISTS { (a)-[:RECOMPILED_FROM]->(:Answer) }
                  RETURN DISTINCT g.name ORDER BY g.name } AS agents,
        COLLECT { MATCH (n:Template)-[:CORRECTS]->(t) RETURN n.id } AS corrected_by,
        COUNT { (:Evidence {kind: 'contradiction'})-[:ABOUT]->(t) } AS contradictions

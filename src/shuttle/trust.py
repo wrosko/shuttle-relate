@@ -21,8 +21,11 @@ without contradiction stays medium; the count is shown in the reasons so a revie
 it, but only a confirmation by a caller or an approver makes a template high.
 
 Only checked reuse counts as reuse: a reuse whose result was not checked (a confident match,
-an exact repeat) is no evidence. A template whose checked reuses since its standing approval
-failed at least as often as they passed is demoted one level (high to medium, medium to low).
+an exact repeat) is no evidence. A template whose result checks on its own questions failed,
+since its latest positive evidence, at least as often as its checked reuses passed is demoted
+one level (high to medium, medium to low). A failed check of a reuse for another wording
+("reuse_failed") blames that match or its values, not the template, and demotes nothing; a
+new independent verification answers the failures before it.
 
 Positive evidence older than the latest negative one does not count: a contradicted template
 stays low until someone or something confirms it again. Pure functions; no I/O.
@@ -101,9 +104,12 @@ def checked_reuses(evidence: Sequence[Evidence]) -> int:
 
 
 def failed_checks(evidence: Sequence[Evidence]) -> int:
-    """Reuses whose result failed the result check since the standing approval."""
-    failed = [e.at for e in evidence if e.kind == EVIDENCE_CHECK_FAILED]
-    return reuses_since_approval(evidence, failed)
+    """Result checks on the template's own questions that failed since its latest standing
+    positive evidence (a fresh verification or approval answers the failures before it)."""
+    held = standing(evidence)
+    if not held:
+        return 0
+    return sum(e.kind == EVIDENCE_CHECK_FAILED and e.at > held[-1].at for e in evidence)
 
 
 def assess(

@@ -28,7 +28,9 @@ from shuttle.graph.ledger import Ledger
 from shuttle.graph.registry import TemplateStore
 from shuttle.graph.store import Connection
 from shuttle.pipeline import AskSettings, Graph, serve_template
+from shuttle.registry.match import RegistrySettings, template_trust
 from shuttle.registry.register import register_template
+from shuttle.trust import at_least
 
 CORRECTED_NOTE = "replaced by stored query"
 
@@ -356,6 +358,9 @@ def correct(
     weave.link_correction(ledger.conn, new.id, old.id, by=by, note=note)
     if graph.schema.target.kind == "relate":
         blindspots.record(ledger.conn, graph.handle, graph.name, template_id=new.id)
+    settings = RegistrySettings()  # is the correcting query served now? (the narration says)
+    trust = template_trust(store.get(new.id), graph.schema, settings)
+    out["served"] = at_least(trust.level, settings.min_trust)
     return out
 
 

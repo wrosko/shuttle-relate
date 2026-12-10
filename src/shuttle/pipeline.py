@@ -35,6 +35,8 @@ from shuttle.contracts import (
     EVIDENCE_CHECKED,
     EVIDENCE_CONTRADICTION,
     EVIDENCE_CORRECTION,
+    EVIDENCE_REUSE_FAILED,
+    EVIDENCE_TAUGHT,
     HIGH,
     LOW,
     PATH_AGENT,
@@ -103,7 +105,7 @@ from shuttle.registry import (
     template_trust,
     verify_result,
 )
-from shuttle.registry.match import STATE
+from shuttle.registry.match import STATE, same_question
 from shuttle.registry.parse import parse
 from shuttle.retrieve import RetrievalSettings, shortlist_templates, two_stage
 from shuttle.targets import SqliteTarget, run_query, stored_values
@@ -372,7 +374,9 @@ def ask(
         )
 
     def ground(kind: str, owner: str, prop: str, text: str) -> tuple[Any, ...]:
-        return stored_values(graph.handle, kind, owner, prop, text, content_tokens(text))
+        return stored_values(
+            graph.handle, kind, owner, prop, text, content_tokens(text), aliases=True
+        )
 
     def elapsed() -> float:
         return time.perf_counter() - started
@@ -458,10 +462,12 @@ def ask(
                         f"(p={0.0 if p is None else p:.2f})"
                     )
                     declined.append((rung, Declined(RefusalReason.LOW_CONFIDENCE, detail)))
-                    if record and not ledger.read_only:  # a failed reuse demotes the template
+                    if record and not ledger.read_only:
                         TemplateStore(ledger.conn).add_evidence(
-                            matched.template.id, EVIDENCE_CHECK_FAILED, by="result-check",
-                            note=f"{question[:200]} (p={0.0 if p is None else p:.2f})",
+                            matched.template.id, _failed_kind(question, matched.template),
+                            by="result-check",
+                            note=f"{question[:200]} with {_values(outcome.params)} "
+                            f"(p={0.0 if p is None else p:.2f})",
                         )  # fmt: skip
                     continue
                 checked = True
@@ -531,6 +537,23 @@ def _fallback(
     return (
         lambda: shortlist_templates(question, every, ledger.conn, provider, wider, writable=False)
     ), None
+
+
+def _failed_kind(question: str, template: TemplateRecord) -> str:
+    """Whom a failed result check on a reuse blames. The template, when the question is one it
+    was written or taught for: it does not answer its own question. Otherwise the match or the
+    values chosen for this wording ("reuse_failed"), which demotes nothing."""
+    own = same_question(question, template.canonical_question) or any(
+        e.kind == EVIDENCE_TAUGHT and same_question(e.note, question[:200])
+        for e in template.evidence
+    )
+    return EVIDENCE_CHECK_FAILED if own else EVIDENCE_REUSE_FAILED
+
+
+def _values(params: Mapping[str, Any]) -> str:
+    shown = ", ".join(f"${k} = {json.dumps(v, ensure_ascii=False, default=str)}"
+                      for k, v in params.items())  # fmt: skip
+    return shown or "no values"
 
 
 def _not_in_memory(context: RungContext) -> Declined:
@@ -624,11 +647,21 @@ def serve_template(
     )
 
 
+STORED_FOR = 'The stored query for "'  # the reading teach mode gives a taught query
+
+
 def reading_for(template: TemplateRecord, params: Mapping[str, Any]) -> str:
     """A template's reading for the values it was used with now: each value it was written
     with is replaced in the sentence where it occurs; a changed value that does not occur is
     listed after it, so the reading never names the first question's values as this one's."""
     text = template.reading or template.template.description
+    if text.startswith(STORED_FOR):  # quotes a question: never rewrite what was asked
+        changed = [
+            f"${spec.name} = {_shown(params[spec.name])}"
+            for spec in template.parameters
+            if spec.name in params and params[spec.name] != spec.example
+        ]
+        return text + (f", run with {', '.join(changed)}" if changed else "")
     unplaced = []
     for spec in template.parameters:
         if spec.name not in params or params[spec.name] == spec.example:

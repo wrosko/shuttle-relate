@@ -57,8 +57,9 @@ def step_event(n: int, step: Step) -> dict[str, Any]:
         event["query"] = " ".join(query.split())
         event["params"] = {k: narrate.value(v) for k, v in (params or {}).items()}
     if data.get("columns") and data.get("rows") is not None:
-        detail = _without(detail, narrate.table(data["columns"], data["rows"]))
-        event["columns"] = list(data["columns"])
+        columns, _ = narrate.served_columns(data)  # the note on them stays in the lines
+        detail = _without(detail, narrate.table(columns, data["rows"]))
+        event["columns"] = columns
         event["rows"] = [[narrate.value(v) for v in row] for row in data["rows"][:ROWS_SHOWN]]
         event["row_count"] = int(data.get("row_count", len(data["rows"])))
     event["lines"] = detail
