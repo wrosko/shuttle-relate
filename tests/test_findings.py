@@ -577,3 +577,23 @@ def test_dead_ends_are_searched_through_their_own_index(commits, ledger, provide
     assert [h.finding.id for h in listed] == [finding.id]  # the other flow has no dead end
     assert len(findings.find("", commits, ledger, provider, check=False,
                              filters=findings.Filters(kind="finding"))) == 2  # fmt: skip
+
+
+def test_rerun_swaps_a_value_the_author_wrote_into_the_query(commits, ledger, provider):
+    inline = (
+        "MATCH (a:Author {handle: 'ada'})-[:AUTHORED]->(:Commit)-[:TOUCHED]->(f:File) "
+        "RETURN DISTINCT f.path AS path ORDER BY path"
+    )
+    first = ran(commits, ledger, inline, caller="ada-agent")
+    second = ran(commits, ledger, TOUCHED, {"who": "ada"}, caller="ada-agent")
+    noted = findings.note(TEXT, TITLE, commits, ledger, provider, answer_ids=[first, second],
+                          caller="ada-agent")  # fmt: skip
+    done = findings.rerun(noted.finding.id, commits, ledger, replace={"ada": "bo"},
+                          caller="bo-agent", dry_run=True)  # fmt: skip
+    one, two = done.steps
+    assert "{handle: 'bo'}" in one.query and one.overridden and one.matches_recorded is None
+    assert dict(two.params) == {"who": "bo"} and two.overridden
+    assert one.rows == two.rows and one.rows != (("src/app.py",), ("src/db.py",))
+    assert "step 1: text ada -> bo" in done.changed
+    with pytest.raises(ShuttleError, match="replace"):
+        findings.rerun(noted.finding.id, commits, ledger, replace={"": "x"}, dry_run=True)

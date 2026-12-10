@@ -772,6 +772,27 @@ def _overrides(raw: Mapping[Any, Any] | None) -> dict[int, StepOverride]:
     return out
 
 
+def _swaps(replace: Mapping[str, str] | None) -> tuple[tuple[str, str], ...]:
+    if replace is None:
+        return ()
+    if not isinstance(replace, Mapping) or len(replace) > 20:
+        raise ShuttleError("`replace` must be an object of at most 20 text pairs")
+    out = []
+    for old, new in replace.items():
+        old, new = str(old), str(new)
+        if not old or max(len(old), len(new)) > NAME_MAX:
+            raise ShuttleError(
+                f"`replace` pairs are non-empty texts of at most {NAME_MAX} characters"
+            )
+        out.append((old, new))
+    return tuple(out)
+
+
+def _query_change(before: str, after: str, swaps: Sequence[tuple[str, str]]) -> str:
+    used = [f"{old} -> {new}" for old, new in swaps if old in before and new in after]
+    return "text " + ", ".join(used) if used else "another query"
+
+
 def _dry_step(
     base: Mapping[str, Any],
     step: FlowStep,
@@ -813,6 +834,7 @@ def rerun(
     *,
     overrides: Mapping[Any, Any] | None = None,
     params: Mapping[str, Any] | None = None,
+    replace: Mapping[str, str] | None = None,
     from_step: int = 1,
     caller: str = "",
     dry_run: bool = False,
@@ -820,7 +842,9 @@ def rerun(
     ask_settings: AskSettings | None = None,
 ) -> Rerun:
     """Run a recorded flow again, step by step, read-only on the data store and with no model
-    call. `params` replaces a value by name in every step that has it; `overrides` changes one
+    call. `params` replaces a value by name in every step that has it; `replace` swaps a
+    piece of text for another in every step's query and string values (for a value the author
+    wrote into the query: a month, a segment, an id); `overrides` changes one
     step (other values, another query, or a stored query swapped in); `from_step` starts later.
     A step recorded as an error or a refusal is skipped unless it is overridden. Each step
     reports its rows and whether they match the recorded digest (None when the step was
@@ -837,6 +861,7 @@ def rerun(
     if params is not None and not isinstance(params, Mapping):
         raise ShuttleError("`params` must be an object")
     shared = dict(params or {})
+    swaps = _swaps(replace)
     who = caller.strip() or ANONYMOUS
     done: list[StepRun] = []
     notes: list[str] = []
@@ -858,6 +883,13 @@ def rerun(
                          if k in {p.name for p in record.parameters}}}  # fmt: skip
         if change and change.query:
             text, template_id = change.query, ""
+        else:
+            for old, new in swaps:  # a value written into the query, or passed as a string
+                if old in text:
+                    text, template_id = text.replace(old, new), ""
+                values = {
+                    k: v.replace(old, new) if isinstance(v, str) else v for k, v in values.items()
+                }
         values.update({k: v for k, v in shared.items() if k in values})
         if change:
             values.update(dict(change.params))
@@ -866,7 +898,11 @@ def rerun(
             what = [k for k, v in values.items() if dict(step.params).get(k) != v]
             notes.append(
                 f"step {step.ord}: "
-                + ("another query" if text != step.query else "values " + ", ".join(what))
+                + (
+                    _query_change(step.query, text, swaps)
+                    if text != step.query
+                    else "values " + ", ".join(what)
+                )  # fmt: skip
             )
         base = {
             "ord": step.ord,

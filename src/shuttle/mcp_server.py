@@ -278,7 +278,10 @@ RERUN = (
     "Run the recorded flow of a finding again, with no model call. `id`: a `finding_id` or a "
     "flow's `plan_id`. As is, it tells you per step whether the rows still match what was "
     "recorded (`matches_recorded`). To rework it, change a component: `params` replaces a "
-    "value by name in every step that has it; `overrides` changes one step, keyed by step "
+    "value by name in every step that has it; `replace` swaps text in every step's query "
+    'and string values, for a value the author wrote into the query ({"2026-10": "2026-04"} '
+    'or {"Enterprise": "SMB"}); `overrides` changes one step, keyed by step '
+    ""
     'number: {"2": {"params": {...}}} for other values, {"query": "..."} for another '
     'read-only query, {"template_id": "..."} to swap in a stored query. `from_step` starts '
     "later. Steps recorded as errors or refusals are skipped unless overridden. Returns each "
@@ -784,7 +787,8 @@ def build_server(
         async def rerun(
             id: str, overrides: dict[str, dict[str, Any]] | None = None,
             params: dict[str, Any] | None = None, from_step: int = 1, caller: str = "",
-            dry_run: bool = False, ctx: Context | None = None,
+            dry_run: bool = False, replace: dict[str, str] | None = None,
+            ctx: Context | None = None,
         ) -> dict[str, Any]:  # fmt: skip
             who = caller.strip() or _client_name(ctx).strip()
             return guarded(
@@ -795,6 +799,7 @@ def build_server(
                         ledger,
                         overrides=overrides,
                         params=params,
+                        replace=replace,
                         from_step=from_step,
                         caller=who,
                         dry_run=dry_run,

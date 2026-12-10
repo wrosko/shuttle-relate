@@ -46,6 +46,8 @@ def register(commands: Any, add: Any) -> None:
     command.add_argument("id", help="a finding id or a flow's plan id (or a unique start)")
     text = "values replaced by name in every step, as a JSON object"
     command.add_argument("--params", default="{}", help=text)
+    command.add_argument("--replace", action="append", default=[], metavar="OLD=NEW",
+                         help="swap text in every step's query and values (repeat)")  # fmt: skip
     command.add_argument("--overrides", default="{}",
                          help='per-step changes as JSON: {"2": {"params": {...}}}')  # fmt: skip
     command.add_argument("--from-step", type=int, default=1)
@@ -228,10 +230,13 @@ def rerun_lines(data: dict[str, Any]) -> list[str]:
 def _rerun(args: argparse.Namespace) -> None:
     params = _object(args.params, "--params")
     overrides = _object(args.overrides, "--overrides")
+    if any("=" not in pair for pair in args.replace):
+        raise ConfigError("--replace takes OLD=NEW")
+    replace = dict(pair.split("=", 1) for pair in args.replace)
     graph, ledger, _provider, ask_settings = _open(args, write=not args.dry_run)
     try:
         done = findings.rerun(
-            args.id, graph, ledger, overrides=overrides, params=params,
+            args.id, graph, ledger, overrides=overrides, params=params, replace=replace or None,
             from_step=args.from_step, caller=args.caller, dry_run=args.dry_run,
             ask_settings=ask_settings,
         )  # fmt: skip
