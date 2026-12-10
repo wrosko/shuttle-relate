@@ -133,6 +133,22 @@ from memory when we tried it). Not every question ends in a stored query: when t
 the rows does not pass, the session says the query was kept as an unverified example and will
 not be served.
 
+## More to try
+
+The steps panel ("n of N") has a second tab, "More to try": 8 to 16 further questions per data
+set, each one click to run, under what should happen against the memory the tour left behind.
+"Other words" and "Other value" (the same question with another region, year or state)
+should come from memory; "Near miss" looks like a stored question but asks something else and
+should be worked out; "New" is worked out and stored, and an "Other words" item follows it, so
+you can make a hit of your own; "Limits" asks what the data cannot answer, or to write. Each
+item names its asker, never the one that taught the question it depends on. One that depends
+on a question not asked yet is dimmed, with "after: step 1" or "after: <the question in a few
+words>"; it still runs. Once run, an item shows its verdict and seconds, and the tab counts
+how many came from memory ("5 of 8 from memory"). The lists are `Tour.tries` in
+[`tours.py`](../src/shuttle/session/tours.py); every item was run live in order, three times
+after the full tour and once from an empty memory, before it was kept. Like the tour, an
+item can still come out otherwise in a given run: the verdict on the item is what happened.
+
 ## Cost
 
 All ten steps cost $0.012 to $0.014 in every full run made, in the terminal and on the page

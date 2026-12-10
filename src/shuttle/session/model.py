@@ -118,6 +118,25 @@ class TourStep:
     caption: str = ""  # the page's line under the question: at most eight words
 
 
+# The headings of the page's "More to try" list, in the order it shows them: what each
+# question should do against the memory the tour (or an earlier item) left behind.
+TRY_HEADINGS = ("Other words", "Other value", "Near miss", "New", "Limits")
+
+
+@dataclass(frozen=True)
+class Try:
+    """One question of "More to try": a further question for this data, under a heading that
+    says what should happen (`TRY_HEADINGS`), checked live like the tour (docs/session.md)."""
+
+    heading: str
+    text: str
+    who: str  # who asks it: never the asker that taught the question it depends on
+    # the exact text of the question it depends on: a tour step, an example question of
+    # `Tour.more` or an earlier item; "" when it depends on nothing
+    after: str = ""
+    short: str = ""  # that question in a few words, for the page's "after: ..." hint
+
+
 @dataclass(frozen=True)
 class Change:
     """A prepared change to the working copy of the data, for `/change`."""
@@ -147,5 +166,6 @@ class Tour:
     edit: Edit | None = None
     title: str = ""  # what the page calls the data: "the company's data"
     more: tuple[str, ...] = ()  # other questions that work on this data, offered on the page
+    tries: tuple[Try, ...] = ()  # "More to try": further questions, grouped by what should happen
     # (a heading of `TourStep.shows`, one short line on what to watch on the page) pairs
     watch: tuple[tuple[str, str], ...] = ()

@@ -20,11 +20,13 @@ from shuttle.session.loop import needs_reminder, run_exchange
 from shuttle.session.model import (
     FROM_FINDING,
     FROM_MEMORY,
+    TRY_HEADINGS,
     WORKED_OUT,
     Change,
     Step,
     Tour,
     TourStep,
+    Try,
 )
 from shuttle.session.prompts import NOTE_REMINDER, REMINDER
 from shuttle.session.shell import Shell
@@ -1250,6 +1252,52 @@ def test_the_page_session_sends_the_same_steps_as_events(commits_path, tmp_path)
         # refusals are said, not queued
         assert session.do("ask", "x", "  ") == "type a question first"
         assert session.do("drop") == "unknown action 'drop'"
+    finally:
+        session.close()
+
+
+def test_more_to_try_rides_the_state_and_marks_what_each_question_did(commits_path, tmp_path):
+    tour = Tour(
+        "commits",
+        "a test",
+        (TourStep("ask", "How many commits?", "agent-b", "first", shows="First"),),
+        tries=(
+            Try("New", FILES, "agent-a"),
+            Try("Other words", PARAPHRASE, "agent-a", after=FILES, short="ada's files"),
+            Try("Other value", "Which files did bob touch?", "agent-c", after="How many commits?"),
+        ),
+    )
+    agent = Agent(
+        *teach_files(),
+        [use("ask", question=PARAPHRASE), use("find", question=PARAPHRASE)],
+        [say("Two files.")],
+    )
+    session = web_session(commits_path, tmp_path, agent, tour)
+    try:
+        start = session.state()["tries"]
+        assert [t["heading"] for t in start["items"]] == ["New", "Other words", "Other value"]
+        assert (start["ran"], start["from_memory"]) == (0, 0)
+        new, words, value = start["items"]
+        assert new["ready"] and new["hint"] == "" and new["result"] is None
+        # what it depends on was not asked yet: dimmed, with a hint naming it
+        assert not words["ready"] and words["hint"] == "after: ada's files"
+        assert not value["ready"] and value["hint"] == "after: step 1"
+        # never the asker of the tour step it depends on
+        assert value["who"] == "agent-c"
+
+        session.do("ask", new["who"], FILES)
+        after = wait(session)["tries"]
+        assert after["items"][0]["result"]["verdict"] == "Worked out now"
+        assert after["items"][0]["result"]["who"] == "agent-a"
+        words = after["items"][1]
+        # ready now, and asked by someone other than agent-a, who taught it
+        assert words["ready"] and words["hint"] == "" and words["who"] != "agent-a"
+
+        session.do("ask", words["who"], PARAPHRASE)
+        done = wait(session)["tries"]
+        assert done["items"][1]["result"]["verdict"] == "From memory"
+        assert isinstance(done["items"][1]["result"]["seconds"], float)
+        assert (done["ran"], done["from_memory"]) == (2, 1)
     finally:
         session.close()
 
@@ -2612,6 +2660,35 @@ def test_the_page_server_serves_records_and_the_records_behind_a_row(commits_pat
         server.shutdown()
         server.server_close()
         session.close()
+
+
+def test_shipped_more_to_try_lists_are_well_formed():
+    for tour in (*TOURS.values(), READINGS):
+        items = tour.tries
+        assert 8 <= len(items) <= 16, tour.data
+        texts = [t.text for t in items]
+        assert len(set(texts)) == len(texts)
+        steps = {s.text: s.who for s in tour.steps if s.kind == "ask"}
+        assert not set(texts) & (set(tour.more) | set(steps))  # the chips are not repeated
+        known = {**steps, **dict.fromkeys(tour.more, "")}
+        for i, item in enumerate(items):
+            assert item.heading in TRY_HEADINGS and item.text.strip() and item.who, item
+            if i:
+                assert item.who != items[i - 1].who, item  # never a follow-up by accident
+            if item.heading in ("Other words", "Other value"):
+                assert item.after, item
+            if item.after:
+                earlier = {t.text: t.who for t in items[:i]}
+                assert item.after in {**known, **earlier}, item  # names an existing original
+                assert item.who != {**known, **earlier}[item.after], item  # another asker
+                assert item.short and len(item.short.split()) <= 8, item
+        for i, item in enumerate(items):  # a new question has its own rewording to follow
+            if item.heading == "New":
+                assert any(
+                    t.heading == "Other words" and t.after == item.text for t in items[i + 1 :]
+                ), item
+    assert {t.heading for t in COMPANY.tries} >= set(TRY_HEADINGS[:4])
+    assert READINGS.tries == COMPANY.tries  # the readings tour runs on the company data
 
 
 def test_every_tour_caption_is_at_most_eight_words():

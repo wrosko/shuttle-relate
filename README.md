@@ -32,7 +32,8 @@ uv run shuttle try --web                 # opens http://127.0.0.1:8766/
 The page shows the data's schema on the left, the current question and its answer on the
 right, and one line about the memory under it. "Run" on the black band runs the next suggested
 step with a real agent. Nothing is recorded, so wording and timings vary from run to run. The
-ten suggested steps cost about $0.015; the session stops at $1 (`--budget`).
+ten suggested steps cost about $0.015; the session stops at $1 (`--budget`). After the ten
+steps, "More to try" (in "n of N") lists further questions grouped by what should happen.
 `uv run shuttle doctor` says which keys are set, never their values, and prints
 "try        ready" once both are; its lines under "optional" are for the keyless recording and
 are not needed here. `uv run shuttle try

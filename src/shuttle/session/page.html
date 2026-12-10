@@ -68,6 +68,21 @@ h1 { font-size: 22px; font-weight: 800; letter-spacing: -.01em; margin: 0; }
 .srow.next .mark { color: var(--ink); font-weight: 600; }
 .srow.next { box-shadow: inset 3px 0 0 var(--ink); padding-left: 8px; }
 .srow:disabled:not(.done) .sq { color: var(--mute); }
+#steps { max-height: calc(100vh - 80px); overflow-y: auto; }
+#steps .tabs { display: flex; gap: 24px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+#steps .tab { border: 0; border-bottom: 2px solid transparent; background: none; padding: 0 0 8px; margin-bottom: -1px; font-size: 13px; font-weight: 700;
+  color: var(--soft); display: flex; gap: 8px; align-items: baseline; }
+#steps .tab span { font: 12px var(--mono); font-weight: 400; }
+#steps .tab[aria-pressed="true"] { color: var(--ink); border-bottom-color: var(--ink); }
+.trow { flex-direction: column; gap: 3px; }
+.trow .sq { -webkit-line-clamp: 3; }
+.trow .tm { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font: 11px/16px var(--mono); color: var(--soft); }
+.trow .who { padding: 0 5px; background: var(--sunken); border: 1px solid var(--line); color: var(--ink-2); }
+.trow .vd { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: var(--tone); }
+.trow .vd::before { content: ""; width: 8px; height: 8px; background: var(--tone); }
+.trow.wait .sq, .trow.wait .who { opacity: .55; }
+.trow.ran .sq { font-weight: 400; }
+#more .tolist { border: 0; border-top: 1px solid var(--line); background: none; text-align: left; padding: 8px 2px; font: 12px var(--mono); color: var(--soft); }
 #steps .foot { display: flex; gap: 16px; align-items: center; margin-top: 12px; font: 12px var(--mono); color: var(--soft); }
 #steps .foot span { flex: 1; }
 .quiet { height: 28px; padding: 0 10px; border: 1px solid var(--line-strong); background: transparent; font: 12px var(--mono); }
@@ -1466,9 +1481,37 @@ function renderBar() {
   renderSteps();
 }
 
+let stepsTab = "tour", runningTry = "";
+const TRY_TONE = {"From memory": "memory", "From a stored conclusion": "memory", "Worked out now": "worked", "No answer": "error"};
 function renderSteps() {
-  const steps = S.steps || [], nav = $("steps"), working = S.busy || playing;
+  const steps = S.steps || [], nav = $("steps"), working = S.busy || playing, tried = S.tries || {items: []};
   nav.replaceChildren();
+  if (tried.items.length) {
+    const tabs = el("div", "tabs");
+    const n = Math.min(S.next_step + 1, steps.length);
+    [["tour", "Tour", steps.length ? (S.next_step >= steps.length ? "done" : n + " of " + steps.length) : ""],
+     ["more", "More to try", tried.ran ? tried.from_memory + " of " + tried.ran + " from memory" : tried.items.length + " questions"]].forEach(([key, name, count]) => {
+      const tab = btn("tab", name);
+      tab.appendChild(el("span", "", count));
+      tab.setAttribute("aria-pressed", String(stepsTab === key));
+      tab.onclick = () => { stepsTab = key; renderSteps(); };
+      tabs.appendChild(tab);
+    });
+    nav.appendChild(tabs);
+  }
+  if (stepsTab === "more" && tried.items.length) nav.appendChild(renderTries(tried, working));
+  else nav.appendChild(renderTour(steps, working));
+  const foot = el("div", "foot");
+  const spent = el("span", "", money(S.spent) + " spent · stops at " + budgetMoney(S.budget));
+  spent.title = "Agent: " + S.model + ". Memory judgments: " + S.decide_model + ".";
+  foot.appendChild(spent);
+  const dark = btn("quiet", document.documentElement.dataset.theme === "dark" ? "Light" : "Dark");
+  dark.onclick = () => { flipTheme(); renderSteps(); };
+  foot.appendChild(dark);
+  nav.appendChild(foot);
+}
+
+function renderTour(steps, working) {
   const cols = el("div", "cols");
   let group = null, name = null;
   steps.forEach((s, i) => {
@@ -1489,15 +1532,48 @@ function renderSteps() {
     row.onclick = () => act("step", "", String(i + 1));
     group.appendChild(row);
   });
-  nav.appendChild(cols);
-  const foot = el("div", "foot");
-  const spent = el("span", "", money(S.spent) + " spent · stops at " + budgetMoney(S.budget));
-  spent.title = "Agent: " + S.model + ". Memory judgments: " + S.decide_model + ".";
-  foot.appendChild(spent);
-  const dark = btn("quiet", document.documentElement.dataset.theme === "dark" ? "Light" : "Dark");
-  dark.onclick = () => { flipTheme(); renderSteps(); };
-  foot.appendChild(dark);
-  nav.appendChild(foot);
+  return cols;
+}
+
+// "More to try": further questions under what should happen; each row becomes its own result
+function renderTries(tried, working) {
+  const cols = el("div", "cols"), groups = new Map();
+  (tried.headings || []).filter((h) => tried.items.some((t) => t.heading === h)).forEach((h) => {
+    const group = el("div", "group");
+    group.appendChild(el("div", "caps", h));
+    groups.set(h, group);
+    cols.appendChild(group);
+  });
+  tried.items.forEach((t) => {
+    if (!groups.has(t.heading)) return;
+    const now = working && runningTry === t.text;
+    const row = btn("srow trow" + (t.result && !now ? " ran" : "") + (t.ready ? "" : " wait"));
+    row.appendChild(el("span", "sq", t.text));
+    const meta = el("span", "tm");
+    meta.appendChild(el("span", "who", t.result && !now ? t.result.who : t.who));
+    if (now) { const live = el("span", "vd"); live.style.setProperty("--tone", "var(--soft)"); live.textContent = "Running"; meta.appendChild(live); }
+    else if (t.result) {
+      const vd = el("span", "vd", t.result.verdict);
+      vd.style.setProperty("--tone", "var(--" + (TRY_TONE[t.result.verdict] || "error") + ")");
+      meta.appendChild(vd);
+      meta.appendChild(el("span", "", t.result.seconds.toFixed(1) + " s"));
+    }
+    if (t.hint) meta.appendChild(el("span", "", t.hint));
+    row.appendChild(meta);
+    row.title = t.who + ": " + t.text;
+    row.disabled = working;
+    row.onclick = () => { runningTry = t.text; act("ask", t.who, t.text); };
+    groups.get(t.heading).appendChild(row);
+  });
+  return cols;
+}
+
+function openTries(ev) {
+  stepsTab = "more";
+  closePanels();
+  renderSteps();
+  toggle("steps", "count");
+  ev.stopPropagation();
 }
 
 function agents() {
@@ -2354,6 +2430,7 @@ function renderOnce() {
   const more = $("more");
   more.replaceChildren();
   (S.examples || []).forEach((q) => { const b = btn("", q); b.onclick = () => act("ask", who.value, q); more.appendChild(b); });
+  if (S.tries && S.tries.items.length) { const b = btn("tolist", "More to try: " + S.tries.items.length + " questions"); b.onclick = openTries; more.appendChild(b); }
   buildData();
   renderQ(); renderMem();
 }
@@ -2365,9 +2442,9 @@ function render(first) {
     return;
   }
   if (first) renderOnce();
-  if (!S.busy && !playing) runningStep = null;
+  if (!S.busy && !playing) { runningStep = null; runningTry = ""; }
   // Rebuild the controls only when something changed: a button replaced under the pointer loses its click.
-  const now = JSON.stringify([S.next_step, S.busy, playing, S.done, S.can_why, S.can_correct, S.can_change, runningStep, S.spent]);
+  const now = JSON.stringify([S.next_step, S.busy, playing, S.done, S.can_why, S.can_correct, S.can_change, runningStep, S.spent, S.tries]);
   if (now !== drawn) { drawn = now; renderBar(); if (cur && cur.closed) renderQ(); }
 }
 

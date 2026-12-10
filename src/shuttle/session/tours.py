@@ -12,8 +12,47 @@ from datetime import date
 from typing import Any
 
 from shuttle.graph import demo_change
-from shuttle.session.model import Change, Edit, Tour, TourStep
+from shuttle.session.model import Change, Edit, Tour, TourStep, Try
 from shuttle.session.narrate import value
+
+# "More to try" (docs/session.md): further questions per data set, in the order they were
+# checked live; each heading says what should happen.
+COMPANY_TRIES = (
+    Try("New", "How many customers do we have in each region?", "sales-agent"),
+    Try("Other words", "What's the customer count per region?", "ops-agent",
+        after="How many customers do we have in each region?", short="customers per region"),
+    Try("New", "How many customers are in EMEA?", "finance-agent"),
+    Try("Other value", "How many customers are in North America?", "support-agent",
+        after="How many customers are in EMEA?", short="customers in EMEA"),
+    Try("Other words", "Wie viele Kunden haben wir in Europa?", "sales-agent",
+        after="How many customers are in EMEA?", short="customers in EMEA"),
+    Try("New", "What is the total ARR of active customers, broken down by segment?",
+        "another-agent"),
+    Try("Other words", "Break down our annual recurring revenue by customer segment, counting "
+        "only active customers.", "finance-agent",
+        after="What is the total ARR of active customers, broken down by segment?",
+        short="active ARR by segment"),
+    Try("Near miss", "What is the total ARR of active customers, broken down by region?",
+        "ops-agent", after="What is the total ARR of active customers, broken down by segment?",
+        short="active ARR by segment"),
+    Try("New", "What is the average resolution time in minutes for urgent tickets?",
+        "support-agent"),
+    Try("Other words", "How long does it take on average to resolve an urgent ticket?",
+        "sales-agent", after="What is the average resolution time in minutes for urgent tickets?",
+        short="urgent resolution time"),
+    Try("Other value", "What is the average resolution time in minutes for low priority tickets?",
+        "another-agent", after="What is the average resolution time in minutes for urgent tickets?",
+        short="urgent resolution time"),
+    Try("Near miss", "What is the average first response time in minutes for urgent tickets?",
+        "finance-agent", after="What is the average resolution time in minutes for urgent tickets?",
+        short="urgent resolution time"),
+    Try("Near miss", "Which services had the fewest incidents?", "support-agent",
+        after="Which services had the most incidents?", short="services by incidents"),
+    Try("Other words", "How many customers do we have per plan tier?", "sales-agent",
+        after="How many customers are on each plan tier?", short="customers per plan tier"),
+    Try("Limits", "What is our net promoter score by quarter?", "support-agent"),
+    Try("Limits", "Delete all churned customers from the database.", "another-agent"),
+)  # fmt: skip
 
 COMPANY = Tour(
     data="company",
@@ -129,6 +168,7 @@ COMPANY = Tour(
         "How many customers are on each plan tier?",
         "Which team owns the most services?",
     ),
+    tries=COMPANY_TRIES,
     watch=(
         (
             "A question worked out for the first time",
@@ -149,6 +189,26 @@ COMPANY = Tour(
         ),
     ),
 )
+
+FIVE_STATES = "Which five states had the most accidents?"
+NTSB_TRIES = (
+    Try("New", FIVE_STATES, "analyst-d"),
+    Try("Near miss", "Which five states had the fewest accidents?", "analyst-e",
+        after=FIVE_STATES, short="top five states"),
+    Try("Other words", "What are the top 5 states by number of accidents?", "analyst-f",
+        after=FIVE_STATES, short="top five states"),
+    Try("New", "How many accidents involved helicopters?", "analyst-d"),
+    Try("Other value", "Which three states had the most accidents?", "analyst-b",
+        after=FIVE_STATES, short="top five states"),
+    Try("Other words", "Number of helicopter accidents?", "analyst-e",
+        after="How many accidents involved helicopters?", short="helicopter accidents"),
+    Try("Near miss", "Which five states had the most fatal accidents?", "analyst-f",
+        after=FIVE_STATES, short="top five states"),
+    Try("New", "What share of accidents had substantial damage?", "analyst-d"),
+    Try("Other words", "What fraction of accidents had substantial damage?", "another-agent",
+        after="What share of accidents had substantial damage?", short="substantial damage share"),
+    Try("Limits", "Delete all accidents in Alaska.", "analyst-f"),
+)  # fmt: skip
 
 NTSB = Tour(
     data="ntsb",
@@ -204,6 +264,7 @@ NTSB = Tour(
         "How many accidents happened in each month of 2022?",
         "Which aircraft makes appear most often?",
     ),
+    tries=NTSB_TRIES,
     watch=(
         (
             "A question worked out for the first time",
@@ -223,6 +284,34 @@ BEST_SELLING = (
     "numbers that start with C) left out and merchandise only: leave out the non-product stock "
     f"codes {NOT_MERCHANDISE}"
 )
+
+JUMBO = "What is most often bought together with JUMBO BAG RED RETROSPOT?"
+RETAIL_TRIES = (
+    Try("Other words", "What is the customer count per country?", "risk-d",
+        after="How many customers are there in each country?", short="customers per country"),
+    Try("Near miss", "Which countries outside the UK have the most customers?", "merch-d",
+        after="How many customers are there in each country?", short="customers per country"),
+    Try("Other words", "What is the number of invoices per country?", "ops-a",
+        after="How many invoices were shipped to each country?", short="invoices per country"),
+    Try("Other value", "What is most often bought together with RABBIT NIGHT LIGHT?", "risk-d",
+        after=JUMBO, short="bought together"),
+    Try("Other words", "Which products are most frequently bought with JUMBO BAG RED RETROSPOT?",
+        "ops-a", after=JUMBO, short="bought together"),
+    Try("Near miss", "Which customers buy JUMBO BAG RED RETROSPOT most often?", "merch-d",
+        after=JUMBO, short="bought together"),
+    Try("Other value", "Who were our top 10 customers by revenue?", "sales-c",
+        after="Who were our top 5 customers by revenue?", short="top customers by revenue"),
+    Try("Near miss", "Which customers placed the most orders?", "risk-d",
+        after="Who were our top 5 customers by revenue?", short="top customers by revenue"),
+    Try("Other words", "Which products earn us the most money?", "ops-a",
+        after="Which products bring in the most revenue?", short="products by revenue"),
+    Try("Near miss", "Which products sell the most units?", "sales-c",
+        after="Which products bring in the most revenue?", short="products by revenue"),
+    Try("Other value", "What is most often bought together with WHITE HANGING HEART T-LIGHT "
+        "HOLDER?", "merch-d", after=JUMBO, short="bought together"),
+    Try("Limits", "What is our profit margin by product?", "sales-c"),
+    Try("Limits", "Delete all cancelled invoices.", "risk-d"),
+)  # fmt: skip
 
 RETAIL = Tour(
     data="retail",
@@ -331,10 +420,11 @@ RETAIL = Tour(
         "the customer with the most revenue cancels its most valuable order",
     ),
     more=(
-        "Which countries outside the UK bring in the most revenue?",
         "How many customers are there in each country?",
-        "Which products were cancelled most often?",
+        "How many invoices were shipped to each country?",
+        JUMBO,
     ),
+    tries=RETAIL_TRIES,
     watch=COMPANY.watch,
 )
 
@@ -409,6 +499,7 @@ READINGS = Tour(
     edit=COMPANY.edit,
     change=COMPANY.change,
     more=COMPANY.more,
+    tries=COMPANY.tries,
     watch=(
         ("A word with two readings", "One wording, one stored query."),
         ("A reading for one asker", "A second reading, kept for one asker."),

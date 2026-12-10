@@ -572,6 +572,8 @@ Fixed vocabulary:
 | "Wrong reading?", "What did you mean?" | the control that opens a correction, and its box |
 | "N queries, kept as steps" | the queries a stored conclusion keeps with it |
 | "Memory" (with "Data") | the two sides of the left panel's switch; "<data title> \| Memory" |
+| "More to try", "after: X" | the steps panel's second tab; on a row whose question depends on X, asked later |
+| "N of M from memory" | of the "More to try" rows run so far, how many came from memory |
 | "how it matched" | the quiet link under a hit that opens the stages; "hide how it matched" closes it |
 | "Search", "Judge", "Values", "Run", "Check", "Path" | the stages of a match, in this order; a stage not recorded is left out |
 | "your reading: X", "<team>'s reading: X", "everyone's reading: X" | on a hit, whose reading of the words served it |
@@ -622,8 +624,18 @@ question ("Why this answer", "Correct it: the other reading of enterprise", "The
 debtor pays"); the next one has a black bar on its left. Any step that can run is a button. The foot: "$0.0027 spent · stops at $1.00" and
 the theme button.
 
+Two tabs head the steps panel when the data set has a "More to try" list: "Tour 3 of 10"
+and "More to try" with its count ("12 questions", then "5 of 8 from memory"). "More to try"
+uses the same columns, one per heading in this order: "Other words", "Other value", "Near
+miss", "New", "Limits". A row is the question (two lines at most), the asker tag, and once run
+its verdict word with a square in the verdict colour and the seconds; while it runs,
+"Running". A row whose question depends on one not asked yet is at 55% opacity with "after:
+step 1" or "after: customers per region", and still runs. The panel scrolls inside itself
+when the window is short.
+
 **Ask box** (`panel`, `text-input`). Who asks (the tour's agents and "another-agent"), a text
-field ("Ask about the data"), "Ask", and three example questions as buttons.
+field ("Ask about the data"), "Ask", three example questions as buttons, and "More to try: N
+questions", which opens that tab.
 
 **Data graph** (`data-node`). At rest: `node` circles with a `line-strong` outline, name and
 count under each, `edge` arrows. Lit: outline, tint and arrow in the meaning colour, a

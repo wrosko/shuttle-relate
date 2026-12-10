@@ -28,7 +28,14 @@ from shuttle import readings
 from shuttle.errors import ShuttleError
 from shuttle.graph import Ledger, TemplateStore, live, records
 from shuttle.session import graphview, matchview, narrate
-from shuttle.session.model import FROM_FINDING, FROM_MEMORY, Exchange, Step
+from shuttle.session.model import (
+    FROM_FINDING,
+    FROM_MEMORY,
+    TRY_HEADINGS,
+    WORKED_OUT,
+    Exchange,
+    Step,
+)
 from shuttle.session.shell import Shell
 from shuttle.session.tours import EDITS
 
@@ -864,6 +871,11 @@ class WebSession:
                 "trace": shell.trace,
                 "shelf": shell.shelf,
                 "more": list(shell.tour.more) if shell.tour else [],
+                "tries": tries(
+                    shell.tour,
+                    shell.exchanges,
+                    [q["question"] for q in state["memory"].get("stored", [])],
+                ),
                 "can_why": last is not None,
                 "can_correct": shell._last_answered(stored=True) is not None,
                 "can_change": shell.working_copy and bool(shell.tour and shell.tour.change),
@@ -913,6 +925,64 @@ def examples(tour: Any, schema: Any, limit: int = EXAMPLES) -> list[str]:
             else f"How many {node.label} nodes are there?"
         )
     return out[:limit]
+
+
+# the verdict word of an exchange, as the page's verdict chip says it (docs/page-design.md)
+VERDICT = {FROM_MEMORY: "From memory", FROM_FINDING: "From a stored conclusion"}
+VERDICT[WORKED_OUT] = "Worked out now"
+
+
+def _said(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def tries(tour: Any, exchanges: list[Exchange], stored: list[str]) -> dict[str, Any]:
+    """The tour's "More to try" list for the page, with what happened so far: per item, who
+    asks it, whether what it depends on was asked (in this session) or is stored (in a kept
+    memory), the "after: ..." hint when it is not, and the verdict and seconds of its last run.
+    The asker is the item's own unless that one asked the question it depends on, or asked the
+    last question (its next question would be a follow-up); then the next free asker."""
+    items_of = tour.tries if tour else ()
+    steps = tour.steps if tour else ()
+    asked: dict[str, list[Exchange]] = {}
+    for exchange in exchanges:
+        asked.setdefault(_said(exchange.question), []).append(exchange)
+    kept = {_said(q) for q in stored}
+    pool = list(dict.fromkeys([t.who for t in items_of] + [s.who for s in steps if s.who]))
+    pool = [name for name in pool if name != "you"]
+    last = exchanges[-1].who if exchanges else ""
+    items, ran, hits = [], 0, 0
+    for i, item in enumerate(items_of):
+        ready, hint, avoid = True, "", {last}
+        if item.after:
+            before = asked.get(_said(item.after), [])
+            step = next(
+                (
+                    i
+                    for i, s in enumerate(steps)
+                    if s.kind == "ask" and _said(s.text) == _said(item.after)
+                ),
+                None,
+            )
+            ready = any(e.answer for e in before) or _said(item.after) in kept
+            hint = f"after: step {step + 1}" if step is not None else f"after: {item.short}"
+            avoid |= {e.who for e in before} | ({steps[step].who} if step is not None else set())
+        who = item.who
+        if who in avoid:
+            turn = pool[i % len(pool) :] + pool[: i % len(pool)]  # not always the same one
+            who = next((name for name in turn if name not in avoid), "another-agent")
+        result = None
+        if _said(item.text) in asked:
+            done = asked[_said(item.text)][-1]
+            word = "No answer" if done.failure else VERDICT.get(done.source, "No answer")
+            result = {"verdict": word, "seconds": round(done.seconds, 1), "who": done.who}
+            ran += 1
+            hits += word in ("From memory", "From a stored conclusion")
+        items.append(
+            {"heading": item.heading, "text": item.text, "who": who, "after": item.after}
+            | {"ready": ready, "hint": "" if ready else hint, "result": result}
+        )
+    return {"headings": list(TRY_HEADINGS), "items": items, "ran": ran, "from_memory": hits}
 
 
 def page() -> bytes:
