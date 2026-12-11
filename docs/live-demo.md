@@ -479,6 +479,34 @@ products bring in the most revenue?" came from memory in all 10 runs that reache
 with the first fix alone). After the date change the company tour (on path, $0.0130) and the
 NTSB tour (on path, $0.0076) were run once each as well.
 
+### Tour wording (2026-12-10)
+
+Terminal runs from an empty memory (`--fresh`, Enter for every step), causes read from the
+memory file (`shuttle store query`):
+
+- **NTSB step 2 was worked out again in 2 of 7 runs** (3 of 6 in an earlier check). Step 1
+  was "How many accidents in 2022 were fatal?". The data holds one fatal *incident*
+  (`ev_type = 'INC'`) beside 328 fatal accidents, and in the failing runs the agent grouped by
+  `ev_type` instead of filtering it (rows `ACC 328`, `INC 1`). The result check put p=0.34 on
+  two rows answering a "how many" question, so the query was kept unverified and step 2 had
+  nothing to be served from. Step 1 now reads "How many accidents in 2022 were fatal? Count
+  accidents only, not incidents." In 11 runs since, the agent filtered `ev_type = 'ACC'`, the
+  check passed (p=0.92 to 0.95) and step 2 came from memory, 328 each time.
+- **Retail step 9 was worked out again in 1 of 6 runs**: the step 8 agent was unsure whether
+  an invoice number starting with C means cancelled, and stored no conclusion (the agent's
+  instructions keep a guess out of what it stores). Step 8 now says so, as the data source
+  documents it: "(a cancelled invoice's number starts with C)". With that alone step 9 came
+  from the stored conclusion in 8 of 8 runs, but step 8 needed fewer queries and in 4 of 8
+  runs the step 11 agent re-ran one query and stored it as a single query, not a new
+  conclusion. Steps 9 and 11 now ask "Which big customers cancel most, and what do they
+  cancel?", which needs two of the conclusion's queries again. In 8 runs since, every step was
+  on the described path: step 9 from the stored conclusion, step 11 flagged it `CHANGED` and
+  stored a new conclusion, in 6 of 8 marked as superseding the old one (in 2 the agent stored
+  it without `supersedes`).
+
+The company tour, which shares nothing changed here, was run twice (on path), and the three
+example questions of each data set were asked after a tour and stored verified.
+
 ### Readings for one asker (`--tour readings`)
 
 On 2026-12-10, with real keys (`claude-haiku-5-5`, `google/gemini-decision-1`), from the

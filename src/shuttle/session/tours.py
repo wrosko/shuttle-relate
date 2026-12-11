@@ -251,7 +251,7 @@ NTSB = Tour(
     steps=(
         TourStep(
             "ask",
-            "How many accidents in 2022 were fatal?",
+            "How many accidents in 2022 were fatal? Count accidents only, not incidents.",
             "analyst-a",
             "The memory is empty. The agent has to find which coded columns mean this "
             "(ev_type, ev_highest_injury), then teaches the query to the memory.",
@@ -419,9 +419,9 @@ RETAIL = Tour(
         ),
         TourStep(
             "ask",
-            "For our top 5 customers by revenue: what share of their invoices were cancelled, "
-            "which country is each in, which products do they cancel most, and which of them "
-            "is the biggest cancellation risk?",
+            "For our top 5 customers by revenue: what share of their invoices were cancelled "
+            "(a cancelled invoice's number starts with C), which country is each in, which "
+            "products do they cancel most, and which of them is the biggest cancellation risk?",
             "risk-a",
             "This takes several queries. The conclusion is kept with the steps that led to it.",
             caption="Several queries, kept as one conclusion.",
@@ -429,7 +429,7 @@ RETAIL = Tour(
         ),
         TourStep(
             "ask",
-            "Which big customers cancel most?",
+            "Which big customers cancel most, and what do they cancel?",
             "risk-b",
             "A later agent finds that conclusion, with its steps, checked against the data now.",
             caption="A later agent finds that conclusion.",
@@ -445,7 +445,7 @@ RETAIL = Tour(
         ),
         TourStep(
             "ask",
-            "Which big customers cancel most?",
+            "Which big customers cancel most, and what do they cancel?",
             "risk-c",
             "The stored conclusion is flagged as changed instead of being repeated; the agent "
             "runs its steps again and stores the new one.",
