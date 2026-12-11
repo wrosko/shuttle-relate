@@ -94,7 +94,12 @@ def test_demo_setup_builds_the_sql_store_beside_the_graph(tmp_path, capsys):
     store = tmp_path / "company.rl"
     assert main(["demo", "setup", "--store", str(store), "--dry-run"]) == 0
     assert "SQL store: 4 tables" in capsys.readouterr().out and not list(tmp_path.iterdir())
-    assert main(["demo", "setup", "--store", str(store)]) == 0
+    data = tmp_path / "data"
+    (data / "demo").mkdir(parents=True)
+    for name in ("company-small.jsonl.gz", "questions.jsonl", "demo/memory.jsonl.gz",
+                 "demo/findings.json", MANIFEST_NAME):  # fmt: skip
+        (data / name).write_bytes((DATA / name).read_bytes())
+    assert main(["demo", "setup", "--data", str(data), "--store", str(store)]) == 0
     out = capsys.readouterr().out
     assert "SQL store: 4 tables" in out and "verified" in out
     assert (tmp_path / "finance.sqlite").exists()

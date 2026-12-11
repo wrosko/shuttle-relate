@@ -421,8 +421,8 @@ class ScriptedModel:
         return self.turns.pop(0)
 
 
-def test_findings_arm_injects_the_caller_and_phase_2_has_no_note():
-    server = FakeFindingsServer("s", "m.rl", "teach", findings=True)
+def test_findings_arm_injects_the_caller_and_phase_2_has_no_note(tmp_path):
+    server = FakeFindingsServer("s", str(tmp_path / "m.rl"), "teach", findings=True)
     FakeFindingsServer.log = []
     one = arms.findings_arm(server, 1, arms.CALLER_A)
     two = arms.findings_arm(server, 2, arms.CALLER_B)
@@ -873,8 +873,8 @@ def test_a_refused_decision_key_stops_the_run_instead_of_going_on_without_decisi
         Refusing().call("ask", {"question": "anything"})
 
 
-def test_an_investigator_that_submits_without_noting_is_reminded_once():
-    server = FakeFindingsServer("s", "m.rl", "teach", findings=True)
+def test_an_investigator_that_submits_without_noting_is_reminded_once(tmp_path):
+    server = FakeFindingsServer("s", str(tmp_path / "m.rl"), "teach", findings=True)
     FakeFindingsServer.log = []
     one = arms.findings_arm(server, 1, arms.CALLER_A)
     assert one.require == "note" and arms.findings_arm(server, 2, arms.CALLER_B).require is None
