@@ -842,15 +842,24 @@ class WebSession:
                 if i not in shell.done
             ]
         stored = [q["question"] for q in self.memory.get("stored", [])]
-        return [
-            {
-                "text": t["text"],
-                "who": t["who"],
-                "usd": MEMORY_USD if t["heading"] in FROM_MEMORY_HEADINGS else WORKED_USD,
-            }
-            for t in tries(shell.tour, shell.exchanges, stored)["items"]
-            if t["result"] is None
-        ]
+        listed = tries(shell.tour, shell.exchanges, stored)["items"]
+        # a row that depends on one of the example questions under "Ask your own" gets that
+        # question asked first, as its chip would, by an asker other than the last one and the
+        # row's own: otherwise "Other words" of a question never asked is worked out
+        pool = [t["who"] for t in listed] + [s.who for s in shell.tour.steps if s.who]
+        pool = [name for name in dict.fromkeys(pool) if name != "you"] or ["another-agent"]
+        last = shell.exchanges[-1].who if shell.exchanges else ""
+        out: list[dict[str, Any]] = []
+        for t in listed:
+            if t["result"] is not None:
+                continue
+            chip = t["after"] if t["after"] in shell.tour.more else ""
+            if chip and not t["ready"] and not any(i["text"] == chip for i in out):
+                who = next((n for n in pool if n not in (last, t["who"])), "another-agent")
+                out.append({"text": chip, "who": who, "usd": WORKED_USD, "first": True})
+            usd = MEMORY_USD if t["heading"] in FROM_MEMORY_HEADINGS else WORKED_USD
+            out.append({"text": t["text"], "who": t["who"], "usd": usd})
+        return out
 
     def offer(self, kind: str) -> dict[str, Any]:
         """A batch of `kind` as its button says it: how many items are left, their estimated
@@ -858,14 +867,17 @@ class WebSession:
         shell = self.shell
         items = self._items(kind)
         left = (shell.budget_usd - shell.spent_usd) if shell is not None else 0.0
+        # `count` and `fits` count the rows of the list (or the steps); an example question
+        # asked first ("first") adds to the cost only
         fits, total = 0, 0.0
         for item in items:
             if total + item["usd"] > left:
                 break
             total += item["usd"]
-            fits += 1
+            fits += not item.get("first")
+        count = sum(1 for item in items if not item.get("first"))
         usd = sum(item["usd"] for item in items)
-        return {"count": len(items), "usd": round(usd, 4), "fits": fits, "left": round(left, 4)}
+        return {"count": count, "usd": round(usd, 4), "fits": fits, "left": round(left, 4)}
 
     def _start_batch(self, kind: str) -> str:
         if kind not in ("tour", "more"):
@@ -909,7 +921,10 @@ class WebSession:
         ended = "done"
         try:
             with narrate.unwrapped():
-                for n in range(count):
+                n = 0  # rows done; an example question asked first is not one
+                for _ in range(2 * count):
+                    if n >= count:
+                        break
                     if self._stop.is_set():
                         ended = "stopped"
                         break
@@ -921,7 +936,7 @@ class WebSession:
                         self.emit({"t": "error", "text": f"Run stopped: {self._cannot(item)}"})
                         ended = "blocked"
                         break
-                    now = {k: v for k, v in item.items() if k in ("step", "text")}
+                    now = {k: v for k, v in item.items() if k in ("step", "text", "who")}
                     with self._lock:
                         self.batch["now"] = now
                         errors = sum(1 for e in self.events if e.get("t") == "error")
@@ -929,8 +944,9 @@ class WebSession:
                         self._work("step", "", str(item["step"] + 1))
                     else:
                         self._work("ask", item["who"], item["text"])
+                    n += not item.get("first")
                     with self._lock:
-                        self.batch |= {"done": n + 1, "now": None}
+                        self.batch |= {"done": n, "now": None}
                         failed = sum(1 for e in self.events if e.get("t") == "error") > errors
                     if failed:
                         ended = "error"
@@ -938,7 +954,7 @@ class WebSession:
                     if shell.spent_usd >= shell.budget_usd:
                         ended = "budget"
                         break
-                    if n < count - 1 and self._stop.wait(self.pause):
+                    if n < count and self._stop.wait(self.pause):
                         ended = "stopped"
                         break
         finally:

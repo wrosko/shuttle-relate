@@ -650,7 +650,8 @@ Above the columns, each tab has its batch button (filled, `ink`): "Run the rest 
 $0.004" on the tour, "Run all 16 · about $0.02" on More to try. While it runs it is an
 outlined "Stop" with the pulse dot and "4 of 13"; every other run control is disabled as for
 one question, and the data-set switch waits. Items run in list order, each exactly as its
-own click runs it (a tour step that cannot run yet stops the batch). The server runs the
+own click runs it (a tour step that cannot run yet stops the batch); a row that depends on an
+example question of the ask box has that question asked first. The server runs the
 batch, so a reload shows it going on and never runs an item twice. Each result stays on
 screen at least 1.5 s before the next question starts; in a batch the left panel keeps a view
 at least 1.2 s before it switches again, and a click on Data or Memory holds for the whole

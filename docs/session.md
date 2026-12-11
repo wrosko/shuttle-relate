@@ -139,7 +139,7 @@ not be served.
 
 ## More to try
 
-The steps panel ("n of N") has a second tab, "More to try": 8 to 16 further questions per data
+The steps panel ("n of N") has a second tab, "More to try": 16 to 23 further questions per data
 set, each one click to run, under what should happen against the memory the tour left behind.
 "Other words" and "Other value" (the same question with another region, year or state)
 should come from memory; "Near miss" looks like a stored question but asks something else and
@@ -151,8 +151,9 @@ words>"; it still runs. Once run, an item shows its verdict and seconds, and the
 how many came from memory ("5 of 8 from memory"). "Run all N · about $X" on the tab runs every
 item not run yet, in list order, one after another, with 1.5 s between results; "Run the
 rest" on the tour tab does the same for the steps left, the correction, "why" and data-change
-steps included, each exactly as its own click runs it. "Stop" ends a batch after the question
-under way. A batch also stops on an error, when the budget is spent, or at a tour step that
+steps included, each exactly as its own click runs it. A row that depends on an example question under
+"Ask your own" gets that question asked first, as its button would. "Stop" ends a batch after
+the question under way. A batch also stops on an error, when the budget is spent, or at a tour step that
 cannot run yet; the data-set switch waits for it. The estimate counts measured averages
 ($0.0016 a tour step, $0.0018 a question worked out, $0.0006 one from memory); when the
 budget has less left, the button says so and runs what fits. The batch runs in the server, so

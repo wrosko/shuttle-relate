@@ -73,7 +73,10 @@ def test_stop_ends_the_batch_after_the_question_under_way(commits_path, tmp_path
         assert session.do("batch", "", "more") == ""
         assert started.wait(5)
         state = session.state()
-        assert state["batch"]["running"] and state["batch"]["now"] == {"text": Q[0]}
+        assert state["batch"]["running"] and state["batch"]["now"] == {
+            "text": Q[0],
+            "who": "agent-a",
+        }
         assert session.do("stop") == ""
         assert session.state()["batch"]["stopping"]
         release.set()  # the question under way finishes; nothing after it starts
@@ -218,3 +221,27 @@ def test_the_data_set_switch_is_refused_mid_batch(commits_path, support_path, tm
     finally:
         release.set()
         sets.close()
+
+
+def test_run_all_asks_an_example_question_a_row_depends_on_first(commits_path, tmp_path):
+    chip = "Which files are there?"
+    tries = (
+        Try("New", Q[0], "agent-a"),
+        Try("Other words", Q[1], "agent-b", after=chip, short="files"),
+        Try("Other value", Q[2], "agent-c", after=chip, short="files"),
+    )
+    tour = Tour("commits", "a test", (), more=(chip,), tries=tries)
+    turns = [[say(str(i))] for i in range(4)]
+    session = web_session(commits_path, tmp_path, Agent(*turns), tour)
+    session.pause = 0
+    try:
+        offer = session.state()["offers"]["more"]
+        assert (offer["count"], offer["fits"]) == (3, 3)  # the rows; the example adds cost only
+        session.do("batch", "", "more")
+        done = wait(session)
+        assert asked(session) == [Q[0], chip, Q[1], Q[2]]  # asked once, before the first row
+        whos = [e["who"] for e in done["events"] if e["t"] == "question"]
+        assert all(a != b for a, b in zip(whos, whos[1:], strict=False))  # never a follow-up
+        assert done["batch"]["done"] == 3 and done["batch"]["ended"] == "done"
+    finally:
+        session.close()

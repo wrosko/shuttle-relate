@@ -2828,7 +2828,7 @@ def test_the_page_server_serves_records_and_the_records_behind_a_row(commits_pat
 def test_shipped_more_to_try_lists_are_well_formed():
     for tour in (*TOURS.values(), READINGS):
         items = tour.tries
-        assert 8 <= len(items) <= 16, tour.data
+        assert 8 <= len(items) <= 24, tour.data
         texts = [t.text for t in items]
         assert len(set(texts)) == len(texts)
         steps = {s.text: s.who for s in tour.steps if s.kind == "ask"}

@@ -52,6 +52,22 @@ COMPANY_TRIES = (
         after="How many customers are on each plan tier?", short="customers per plan tier"),
     Try("Limits", "What is our net promoter score by quarter?", "support-agent"),
     Try("Limits", "Delete all churned customers from the database.", "another-agent"),
+    Try("New", "How many customers signed on in 2024, per region?", "sales-agent"),
+    Try("Other value", "What is the average resolution time in minutes for high priority tickets?",
+        "ops-agent", after="What is the average resolution time in minutes for urgent tickets?",
+        short="urgent resolution time"),
+    Try("Other value", "How many customers signed on in 2025, per region?", "finance-agent",
+        after="How many customers signed on in 2024, per region?",
+        short="customers signed on in 2024"),
+    Try("Near miss", "What is the median resolution time in minutes for urgent tickets?",
+        "another-agent", after="What is the average resolution time in minutes for urgent tickets?",
+        short="urgent resolution time"),
+    Try("New", "How many employees are on each team?", "sales-agent"),
+    Try("Other words", "In 2024, how many new customers did we sign in each region?", "ops-agent",
+        after="How many customers signed on in 2024, per region?",
+        short="customers signed on in 2024"),
+    Try("Other words", "What's the employee count for each team?", "finance-agent",
+        after="How many employees are on each team?", short="employees per team"),
 )  # fmt: skip
 
 COMPANY = Tour(
@@ -213,6 +229,19 @@ NTSB_TRIES = (
     Try("Other words", "What was the number of accidents in Alaska?", "analyst-b",
         after="How many accidents happened in Alaska?", short="accidents in Alaska"),
     Try("Limits", "Delete all accidents in Alaska.", "analyst-f"),
+    Try("New", "How many accidents happened outside the United States?", "analyst-a"),
+    Try("Other value", "How many accidents happened in Florida?", "analyst-c",
+        after="How many accidents happened in Alaska?", short="accidents in Alaska"),
+    Try("Other words", "How many accidents happened outside the US?", "analyst-b",
+        after="How many accidents happened outside the United States?",
+        short="accidents outside the US"),
+    Try("New", "Which month had the most accidents?", "analyst-c"),
+    Try("Near miss", "How many states had no fatal accidents?", "analyst-e",
+        after="Which five states had the most fatal accidents?", short="top five states, fatal"),
+    Try("Other words", "Most common aircraft manufacturers?", "analyst-d",
+        after="Which aircraft makes appear most often?", short="most common aircraft makes"),
+    Try("Other words", "In which month were there the most accidents?", "analyst-e",
+        after="Which month had the most accidents?", short="month with most accidents"),
 )  # fmt: skip
 
 NTSB = Tour(
@@ -316,6 +345,12 @@ RETAIL_TRIES = (
         "HOLDER?", "merch-d", after=JUMBO, short="bought together"),
     Try("Limits", "What is our profit margin by product?", "sales-c"),
     Try("Limits", "Delete all cancelled invoices.", "risk-d"),
+    Try("Other words", "Which products sold the most units?", "merch-d",
+        after="Which products sell the most units?", short="products by units sold"),
+    Try("Other value", "What are the top 5 products by revenue?", "ops-a",
+        after="Which products bring in the most revenue?", short="products by revenue"),
+    Try("Other value", "Who were our top 3 customers by revenue?", "sales-c",
+        after="Who were our top 5 customers by revenue?", short="top customers by revenue"),
 )  # fmt: skip
 
 RETAIL = Tour(

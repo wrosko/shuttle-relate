@@ -42,7 +42,7 @@ button:disabled { cursor: default; }
 header { height: 56px; flex: none; background: var(--band); color: var(--on-band); display: flex; align-items: center;
   justify-content: space-between; padding: 0 32px; position: relative; z-index: 12; }
 h1 { font-size: 22px; font-weight: 800; letter-spacing: -.01em; margin: 0; }
-#brand { display: flex; align-items: center; gap: 28px; min-width: 0; }
+#brand { display: flex; align-items: center; gap: 28px; min-width: 0; flex: none; }
 #sets { display: flex; align-items: center; gap: 4px; font-size: 13px; }
 #sets button { height: 32px; padding: 0 8px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--band-soft); font-weight: 600; }
 #sets button[aria-pressed="true"] { color: var(--on-band); border-bottom-color: var(--on-band); }
@@ -51,7 +51,7 @@ h1 { font-size: 22px; font-weight: 800; letter-spacing: -.01em; margin: 0; }
 #sets .sep { color: var(--band-line); }
 #sets .load { display: flex; align-items: center; gap: 8px; margin-left: 12px; font: 12px var(--mono); color: var(--on-band); }
 #sets .err { margin-left: 12px; font: 12px var(--mono); color: var(--changed-mark); }
-#bar { display: flex; align-items: center; gap: 14px; min-width: 0; }
+#bar { display: flex; align-items: center; gap: 14px; min-width: 0; flex: 0 1 auto; margin-left: 32px; }
 #bar .lbl { font: 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--band-soft); }
 #nextq { max-width: 380px; min-width: 0; flex: 0 1 auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 15px; font-weight: 600; }
 #run { flex: none; height: 40px; padding: 0 16px; border: 1px solid var(--on-band); background: var(--on-band); color: var(--band);
@@ -1351,7 +1351,7 @@ const X = [];  // one entry per question or command
 let cur = null, pendingN = null, editing = false;
 function exchange(kind, who, text) {
   const x = {kind, who: who || "", text: text || "", n: pendingN, steps: [], data: [], held: [], stages: [], notes: [], relates: [], open: new Map(),
-    verdict: null, also: "", answer: "", failure: "", closed: false, doing: "", stage: "", started: busySince || Date.now()};
+    verdict: null, also: "", answer: "", failure: "", closed: false, doing: "", stage: "", started: (!batching() && busySince) || Date.now()};  // in a batch each question has its own clock
   pendingN = null;
   X.push(x);
   cur = x;
@@ -1638,7 +1638,7 @@ function renderBar() {
   const left = steps.length && n < steps.length, b = S.batch || {};
   const tried = S.tries || {items: []}, more = ((S.offers || {}).more || {}).count || 0;
   const offerMore = !working && !left && more > 0;  // the tour is done: More to try is the next action
-  const now = batching() && b.kind === "more" ? tried.items.find((t) => t.text === runningTry) : null;
+  const now = batching() && b.kind === "more" && b.now && b.now.text ? b.now : null;  // a row, or the example question it needs
   $("nextl").textContent = now ? "Now" : left ? (S.busy || playing ? "Now" : "Next") : working ? "" : "Done";
   $("nextq").textContent = now ? now.text : left ? stepLabel(steps[n]) : working ? "" : steps.length ? "All steps run" : "";
   $("nextq").title = now ? now.who + ": " + now.text : left ? stepWho(steps[n]) + ": " + stepLabel(steps[n]) : "";
