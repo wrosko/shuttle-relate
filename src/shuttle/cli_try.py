@@ -148,12 +148,17 @@ def _paths(args: argparse.Namespace) -> tuple[Path, Path, Path | None, str]:
     return folder / f"{args.data}.rl", memory, dump, args.data
 
 
-def _need_keys(settings: Settings) -> None:
-    """One line naming every key `shuttle try` needs and does not have."""
+def missing_try_keys(settings: Settings) -> list[str]:
+    """The names of the keys `shuttle try` needs and does not have (presence only)."""
     needed = ["ANTHROPIC_API_KEY"]
     if settings.decide_backend == "openrouter":
         needed.append("OPENROUTER_API_KEY")
-    missing = [var for var in needed if not settings.has_key(var)]
+    return [var for var in needed if not settings.has_key(var)]
+
+
+def _need_keys(settings: Settings) -> None:
+    """One line naming every key `shuttle try` needs and does not have."""
+    missing = missing_try_keys(settings)
     if missing:
         raise ConfigError(missing_keys_line(missing))
 
@@ -229,7 +234,6 @@ def _try(
     from shuttle.graph import live
     from shuttle.providers import build_provider
     from shuttle.session.shell import Shell, usd
-    from shuttle.session.toolbox import Toolbox
     from shuttle.session.tours import NAMED, TOURS
 
     settings = load_settings()
@@ -280,12 +284,7 @@ def _try(
     provider_for = provider_for or (
         lambda ledger: build_provider(settings, ledger.iter_decisions(), lazy_generate=True)
     )
-    toolbox = Toolbox(
-        store,
-        memory,
-        provider_for,
-        cli._ask_settings(argparse.Namespace(order=None), settings),
-    )
+    toolbox = _toolbox(store, memory, provider_for, settings)
     # The MCP library turns INFO logging on when a server is built, and the HTTP client then
     # logs every request to the terminal. shuttle logs nothing itself: keep the screen for
     # the session.
@@ -363,7 +362,6 @@ def _web(
     from shuttle.providers import build_provider
     from shuttle.session import web
     from shuttle.session.shell import usd
-    from shuttle.session.toolbox import Toolbox
 
     def facts_for(store: Path, memory: Path, dump: Path | None, tour: Any) -> dict[str, Any]:
         return {
@@ -404,12 +402,7 @@ def _web(
         decide = provider_for
 
         def build(emit: Callable[[dict[str, Any]], None]) -> web.WebShell:
-            toolbox = Toolbox(
-                store,
-                memory,
-                decide,
-                cli._ask_settings(argparse.Namespace(order=None), settings),
-            )
+            toolbox = _toolbox(store, memory, decide, settings)
             return web.WebShell(
                 toolbox,
                 agent,
@@ -432,9 +425,7 @@ def _web(
 
             def build_other(emit: Callable[[dict[str, Any]], None]) -> web.WebShell:
                 _prepare(there, kept, built, True, aside=True)  # the slow part: on its worker
-                toolbox = Toolbox(
-                    there, kept, decide, cli._ask_settings(argparse.Namespace(order=None), settings)
-                )
+                toolbox = _toolbox(there, kept, decide, settings)
                 return web.WebShell(
                     toolbox,
                     agent,
@@ -481,6 +472,18 @@ def _web(
         server.server_close()
         sets.close()
         logging.disable(logging.NOTSET)
+
+
+def _toolbox(
+    store: Path, memory: Path, provider_for: Callable[..., Any], settings: Settings
+) -> Any:
+    """The session's toolbox on a data store and a memory, with shuttle's ask settings."""
+    from shuttle import cli
+    from shuttle.session.toolbox import Toolbox
+
+    return Toolbox(
+        store, memory, provider_for, cli._ask_settings(argparse.Namespace(order=None), settings)
+    )
 
 
 def _reader() -> Callable[[str], str]:

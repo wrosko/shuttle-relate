@@ -36,6 +36,7 @@ from shuttle.session.model import (
     WORKED_OUT,
     Exchange,
     Step,
+    TourStep,
 )
 from shuttle.session.shell import Shell
 from shuttle.session.tours import EDITS
@@ -88,9 +89,9 @@ def headline(answer: Mapping[str, Any] | None) -> str:
         top = _top_name(rows[0]) if rows else ""
         if not top:
             return f"{len(rows)} rows"
-        last = [v for v in rows[0] if isinstance(v, int | float) and not isinstance(v, bool)]
+        last = _numbers(rows[0])
         return f"top: {top} · {narrate.value(last[-1])}" if last else f"top: {top}"
-    numbers = [v for v in rows[0] if isinstance(v, int | float) and not isinstance(v, bool)]
+    numbers = _numbers(rows[0])
     return narrate.value(numbers[-1]) if numbers else narrate.value(rows[0][-1])
 
 
@@ -116,8 +117,18 @@ def changed_headlines(
 def _row_said(row: Sequence[Any]) -> str:
     """One row in a few words: its name and its last number ("EMEA · 27")."""
     name = _top_name(row) or narrate.value(row[0] if row else "")
-    last = [v for v in row if isinstance(v, int | float) and not isinstance(v, bool)]
+    last = _numbers(row)
     return f"{name} · {narrate.value(last[-1])}" if last else name
+
+
+def _numbers(row: Sequence[Any]) -> list[Any]:
+    """The numbers in a row, in order (booleans are not numbers)."""
+    return [v for v in row if isinstance(v, int | float) and not isinstance(v, bool)]
+
+
+def _step_label(step: TourStep) -> str:
+    """How a tour step is named while it runs: who asks what, or what it does."""
+    return f"{step.who}: {step.text}" if step.kind == "ask" else SAID[step.kind]
 
 
 def _top_name(row: Sequence[Any]) -> str:
@@ -305,7 +316,7 @@ def figures(exchange: Exchange) -> dict[str, Any]:
     """What one question took, counted off its steps: statements on the data (queries and
     value lookups apart), tool calls by name, model turns, statements on the memory graph."""
     on_data = [s for step in exchange.steps for s in step.data_statements]
-    lookups = sum(1 for s in on_data if "$($" in s.text)
+    lookups = sum(1 for s in on_data if graphview.is_lookup(s))
     tools: dict[str, int] = {}
     for step in exchange.steps:
         tools[step.tool] = tools.get(step.tool, 0) + 1
@@ -551,25 +562,26 @@ class WebShell(Shell):
         elif kind == "says":
             self.emit({"t": "says", "text": narrate.tidy(payload)})
         elif kind == "reminded":
-            what = (
-                "store its conclusion, not only the single queries"
-                if payload == "note"
-                else "teach the memory what it worked out"
-            )
+            what = narrate.reminded_to(payload)
             self.emit({"t": "reminded", "text": f"the session reminded the agent to {what}"})
         elif kind == "answer":
             self.emit({"t": "answer", "text": narrate.tidy(payload)})
+
+    def _read_ledger(self) -> Ledger:
+        """The memory, opened read-only the first time it is needed."""
+        if self._reader is None:
+            self._reader = Ledger(self.toolbox.memory_conn, read_only=True)
+        return self._reader
 
     def _match_stages(self, step: Step) -> list[dict[str, Any]]:
         """How an `ask` step found its stored query (`matchview`). The decisions and the stored
         questions are read off the memory outside the step's trace: the step's statements and
         what the agent was sent are unchanged."""
         try:
-            if self._reader is None:
-                self._reader = Ledger(self.toolbox.memory_conn, read_only=True)
+            reader = self._read_ledger()
             decisions = {}
             for decision_id in matchview.decision_ids(step):
-                record = self._reader.get_decision(decision_id)
+                record = reader.get_decision(decision_id)
                 decisions[decision_id] = {
                     "choice": record.choice,
                     "probability": record.probability,
@@ -596,11 +608,10 @@ class WebShell(Shell):
         for f in [*(data.get("findings") or []), *(data.get("nearby") or [])]:
             titles[str(f.get("finding_id"))] = str(f.get("title") or "")
         try:
-            if self._reader is None:
-                self._reader = Ledger(self.toolbox.memory_conn, read_only=True)
+            reader = self._read_ledger()
             decisions = {}
             for decision_id in matchview.decision_ids(step):
-                record = self._reader.get_decision(decision_id)
+                record = reader.get_decision(decision_id)
                 decisions[decision_id] = {"model": record.model, "method": str(record.method)}
         except ShuttleError:
             decisions = {}
@@ -613,7 +624,7 @@ class WebShell(Shell):
         if not data.get("answer_id") or data.get("rows") is None:
             return
         schema = self.toolbox.graph.schema
-        reads = [s for s in step.data_statements if "$($" not in s.text and not s.writes]
+        reads = graphview.answer_reads(step)
         names = graphview.data_event(reads[-1], step.tool, schema)["touched"] if reads else []
         self._answers[str(data["answer_id"])] = {
             "columns": list(data.get("columns") or []),
@@ -1031,11 +1042,11 @@ class WebSession:
                 steps = shell.tour.steps if shell.tour else ()
                 if shell.next_step < len(steps):
                     step = steps[shell.next_step]
-                    label = f"{step.who}: {step.text}" if step.kind == "ask" else SAID[step.kind]
+                    label = _step_label(step)
                 shell.advance()
             elif action == "step":
                 step = shell.tour.steps[int(text) - 1]
-                label = f"{step.who}: {step.text}" if step.kind == "ask" else SAID[step.kind]
+                label = _step_label(step)
                 shell.run_index(int(text) - 1)
             elif action == "ask":
                 shell.who = who.split()[0] if who else shell.who

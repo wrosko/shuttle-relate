@@ -61,13 +61,11 @@ class Toolbox:
         memory: str | Path,
         provider_for: Callable[[Ledger], Any],
         settings: AskSettings | None = None,
-        tools: tuple[str, ...] = AGENT_TOOLS,
-        teach: TeachSettings | None = None,
     ):
         self.store, self.memory = Path(store), Path(memory)
         self._settings = settings
-        self._teach = teach or SESSION_TEACH
-        self._names = tools
+        self._teach = SESSION_TEACH
+        self._names = AGENT_TOOLS
         self._traced = Traced(connect(self.memory, read_only=False, create=True))
         self.ledger = Ledger(self._traced)
         # called with (statement, the tool that ran it or "change") as each statement on the

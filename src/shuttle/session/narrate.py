@@ -169,6 +169,15 @@ def relate_note(statements: Sequence[Statement]) -> str:
     )
 
 
+def reminded_to(payload: str) -> str:
+    """What the session reminded the agent to do: store a conclusion ("note") or teach."""
+    return (
+        "store its conclusion, not only the single queries"
+        if payload == "note"
+        else "teach the memory what it worked out"
+    )
+
+
 def close_finding(finding: Mapping[str, Any]) -> bool:
     """Whether `find` matched a stored conclusion on the question itself. `find` says so
     (`on_question`, an absolute floor on the words the finding is stated in); a result recorded

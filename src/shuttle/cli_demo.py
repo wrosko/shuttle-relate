@@ -212,10 +212,9 @@ def _record(args: argparse.Namespace) -> None:
 
 def _try_state(settings: Any) -> dict[str, Any]:
     """Whether `shuttle try` has the keys it needs (presence only; `--live` asks OpenRouter)."""
-    needed = ["ANTHROPIC_API_KEY"]
-    if settings.decide_backend == "openrouter":
-        needed.append("OPENROUTER_API_KEY")
-    missing = [var for var in needed if not settings.has_key(var)]
+    from shuttle.cli_try import missing_try_keys
+
+    missing = missing_try_keys(settings)
     return {"ready": not missing, "missing": missing}
 
 

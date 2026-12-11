@@ -288,11 +288,7 @@ class Shell:
             for line in narrate.wrap(f"agent: {payload}"):
                 self.out(f"{narrate.INDENT}{line}")
         elif kind == "reminded":
-            what = (
-                "store its conclusion, not only the single queries"
-                if payload == "note"
-                else "teach the memory what it worked out"
-            )
+            what = narrate.reminded_to(payload)
             self.out(f"{narrate.INDENT}(the session reminded the agent to {what})")
         elif kind == "answer":
             self.out("")

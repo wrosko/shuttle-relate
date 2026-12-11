@@ -51,7 +51,6 @@ class Exchange:
     who: str
     question: str
     steps: list[Step] = field(default_factory=list)
-    says: list[str] = field(default_factory=list)  # what the agent said between tool calls
     answer: str = ""
     failure: str = ""  # why there is no answer: a stop reason, the turn cap, the budget
     seconds: float = 0.0

@@ -170,7 +170,6 @@ def run_exchange(
                     exchange.failure = "the model gave no answer"
                 break
             for text in texts:
-                exchange.says.append(text)
                 on_event(("says", text))
             messages.append({"role": "assistant", "content": content})
             results = []

@@ -41,6 +41,16 @@ def schema_view(schema: Any) -> dict[str, Any]:
     }
 
 
+def is_lookup(statement: Statement) -> bool:
+    """Whether a statement is a value lookup: its label is a parameter (`$($label)`)."""
+    return "$($" in statement.text
+
+
+def answer_reads(step: Step) -> list[Statement]:
+    """The statements a step read the data with, lookups apart."""
+    return [s for s in step.data_statements if not is_lookup(s) and not s.writes]
+
+
 def data_event(statement: Statement, tool: str, schema: Any) -> dict[str, Any]:
     """One statement that ran on the data: its text, what kind it is and the labels and
     relationships of the schema it names, in the order it names them.
@@ -52,7 +62,7 @@ def data_event(statement: Statement, tool: str, schema: Any) -> dict[str, Any]:
     names = touched(statement.text, schema.labels, endpoints, params)
     if is_write(statement.text):
         kind = "write"
-    elif "$($" in statement.text:
+    elif is_lookup(statement):
         kind = "lookup"
     else:
         kind = "query"
@@ -182,8 +192,7 @@ def _finding_id(finding: Mapping[str, Any]) -> str:
     return str(finding.get("finding_id") or "")
 
 
-# Which stage of a question's trace a tool call belongs to, in the order the stages run.
-STAGES = ("memory", "data", "stored")
+# Which stage of a question's trace a tool call belongs to.
 STAGE_OF = {
     "ask": "memory", "find": "memory", "why": "memory", "schema": "memory",
     "run": "data",
@@ -231,7 +240,7 @@ def stage(
         "changed": changed,
         "evidence": sum(1 for n in diff.get("add_nodes", []) if n["label"] == "Evidence"),
         "flagged": changed_findings(step),
-        "statements_on_data": sum(1 for s in step.data_statements if "$($" not in s.text),
+        "statements_on_data": sum(1 for s in step.data_statements if not is_lookup(s)),
         "rows": data.get("row_count") if data.get("answer_id") else None,
         "seconds": round(step.seconds, 2),
         "failed": bool(step.error),

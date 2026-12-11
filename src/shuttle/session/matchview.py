@@ -43,6 +43,7 @@ from shuttle.matchlog import (
     Event,
     SearchRun,
 )
+from shuttle.session.graphview import answer_reads
 from shuttle.session.model import Step
 
 TOP = 3  # candidates shown
@@ -303,7 +304,7 @@ def values_stage(step: Step, decisions: Mapping[str, Mapping[str, Any]]) -> dict
 def run_stage(step: Step) -> dict[str, Any] | None:
     """The stored query run on the data now: its statement, rows and time."""
     data = step.data or {}
-    reads = [s for s in step.data_statements if "$($" not in s.text and not s.writes]
+    reads = answer_reads(step)
     if data.get("status") != "answered" or not reads:
         return None
     ran = reads[-1]
