@@ -31,7 +31,6 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 var(-
 button { font: inherit; color: inherit; border-radius: 0; cursor: pointer; }
 button:disabled { cursor: default; }
 :focus-visible { outline: 2px solid var(--worked); outline-offset: 2px; }
-.mono { font-family: var(--mono); }
 .soft { color: var(--soft); }
 .caps { font-size: 12px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
 #app { display: flex; flex-direction: column; height: 100vh; min-width: 1100px; min-height: 640px; }
@@ -377,7 +376,6 @@ svg .hit { cursor: pointer; }
 .shelf .x.now { width: auto; color: var(--memory); font-weight: 600; }
 .verdict .secs { font: 500 36px/44px var(--mono); white-space: nowrap; display: flex; align-items: center; gap: 10px; }
 .verdict .secs .dot { width: 10px; height: 10px; color: var(--tone); }
-.verdict .also { font: 600 12px/24px var(--mono); padding: 0 8px; background: var(--changed-tint); color: var(--changed); white-space: nowrap; }
 .verdict .grow { flex: 1; }
 .verdict .cost { font: 12px var(--mono); color: var(--soft); white-space: nowrap; }
 .qbtn { flex: none; height: 32px; padding: 0 12px; background: transparent; border: 1px solid var(--line-strong); font: 500 12px var(--mono);
@@ -593,8 +591,6 @@ const pause = (ms) => (instant || still ? Promise.resolve() : new Promise((done)
 const D = {nodes: new Map(), links: [], count: 0};
 // Which meaning a statement on the data carries, by the tool that ran it.
 const TOOL_TONE = {run: "worked", remember: "worked", note: "worked", ask: "memory", find: "memory", why: "memory", recall: "corrected", change: "changed"};
-const TOOL_SAYS = {run: "query written now", remember: "new query checked", note: "conclusion checked", ask: "stored query re-run",
-  find: "stored conclusion re-run", recall: "corrected query re-run", change: "write"};
 
 function crossings(at, links) {
   const segs = links.filter((k) => k.start !== k.end && at.has(k.start) && at.has(k.end)).map((k) => [at.get(k.start), at.get(k.end)]);
@@ -812,7 +808,6 @@ function trailData() {
   D.links.forEach((k) => { if (k.g.classList.contains("on")) { k.g.classList.remove("on"); k.g.classList.add("trail"); } });
 }
 function dataTone(e) { return e.kind === "write" ? "changed" : e.kind === "lookup" ? "quiet" : (TOOL_TONE[e.tool] || "worked"); }
-function dataSays(e) { return e.kind === "write" ? "write" : e.kind === "lookup" ? "value lookup" : (TOOL_SAYS[e.tool] || "query run"); }
 
 async function lightData(e) {
   // One statement that ran on the data: light what it names, in the order it names it.
@@ -877,7 +872,6 @@ const FOLD_QUESTIONS = 6;
 // a memory larger than this is dense: unlit question and field names wait for a hover, and each
 // stored query keeps only its newest FOLD_DENSE questions drawn
 const DENSE_NODES = 28, FOLD_DENSE = 1;
-const GKIND = {Template: "query", Finding: "conclusion", Question: "question", Agent: "asker"};
 
 function memIndex() {
   const out = new Map(), inn = new Map();
