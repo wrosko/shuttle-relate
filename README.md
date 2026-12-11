@@ -154,12 +154,15 @@ Multi-step findings: [docs/findings.md](docs/findings.md); real data: [docs/real
 
 ## AI tools used
 
-`google/gemini-decision-1` (OpenRouter Decisions API) makes every runtime judgment and its
-probabilities are stored. `claude-haiku-5-5` is the agent in `shuttle try`, the benchmark
-agent and the findings benchmark's judge. `claude-opus-5-5` and `claude-haiku-5-5` are the
-query writers outside `shuttle try`; Opus drafts field meanings. `claude-sonnet-5-5` was a second benchmark agent and the judge of
-drafted meanings. `minishlab/potion-base-8M` and `google/embeddinggemma-2` are optional local
-embedders. Claude Code wrote the code, tests and documentation, and ran the measurements.
+- `google/gemini-decision-1` (OpenRouter Decisions API) makes every runtime judgment; its
+  probabilities are stored.
+- `claude-haiku-5-5` is the agent in `shuttle try`, the benchmark agent and the findings
+  benchmark's judge.
+- `claude-opus-5-5` and `claude-haiku-5-5` are the query writers outside `shuttle try`; Opus
+  drafts field meanings.
+- `claude-sonnet-5-5` was a second benchmark agent and the judge of drafted meanings.
+- `minishlab/potion-base-8M` and `google/embeddinggemma-2` are optional local embedders.
+- Claude Code wrote the code, tests and documentation, and ran the measurements.
 
 ## Tests, licence, data
 
