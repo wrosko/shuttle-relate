@@ -85,5 +85,10 @@ Then say in at most three sentences what this reading changes and how many of yo
 EARLIER = """Earlier in this session (for follow-ups only):
 You were asked: {question}
 You answered: {answer}
-
+{since}
 Now: {now}"""
+
+# what a person changed in the data after the earlier answer, so the agent says why figures moved
+SINCE = (
+    "Since then a person changed the data: {changes}. Figures that moved since come from that.\n"
+)

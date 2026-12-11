@@ -2230,9 +2230,10 @@ function rowFigures(x) {
   tables.forEach((e) => tableFigures(e, got));
   // what an answer may cite: earlier answers and their rows, and what stored conclusions recorded
   X.slice(0, X.indexOf(x)).forEach((y) => {
-    got.push(...textFigures(y.answer));
+    got.push(...textFigures(y.answer), ...textFigures(y.note));  // a note: a record changed from the page
     (y.steps || []).forEach((e) => (e.rows || []).forEach((row) => Array.isArray(row) && row.forEach((v) => { if (!nested(v) && numeric(v)) got.push(cellFigure(v)); })));
   });
+  ((x.diff && x.diff.because) || []).forEach((t) => got.push(...textFigures(t)));
   M.all.forEach((d) => { if (d.label === "Finding") [d.text, ...(d.steps || [])].forEach((t) => got.push(...textFigures(t))); });
   return got;
 }

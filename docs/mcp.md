@@ -9,6 +9,28 @@ error is one line.
 uv run shuttle mcp --store GRAPH.rl --ledger MEMORY.rl [--graph NAME] [--sql [NAME=]PATH ...]
 ```
 
+## Claude Code, in short
+
+From a clone of shuttle (`S`), then from your own project's directory:
+
+```sh
+S=/path/to/your/shuttle-relate
+cd "$S" && uv run shuttle try --web --no-open      # builds the data and an empty memory; Ctrl-C once the address is printed
+cd /your/project
+claude mcp add --scope project shuttle -- uv run --directory "$S" shuttle mcp \
+  --store "$S/data/live/company.rl" --ledger "$S/data/live/company-memory.rl"
+```
+
+1. Register: the `claude mcp add` line above writes `.mcp.json` in your project.
+2. Approve: start `claude` there and approve the project's server once (`/mcp` lists it).
+3. Ask: `Use shuttle to answer: how many customers are on each plan tier?`
+4. Look: quit Claude Code (a memory file admits one process), then
+   `cd "$S" && uv run shuttle try --web --keep` opens the page on the same memory. Add
+   `--port 8767` (any free port) when 8766 is busy. A hit on an item stored before the page
+   opened shows no skipped-work counts: that work was done in the earlier session.
+
+Details, keys and prompts to try: [Claude Code](#claude-code) below.
+
 The server starts without keys. It then prints one line to stderr naming the missing
 variables; the read-only tools (`schema`, `templates`, `explain`, `why`, `impact`, `drift`,
 `plan`) work, and a tool call that needs a model returns a refusal naming the variable.
@@ -293,8 +315,8 @@ learned). To start Claude Code on an empty memory instead, build both files and 
 (Ctrl-C) once it says where it is:
 
 ```sh
-S=/path/to/your/shuttle/clone
-cd "$S" && uv run shuttle try --web --fresh --no-open    # Ctrl-C once the address is printed
+S=/path/to/your/shuttle-relate
+cd "$S" && uv run shuttle try --web --no-open    # Ctrl-C once the address is printed
 ```
 
 This loads the data and creates the empty memory without a model call (it makes the two free

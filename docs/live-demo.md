@@ -226,7 +226,7 @@ the `correct` action, the same as `/correct TEXT` in the terminal session.
   record buttons write to it.
 - **Each agent name is a separate conversation.** `/as NAME`, and every suggested step, starts
   from an empty context. A typed follow-up by the same agent carries its previous question and
-  answer. What one agent learned reaches another only through the memory file.
+  answer, and on the page any record changed since ("Mark paid"). What one agent learned reaches another only through the memory file.
 - **The narration** (`src/shuttle/session/narrate.py`) is computed from the tool results: it
   prints the query, the first five rows, and what the memory did, and leaves out ids. The
   "answer" paragraph is the model's own text.
@@ -624,7 +624,7 @@ tours were run again on that page with real keys, in headless Chrome:
 | 5 | `--data ntsb`, the five steps | On path. Step 2 from memory (2.8 s against 5.3 s); step 5 from the stored conclusion (3.9 s against 23.2 s). | $0.0098 |
 
 Across these runs an answer from memory took 2.0 to 4.8 s and one worked out with a single
-query 4.2 to 9.1 s.
+query 4.2 to 9.1 s. A later check the same day saw answers from memory take up to 5.7 s.
 
 ## Where it falls short
 

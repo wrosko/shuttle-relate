@@ -28,7 +28,7 @@ from shuttle.providers.agent import AgentClient
 from shuttle.session import narrate, prompts
 from shuttle.session.loop import run_exchange
 from shuttle.session.model import FROM_FINDING, FROM_MEMORY, Exchange, Step, Tour, TourStep
-from shuttle.session.prompts import CORRECTION, CORRECTION_SCOPED, EARLIER
+from shuttle.session.prompts import CORRECTION, CORRECTION_SCOPED, EARLIER, SINCE
 from shuttle.session.toolbox import Toolbox
 from shuttle.session.tours import CHANGES
 
@@ -174,7 +174,11 @@ class Shell:
             return
         earlier = self.exchanges[-1] if self.exchanges else None
         if follow_up and not message and earlier and earlier.who == who and earlier.answer:
-            message = EARLIER.format(question=earlier.question, answer=earlier.answer, now=question)
+            changed = self.changes_since(earlier)
+            since = SINCE.format(changes="; ".join(changed)) if changed else ""
+            message = EARLIER.format(
+                question=earlier.question, answer=earlier.answer, since=since, now=question
+            )
         self.show_question(who, question)
         self.steps = []
         try:
@@ -202,6 +206,10 @@ class Shell:
         if exchange.source == FROM_MEMORY:
             before = self.worked_out.get(exchange.template_id)
         self.show_closing(exchange, before)
+
+    def changes_since(self, exchange: Exchange) -> list[str]:
+        """What a person changed in the data after this exchange closed (the page only)."""
+        return []
 
     def _budget_left(self, exchange: Exchange) -> float:
         """Dollars left before the next model turn, given the exchange so far."""

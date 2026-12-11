@@ -433,6 +433,7 @@ class WebShell(Shell):
         self._last: dict[str, dict[str, Any]] = {}  # stored query id -> its rows last time
         self.changed: set[int] = set()  # id() of each exchange whose rows changed since last time
         self.changes: list[str] = []  # what was changed in the data, in order
+        self._changes_at: dict[int, int] = {}  # id() of each exchange -> len(changes) at close
         self._matches: dict[str, list[dict[str, Any]]] = {}  # answer id -> how it was matched
         self._reader: Ledger | None = None  # the memory read outside the steps' trace
         self.toolbox.on_data = self._ran_on_data
@@ -670,6 +671,7 @@ class WebShell(Shell):
         loose = self.loose_finding(exchange)
         now = figures(exchange)
         differ = self._rows_changed(exchange)
+        self._changes_at[id(exchange)] = len(self.changes)
         if differ is not None and not exchange.failure:
             self.changed.add(id(exchange))
         if self.trace:
@@ -702,6 +704,10 @@ class WebShell(Shell):
                 "readings": _served_reading(exchange),
             }
         )
+
+    def changes_since(self, exchange: Exchange) -> list[str]:
+        at = self._changes_at.get(id(exchange))
+        return [] if at is None else self.changes[at:]
 
     def do_edit(self, key: str) -> None:
         """One record of the working copy is changed, as the data set's edit says."""

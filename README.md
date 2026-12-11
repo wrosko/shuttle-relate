@@ -19,11 +19,10 @@ The memory is one Relate file. An entry for the Relate by Neo4j Hackathon.
 
 You need [`uv`](https://docs.astral.sh/uv/) and two API keys: an Anthropic key (the agent,
 `claude-haiku-5-5`) and an OpenRouter key (the memory's judgments, `google/gemini-decision-1`).
-Run every command from the repository folder. The clone URL works once the repository is
-public.
+Run every command from the repository folder.
 
 ```sh
-git clone https://github.com/wrosko/shuttle && cd shuttle
+git clone https://github.com/wrosko/shuttle-relate && cd shuttle-relate
 uv sync                                  # installs Relate and the rest
 cp .env.example .env                     # put the two keys in it
 uv run shuttle try --web                 # opens http://127.0.0.1:8766/
@@ -56,7 +55,7 @@ or another MCP client: [docs/mcp.md](docs/mcp.md).
 
 ![After one invoice was marked paid: the same stored query on the changed data, "Changed", the old figure struck through beside the new one](docs/img/live-changed.jpg)
 
-![The memory after 24 questions: stored queries, conclusions, the fields they read, the askers and questions](docs/img/live-memory.jpg)
+![The memory after the ten steps and "Run all": 15 stored queries, 2 conclusions and 30 questions, with the fields they read and the askers](docs/img/live-memory.jpg)
 
 ## Why a graph
 
@@ -146,7 +145,7 @@ not rerun. Detail and caveats: [docs/measurements.md](docs/measurements.md).
 - Single questions against a plain agent with the full schema: within a few questions of it (59 to 61 of 70 first asks against 62), and not cheaper.
 - Against Relate's stock MCP server: 59 to 61 of 70 against 54, because its sampled schema missed a rare relationship.
 - Badly named schema: 77 of 100 with drafted field meanings against 60, at $0.0094 per question against $0.0017.
-- Live sessions ([docs/live-demo.md](docs/live-demo.md)): an answer from memory took 2.0 to 4.8 s, one worked out with a single query 4.2 to 9.1 s (five live sessions on 2026-12-10, three data sets).
+- Live sessions ([docs/live-demo.md](docs/live-demo.md)): an answer from memory took 2.0 to 5.7 s, one worked out with a single query 4.2 to 9.1 s (live sessions on 2026-12-10, three data sets).
 
 Limits: memory repeats a mistake until someone corrects it; 28 to 43% of reworded questions
 came from memory; a correction is another reading, not ground truth; the benchmarks cover one
@@ -164,7 +163,7 @@ embedders. Claude Code wrote the code, tests and documentation, and ran the meas
 
 ## Tests, licence, data
 
-`uv run pytest` prints "879 passed, 4 skipped" on a fresh clone, with no key and no network
+`uv run pytest` prints "903 passed, 4 skipped" on a fresh clone, with no key and no network
 (the 4 download weights or call models and are opt-in). The agent benchmark is in
 [bench/](bench/README.md). Every command and file: [docs/reference.md](docs/reference.md).
 

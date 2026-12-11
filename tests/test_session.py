@@ -2930,6 +2930,33 @@ def test_a_stored_query_served_after_an_edit_says_which_rows_changed_and_why(tmp
         session.close()
 
 
+def test_a_follow_up_after_an_edit_tells_the_agent_what_a_person_changed(tmp_path):
+    agent = Agent(
+        [use("run", query=UNPAID_QUERY, question=UNPAID)],
+        [say("INV-1 and INV-2.")],
+        [say("Still two.")],
+        [say("Now one.")],
+    )
+    session = company_session(tmp_path, agent)
+    try:
+        session.do("ask", "agent-a", UNPAID)
+        wait(session)
+        session.do("ask", "agent-a", UNPAID)  # no edit in between: nothing to tell
+        wait(session)
+        quiet = agent.seen[-1][0]["content"]
+        assert "Earlier in this session" in quiet and "changed the data" not in quiet
+        assert "\n\nNow: " in quiet  # the template as before
+        session.do("edit", "", "INV-1")
+        wait(session)
+        session.do("ask", "agent-a", UNPAID)
+        wait(session)
+        told = agent.seen[-1][0]["content"]
+        assert "Since then a person changed the data: INV-1 marked paid (300.00)." in told
+        assert told.endswith("Now: " + UNPAID)
+    finally:
+        session.close()
+
+
 def test_the_page_server_serves_records_and_the_records_behind_a_row(commits_path, tmp_path):
     import threading
     import urllib.error

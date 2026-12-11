@@ -32,8 +32,9 @@ take. The wording of the agent's answers, the query text, the reading the agent 
 4 and the timings differ from take to take.
 
 Browser: one window 1440 by 900, zoom 100%, no other tabs or bookmarks bar, the page in its
-light theme (the default). The page fits the window; nothing needs scrolling. Record the
-browser window only.
+light theme (the default). Each step fits the window: rows that do not fit are counted as
+"+N more", a long written answer scrolls inside its own box, and the shelf and the query
+drawer open one at a time. Record the browser window only.
 
 ## Beats
 
@@ -45,11 +46,13 @@ the screen.
 
 Cut in editing (the waits measured about 76 s across the ten steps): the agent's work in
 step 1 after the path has lit, step 4 and step 6 until the verdict, steps 7 and 8 except two
-seconds on each verdict, and step 10 from "Checking it still holds" to the verdict. Cut
+seconds on each verdict, and step 10 from its first progress line to the verdict. Cut
 nothing else.
 
-1. **Open.** Do: nothing. Say: "shuttle is a memory for agents that query a graph database.
-   Left, the data's schema. Right, the question. The memory is empty."
+1. **Open.** Do: nothing. On screen: the data set switch (Company, Retail, NTSB) and "More
+   to try" on the black band; they stay out of the take. Say: "shuttle is a memory for agents
+   that query a graph database. Left, the data's schema. Right, the question. The memory is
+   empty."
 2. **Step 1, a miss.** Do: Run. Say: "support-agent asks who owes money on overdue invoices.
    Memory: miss. The agent writes a query; the path lights in the order it names the data.
    Worked out now, and the query is stored."
@@ -132,8 +135,8 @@ figures in the correction) are not given here: read them off the screen.
    ("conclusions · 1 found"), Judge (p and model), Fresh ("N queries re-run · same rows"),
    Serve. Step 9: a
    dashed amber ring and "Changed" on the label that was written to, and the verdict
-   "Changed". Step 10: "Checking it still holds" while the stored conclusion's queries run
-   again, Memory "conclusion changed", then "Conclusion out of date" in amber, the
+   "Changed". Step 10: the stored conclusion's queries run again,
+   Memory "conclusion changed", then "Conclusion out of date" in amber, the
    memory's line on what differed, the new answer and its kept steps.
 8. The shelf, newest first: the new conclusion with the replaced one indented under it, the
    "Corrected" stored query ("re-ran 2") with the "replaced" one indented under it, each

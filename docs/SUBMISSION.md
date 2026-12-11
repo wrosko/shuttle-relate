@@ -30,7 +30,7 @@ the memory, and steps through ten suggested questions and actions with a button.
 Working demo, run by the judge with their own keys (Anthropic and OpenRouter):
 
 ```sh
-git clone https://github.com/wrosko/shuttle && cd shuttle
+git clone https://github.com/wrosko/shuttle-relate && cd shuttle-relate
 uv sync && cp .env.example .env          # put the two keys in .env
 uv run shuttle try --web                 # a local page: click the suggested steps, or ask your own
 ```
@@ -104,7 +104,7 @@ figures on 2026-12-09 and 10.
 - Multi-step tasks (14 tasks, 42 follow-ons): with stored findings, follow-ons had about 5
   points more facts right in fewer tool calls, at about twice the cost.
 - Live session timing ([live-demo.md](live-demo.md)): an answer
-  from memory took 2.0 to 4.8 s, one worked out with a single query 4.2 to 9.1 s (five live sessions on 2026-12-10, three data sets).
+  from memory took 2.0 to 5.7 s, one worked out with a single query 4.2 to 9.1 s (live sessions on 2026-12-10, three data sets).
 
 Limits: memory repeats a mistake until something notices; a correction is another reading,
 not ground truth; one synthetic company plus one public data set, mostly single runs, no real
@@ -113,12 +113,12 @@ users' questions.
 ## How to reproduce
 
 ```sh
-git clone https://github.com/wrosko/shuttle && cd shuttle
+git clone https://github.com/wrosko/shuttle-relate && cd shuttle-relate
 uv sync && cp .env.example .env          # the two keys
 uv run shuttle try --web                 # the live session; all ten steps cost about $0.013
 uv run shuttle try --web --data ntsb     # the same on real public data (NTSB, 2022)
 uv run shuttle try                       # the same session in the terminal
-uv run pytest                            # 879 passed, 4 skipped (opt-in); no key, no network
+uv run pytest                            # 903 passed, 4 skipped (opt-in); no key, no network
 ```
 
 Without keys, a recording: `uv run shuttle demo setup && uv run shuttle demo run`, or
