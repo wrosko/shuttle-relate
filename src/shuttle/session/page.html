@@ -874,6 +874,9 @@ function stateOf(item) {
 const G = {pos: new Map(), shown: new Map(), els: new Map(), edgeEls: [], frame: 0, size: "", model: null, lit: null, hover: ""};
 const V = {mode: "data", manual: false};
 const FOLD_QUESTIONS = 6;
+// a memory larger than this is dense: unlit question and field names wait for a hover, and each
+// stored query keeps only its newest FOLD_DENSE questions drawn
+const DENSE_NODES = 28, FOLD_DENSE = 1;
 const GKIND = {Template: "query", Finding: "conclusion", Question: "question", Agent: "asker"};
 
 function memIndex() {
@@ -933,12 +936,12 @@ function memModel() {
   });
   M.edges.filter((e) => ["CORRECTS", "ALTERNATIVE_TO", "READS_AS"].includes(e.type)).forEach((e) => link(e.start, e.end, [e.type]));
   // a stored query asked many ways: its newest questions are drawn, the rest counted on it
-  const lit = G.lit || {nodes: new Map()};
+  const lit = G.lit || {nodes: new Map()}, dense = nodes.size > DENSE_NODES, fold = dense ? FOLD_DENSE : FOLD_QUESTIONS;
   nodes.forEach((t) => {
     if (t.kind !== "query") return;
     const qs = [...links.values()].filter((k) => k.b === t.id && nodes.get(k.a).kind === "question").map((k) => nodes.get(k.a));
-    if (qs.length <= FOLD_QUESTIONS) return;
-    const keep = new Set(qs.slice().sort((p, q) => String(q.d.at).localeCompare(String(p.d.at))).slice(0, FOLD_QUESTIONS).map((q) => q.id));
+    if (qs.length <= fold) return;
+    const keep = new Set(qs.slice().sort((p, q) => String(q.d.at).localeCompare(String(p.d.at))).slice(0, fold).map((q) => q.id));
     qs.forEach((q) => { if (!keep.has(q.id) && !lit.nodes.has(q.id)) q.folded = (q.folded || 0) + 1; });
     t.more = qs.filter((q) => !keep.has(q.id) && !lit.nodes.has(q.id)).length;
   });
@@ -948,7 +951,7 @@ function memModel() {
     if (q.folded >= reach) q.hidden = true;
   });
   const shown = new Map([...nodes].filter(([, n]) => !n.hidden));
-  return {nodes: shown, links: [...links.values()].filter((k) => shown.has(k.a) && shown.has(k.b))};
+  return {nodes: shown, links: [...links.values()].filter((k) => shown.has(k.a) && shown.has(k.b)), dense};
 }
 
 const LANE = {asker: .08, question: .3, conclusion: .5, query: .56, field: .8};
@@ -1053,7 +1056,7 @@ function queryLabel(n) {
   return only.length ? clip(n.label, 18) + " · " + only.slice(0, 2).join(", ") : own;
 }
 function badgeOf(n) {
-  if (n.kind === "query") return [n.answers ? n.answers + "×" : "", n.more ? "+" + n.more + " questions" : ""].filter(Boolean).join(" · ");
+  if (n.kind === "query") return [n.answers ? n.answers + "×" : "", n.more ? "+" + plural(n.more, "question") : ""].filter(Boolean).join(" · ");
   return "";
 }
 
@@ -1068,13 +1071,15 @@ function drawMemory() {
   if (!eg) { eg = sv("g", {class: "edges"}); ng = sv("g", {class: "nodes"}); svg.appendChild(eg); svg.appendChild(ng); }
   const lit = G.lit || {nodes: new Map(), links: new Map()};
   eg.replaceChildren();
-  G.edgeEls = model.links.map((k) => {
-    const tone = lit.links.get(k.key) || lit.links.get(k.b + ">" + k.a);
+  const toneOf = (k) => lit.links.get(k.key) || lit.links.get(k.b + ">" + k.a);
+  // the lit relationships are drawn last, so no unlit line runs over their names
+  G.edgeEls = model.links.slice().sort((p, q) => (toneOf(p) ? 1 : 0) - (toneOf(q) ? 1 : 0)).map((k) => {
+    const tone = toneOf(k);
     const g = sv("g", {class: "ge" + (tone ? " lit " + tone : "") + (G.hover && (k.a === G.hover || k.b === G.hover) ? " hov" : "")});
     const line = sv("line"), text = sv("text", {class: "halo"});
     g.appendChild(line); g.appendChild(text);
     eg.appendChild(g);
-    return {k, line, text};
+    return {k, g, line, text};
   });
   const seen = new Set();
   model.nodes.forEach((n) => {
@@ -1130,15 +1135,29 @@ function glide(model) {
   cancelAnimationFrame(G.frame);
   const moved = [...model.nodes.keys()].some((id) => { const a = from.get(id), b = to.get(id); return Math.abs(a.x - b.x) + Math.abs(a.y - b.y) > .5; });
   if (!moved || still || instant) { put(1); edgeLabels(); return; }
+  G.edgeEls.forEach(({text}) => { text.style.visibility = "hidden"; });  // placed once the nodes stop
   const t0 = performance.now();
   const frame = (now) => { const f = Math.min(1, (now - t0) / 450), e = 1 - Math.pow(1 - f, 3); put(e); if (f < 1) G.frame = requestAnimationFrame(frame); else edgeLabels(); };
   put(0);
   G.frame = requestAnimationFrame(frame);
 }
+const PADX = 5;  // the clear space either side of a label
+function crosses(r, a, b) {
+  // whether the line from a to b runs through the box r (Liang-Barsky clipping)
+  let t0 = 0, t1 = 1;
+  const dx = b.x - a.x, dy = b.y - a.y;
+  for (const [p, q] of [[-dx, a.x - r.x], [dx, r.x + r.w - a.x], [-dy, a.y - r.y], [dy, r.y + r.h - a.y]]) {
+    if (p === 0) { if (q < 0) return false; continue; }
+    const t = q / p;
+    if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; }
+  }
+  return t0 < t1;
+}
 function edgeLabels() {
-  // A relationship's name sits on its line, inside the panel, where it covers no node, no badge,
-  // no lit name and no other relationship's name; with no such place it is hidden. A faint
-  // node name or badge under a placed relationship name is hidden: lit labels win.
+  // A relationship's name sits by its line, inside the panel, where it covers no node, no badge,
+  // no lit name and no other relationship's name, and the fewest lines cross it; with no such
+  // place it is hidden. A faint node name or badge under a placed relationship name is hidden:
+  // lit labels win.
   const [W, H] = gbox(), boxes = [], faint = [];
   G.els.forEach((e, id) => {
     const p = G.shown.get(id);
@@ -1147,47 +1166,51 @@ function edgeLabels() {
     const strong = e.g.classList.contains("lit") || e.g.classList.contains("hov") || e.g.classList.contains("k-asker");
     [e.g.querySelector(".s"), ...e.g.querySelectorAll("text.nm, text.bd")].forEach((t) => {
       if (!t || getComputedStyle(t).display === "none") return;
-      const b = t.getBBox(), r = {x: p.x + b.x - 2, y: p.y + b.y - 1, w: b.width + 4, h: b.height + 2};
+      const b = t.getBBox(), pad = t.tagName === "text" ? PADX : 2, r = {x: p.x + b.x - pad, y: p.y + b.y - 1, w: b.width + 2 * pad, h: b.height + 2};
       if (!strong && t.tagName === "text") faint.push([t, r]); else boxes.push(r);
     });
   });
   const meet = (r, o) => Math.max(0, Math.min(r.x + r.w, o.x + o.w) - Math.max(r.x, o.x)) * Math.max(0, Math.min(r.y + r.h, o.y + o.h) - Math.max(r.y, o.y));
   const cover = (r) => boxes.reduce((sum, o) => sum + meet(r, o), 0);
+  const segs = G.edgeEls.map(({k}) => ({k, a: G.shown.get(k.a), b: G.shown.get(k.b)}));
   G.edgeEls.forEach(({k, text}) => {
     text.style.visibility = "";
     if (getComputedStyle(text).display === "none") return;
-    const a = G.shown.get(k.a), b = G.shown.get(k.b);
-    const w = text.getComputedTextLength() + 6;
+    const a = G.shown.get(k.a), b = G.shown.get(k.b), dx = b.x - a.x, dy = b.y - a.y;
+    const w = text.getComputedTextLength();
     let pick = null;
-    for (const f of [.5, .38, .62, .28, .72, .2, .8]) {
-      for (const dy of [-4, 12]) {
-        const x = a.x + (b.x - a.x) * f, y = a.y + (b.y - a.y) * f + dy, r = {x: x - w / 2, y: y - 10, w, h: 13};
+    // above or below a flat line, beside a steep one; a line through the name costs, its own least
+    for (const [i, f] of [.5, .38, .62, .28, .72, .2, .8].entries()) {
+      for (const [ox, oy, anchor] of [[0, -5, "middle"], [0, 13, "middle"], [7, 4, "start"], [-7, 4, "end"]]) {
+        const x = a.x + dx * f + ox, y = a.y + dy * f + oy, x0 = anchor === "middle" ? x - w / 2 : anchor === "end" ? x - w : x;
+        const r = {x: x0 - PADX, y: y - 10, w: w + 2 * PADX, h: 14}, ink = {x: x0, y: y - 8, w, h: 10};
         if (r.x < 6 || r.x + r.w > W - 6 || r.y < 4 || r.y + r.h > H - 4 || cover(r)) continue;
-        pick = [x, y, r];
-        break;
+        const under = faint.filter(([, o]) => meet(r, o) > 0).length;
+        const across = segs.reduce((n, s) => n + (crosses(ink, s.a, s.b) ? (s.k === k ? 1 : 4) : 0), 0);
+        const score = under * 100 + across * 10 + i;
+        if (!pick || score < pick.score) pick = {score, x, y, anchor, r};
       }
-      if (pick) break;
+      if (pick && pick.score < 10) break;
     }
     text.style.visibility = pick ? "" : "hidden";
     if (!pick) return;
-    text.setAttribute("x", pick[0]); text.setAttribute("y", pick[1]);
-    boxes.push(pick[2]);
-    faint.forEach(([t, r]) => { if (meet(r, pick[2]) > 0) t.classList.add("under"); });
+    text.setAttribute("x", pick.x); text.setAttribute("y", pick.y); text.style.textAnchor = pick.anchor;
+    boxes.push(pick.r);
+    faint.forEach(([t, r]) => { if (meet(r, pick.r) > 0) t.classList.add("under"); });
   });
 }
 function paintEdges() {
-  $("gsvg").querySelectorAll("g.ge").forEach((g, i) => {
-    const k = G.model.links[i];
-    g.classList.toggle("hov", !!G.hover && !!k && (k.a === G.hover || k.b === G.hover));
-  });
+  G.edgeEls.forEach(({k, g}) => g.classList.toggle("hov", !!G.hover && (k.a === G.hover || k.b === G.hover)));
   edgeLabels();
 }
 function thinLabels(model, lit) {
-  // Each label takes the first of a few places that covers no node and no label placed before
-  // it, inside the panel; the lit ones go first, and a node's count badge follows its label. A
-  // label with no free place is hidden (shown on hover), except a lit one, which tries places
-  // farther out and then takes the place it covers least in.
-  const rank = (n) => (lit.nodes.has(n.id) ? 0 : {query: 1, conclusion: 1, asker: 2, field: 3, question: 4}[n.kind]);
+  // Each label takes the place, of a few, that covers no node and no label placed before it,
+  // inside the panel, with the fewest lines through it; the lit ones go first, then conclusions,
+  // and a node's count badge follows its label. A label with no free place is hidden (shown on
+  // hover), and so is an unlit one a lit line runs through; a lit one tries places farther out
+  // and then takes the place it covers least in. A dense memory names only what is lit, its
+  // stored queries and its conclusions.
+  const rank = (n) => (lit.nodes.has(n.id) ? 0 : {conclusion: 1, query: 1.5, asker: 2, field: 3, question: 4}[n.kind]);
   const [W, H] = gbox(), boxes = [];
   model.nodes.forEach((n) => {  // the shapes themselves
     const e = G.els.get(n.id), p = G.pos.get(n.id), sh = e && e.g.querySelector(".s");
@@ -1195,35 +1218,43 @@ function thinLabels(model, lit) {
     const b = sh.getBBox();
     boxes.push({x: p.x + b.x - 3, y: p.y + b.y - 3, w: b.width + 6, h: b.height + 6, id: n.id});  // a node's own shape keeps 1 px, not 3
   });
-  const cover = (r, self) => boxes.reduce((sum, o) => { const k = o.id === self ? 2 : 0; return sum + Math.max(0, Math.min(r.x + r.w, o.x + o.w - k) - Math.max(r.x, o.x + k)) * Math.max(0, Math.min(r.y + r.h, o.y + o.h - k) - Math.max(r.y, o.y + k)); }, 0);
+  // the clear space is kept from other labels and nodes; from its own node, the text keeps 1 px
+  const cover = (r, self, ink) => boxes.reduce((sum, o) => { const k = o.id === self ? 2 : 0, q = o.id === self ? ink : r; return sum + Math.max(0, Math.min(q.x + q.w, o.x + o.w - k) - Math.max(q.x, o.x + k)) * Math.max(0, Math.min(q.y + q.h, o.y + o.h - k) - Math.max(q.y, o.y + k)); }, 0);
+  const segs = model.links.map((k) => ({a: G.pos.get(k.a), b: G.pos.get(k.b), lit: !!(lit.links.get(k.key) || lit.links.get(k.b + ">" + k.a))}));
   const PLACES = {
     question: [[0, -9, "middle"], [0, 17, "middle"], [-8, -6, "end"], [8, -6, "start"], [8, 12, "start"], [-8, 12, "end"]],
     query: [[0, 22, "middle"], [0, -12, "middle"], [12, 4, "start"], [-12, 4, "end"]],
     conclusion: [[0, 22, "middle"], [0, -12, "middle"], [12, 4, "start"], [-12, 4, "end"]],
     field: [[9, 3.5, "start"], [-9, 3.5, "end"], [0, -9, "middle"], [0, 16, "middle"]],
   };
+  const off = (t, places) => { t.classList.add("off"); t.setAttribute("x", places[0][0]); t.setAttribute("y", places[0][1]); t.setAttribute("text-anchor", places[0][2]); };
   const place = (t, p, places, on, self) => {
-    // the first free place in the panel; for a lit label, then the ones farther out
-    const tries = on ? [0, -12, 12, -24, 24].flatMap((more) => places.map(([dx, dy, anchor]) => [dx, dy + more, anchor])) : places;
+    // the clearest place in the panel; for a lit label, then the ones farther out
+    const tries = on ? [0, -12, 12, -24, 24].flatMap((more, ring) => places.map(([dx, dy, anchor]) => [dx, dy + more, anchor, Math.ceil(ring / 2)])) : places.map((q) => [...q, 0]);
     let best = null;
-    for (const [dx, dy, anchor] of tries) {
+    for (const [dx, dy, anchor, ring] of tries) {
       t.setAttribute("x", dx); t.setAttribute("y", dy); t.setAttribute("text-anchor", anchor);
       const b = t.getBBox();
       let shift = 0;
       if (p.x + b.x < 12) shift = 12 - (p.x + b.x); else if (p.x + b.x + b.width > W - 12) shift = W - 12 - (p.x + b.x + b.width);
       if (p.y + b.y < 4 || p.y + b.y + b.height > H - 4) continue;
-      const r = {x: p.x + b.x + shift - 2, y: p.y + b.y - 1, w: b.width + 4, h: b.height + 2}, c = cover(r, self);
-      if (!best || c < best.c) best = {c, dx: dx + shift, dy, anchor, r};
-      if (c === 0) break;
+      const r = {x: p.x + b.x + shift - PADX, y: p.y + b.y - 1, w: b.width + 2 * PADX, h: b.height + 2};
+      const c = cover(r, self, {x: p.x + b.x + shift, y: p.y + b.y, w: b.width, h: b.height}), ink = {x: p.x + b.x + shift, y: p.y + b.y + 2, w: b.width, h: b.height - 4};
+      let lines = 0, litLines = 0;
+      segs.forEach((s) => { if (crosses(ink, s.a, s.b)) { lines++; if (s.lit) litLines++; } });
+      const score = c * 1000 + (lines + litLines) * 4 + ring;
+      if (!best || score < best.score) best = {score, c, litLines, dx: dx + shift, dy, anchor, r};
+      if (score === 0) break;
     }
-    if (!best || (best.c > 0 && !on)) { t.classList.add("off"); t.setAttribute("x", places[0][0]); t.setAttribute("y", places[0][1]); t.setAttribute("text-anchor", places[0][2]); return; }
+    if (!best || (!on && (best.c > 0 || best.litLines > 0))) { off(t, places); return; }
     t.setAttribute("x", best.dx); t.setAttribute("y", best.dy); t.setAttribute("text-anchor", best.anchor);
     boxes.push(best.r);
   };
   [...model.nodes.values()].sort((a, b) => rank(a) - rank(b)).forEach((n) => {
     const e = G.els.get(n.id), t = e && e.g.querySelector("text.nm"), bd = e && e.g.querySelector("text.bd");
     const p = G.pos.get(n.id), on = lit.nodes.has(n.id), r = GR[n.kind];
-    if (t && n.kind !== "asker" && (n.kind !== "question" || on)) { t.classList.remove("off"); place(t, p, PLACES[n.kind], on, n.id); }
+    if (t && n.kind === "field" && model.dense && !on) off(t, PLACES.field);
+    else if (t && n.kind !== "asker" && (n.kind !== "question" || on)) { t.classList.remove("off"); place(t, p, PLACES[n.kind], on, n.id); }
     if (bd) { bd.classList.remove("off"); place(bd, p, [[r + 5, -r - 4, "start"], [-r - 5, -r - 4, "end"], [r + 5, r + 10, "start"], [-r - 5, r + 10, "end"]], on, n.id); }
   });
 }
