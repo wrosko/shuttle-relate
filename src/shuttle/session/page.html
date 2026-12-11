@@ -1457,7 +1457,10 @@ async function handle(e) {
     if (e.readings) x.readings = e.readings;
     if (e.tool === "ask" && e.match && e.match.length) x.how = e.match;
     if (e.tool === "find" && e.match && e.match.length) x.how = (x.how || []).filter((st) => st.target !== "conclusions").concat(e.match);  // then the conclusions were searched
-    const stale = (e.lines || []).filter((line) => /^CHANGED:/.test(line)).map((line) => line.replace(/^CHANGED:\s*/, ""));
+    const stale = (e.lines || []).filter((line) => /^CHANGED:/.test(line)).map((line) => {  // a label, not the memory's sentence
+      const m = line.match(/(\d+) of (\d+) queries/);
+      return m ? `data changed · ${m[1]} of ${m[2]} queries differ` : "data changed since written";
+    });
     if (stale.length) x.staleLines = stale;
     if (e.answer_id && e.columns) {
       const table = {id: e.answer_id, columns: e.columns, rows: e.rows || [], row_count: e.row_count};
@@ -2234,6 +2237,10 @@ function rowFigures(x) {
     (y.steps || []).forEach((e) => (e.rows || []).forEach((row) => Array.isArray(row) && row.forEach((v) => { if (!nested(v) && numeric(v)) got.push(cellFigure(v)); })));
   });
   ((x.diff && x.diff.because) || []).forEach((t) => got.push(...textFigures(t)));
+  x.steps.forEach((e) => {  // what the queries themselves say: "percentile 0.5", a limit, a value
+    got.push(...textFigures(e.query));
+    Object.values(e.params || {}).forEach((v) => { if (numeric(v)) got.push(cellFigure(v)); });
+  });
   M.all.forEach((d) => { if (d.label === "Finding") [d.text, ...(d.steps || [])].forEach((t) => got.push(...textFigures(t))); });
   return got;
 }
