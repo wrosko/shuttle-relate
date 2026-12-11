@@ -70,6 +70,18 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
 
+def _add(parent: Any, name: str, run: Any, text: str, *, store: bool, dry_run: bool) -> Any:
+    command = parent.add_parser(name, help=text)
+    command.set_defaults(run=run)
+    if store:
+        command.add_argument("--store", required=True, help="the graph to question (.rl)")
+        command.add_argument("--graph", help="graph name (default: the store's file name)")
+    command.add_argument("--ledger", help=LEDGER_HELP)
+    if dry_run:
+        command.add_argument("--dry-run", action="store_true", help="no model calls and no writes")
+    return command
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="shuttle",
@@ -84,26 +96,31 @@ def _parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    _register_core(commands)
+    _register_templates(commands)
+    _register_demo(commands)
+    _register_store(commands)
 
-    def add(parent: Any, name: str, run: Any, text: str, *, store: bool, dry_run: bool) -> Any:
-        command = parent.add_parser(name, help=text)
-        command.set_defaults(run=run)
-        if store:
-            command.add_argument("--store", required=True, help="the graph to question (.rl)")
-            command.add_argument("--graph", help="graph name (default: the store's file name)")
-        command.add_argument("--ledger", help=LEDGER_HELP)
-        if dry_run:
-            command.add_argument(
-                "--dry-run", action="store_true", help="no model calls and no writes"
-            )
-        return command
+    command = _add(commands, "mcp", _mcp, "serve the tools to an AI agent over MCP (stdio)",
+                   store=True, dry_run=False)  # fmt: skip
+    cli_targets.add_sql(command)
+    cli_plans.register(commands, _add)
+    cli_meanings.register(commands, _add)
+    cli_teach.register(commands, _add)
+    cli_recall.register(commands, _add)
+    cli_findings.register(commands, _add)
+    cli_ui.register(commands)
+    cli_try.register(commands)
+    return parser
 
+
+def _register_core(commands: Any) -> None:
     config = commands.add_parser("config", help="inspect configuration")
     config_commands = config.add_subparsers(dest="config_command", required=True, metavar="COMMAND")
     show = config_commands.add_parser("show", help="resolved backends and models (never keys)")
     show.set_defaults(run=lambda _: print(load_settings().describe()))
 
-    command = add(commands, "ask", _ask, "answer a question, or refuse", store=True, dry_run=True)
+    command = _add(commands, "ask", _ask, "answer a question, or refuse", store=True, dry_run=True)
     command.add_argument("question", help="the question, in plain language (quote it)")
     command.add_argument("--order", help="rungs to try, e.g. registry,grammar,generator")
     command.add_argument("--json", action="store_true", help="print the outcome as JSON")
@@ -114,8 +131,8 @@ def _parser() -> argparse.ArgumentParser:
                          "served, and the answer is recorded as theirs")  # fmt: skip
     cli_targets.add_sql(command, target=True)
 
-    command = add(commands, "resolve", _resolve, "choose a reading of an ambiguous question",
-                  store=True, dry_run=True)  # fmt: skip
+    command = _add(commands, "resolve", _resolve, "choose a reading of an ambiguous question",
+                   store=True, dry_run=True)  # fmt: skip
     command.add_argument("answer_id", help="the id of the ambiguous answer")
     command.add_argument("choice", help="the number of a candidate reading, or 'none'")
     command.add_argument(
@@ -126,12 +143,12 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--note", default="", help=NOTE_HELP)
     command.add_argument("--json", action="store_true", help="print the outcome as JSON")
 
-    command = add(
+    command = _add(
         commands, "explain", _explain, "the decision trail of an answer", store=False, dry_run=False
     )
     command.add_argument("answer_id", help=ANSWER_HELP)
 
-    command = add(commands, "correct", _correct, "correct a decision", store=True, dry_run=True)
+    command = _add(commands, "correct", _correct, "correct a decision", store=True, dry_run=True)
     command.add_argument("decision_id", help="the decision to correct (from `shuttle explain`)")
     command.add_argument("choice", help="the right option id (true/false for a yes/no decision)")
     command.add_argument("--by", required=True, help="who is correcting")
@@ -141,7 +158,7 @@ def _parser() -> argparse.ArgumentParser:
         "--no-recompile", action="store_true", help="record the correction; recompute nothing"
     )
 
-    command = add(
+    command = _add(
         commands,
         "replay",
         _replay,
@@ -151,11 +168,13 @@ def _parser() -> argparse.ArgumentParser:
     )
     command.add_argument("--order", help="replay with this rung order in place of the recorded one")
 
+
+def _register_templates(commands: Any) -> None:
     templates = commands.add_parser("templates", help="the template registry")
     sub = templates.add_subparsers(dest="templates_command", required=True, metavar="COMMAND")
-    command = add(sub, "list", _templates_list, "list templates", store=False, dry_run=False)
+    command = _add(sub, "list", _templates_list, "list templates", store=False, dry_run=False)
     command.add_argument("--graph", help="only this graph's templates")
-    command = add(sub, "add", _templates_add, "register a template", store=True, dry_run=True)
+    command = _add(sub, "add", _templates_add, "register a template", store=True, dry_run=True)
     command.add_argument("--question", help="the question the query answers")
     command.add_argument("--cypher", help="the query; $name parameters and/or literals")
     command.add_argument("--params", default="{}", help="JSON object of example values")
@@ -164,17 +183,19 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--description", default="", help="what the query returns, in words")
     command.add_argument("--by", required=True, help="who or what wrote the template")
     command.add_argument("--approved-by", default="", help="approve it now, as this approver")
-    cli_templates.add_search(sub, add)
-    cli_templates.add_embed(commands, add)
-    command = add(sub, "approve", _templates_approve, "record a person's approval of a template",
-                  store=False, dry_run=True)  # fmt: skip
+    cli_templates.add_search(sub, _add)
+    cli_templates.add_embed(commands, _add)
+    command = _add(sub, "approve", _templates_approve, "record a person's approval of a template",
+                   store=False, dry_run=True)  # fmt: skip
     command.add_argument("template_id", help="the template's id (from `templates list`)")
     command.add_argument("--by", required=True, help="the person or named approver")
     command.add_argument("--note", default="", help=NOTE_HELP)
-    command = add(sub, "impact", _templates_impact, "what a rename breaks", store=True,
-                  dry_run=False)  # fmt: skip
+    command = _add(sub, "impact", _templates_impact, "what a rename breaks", store=True,
+                   dry_run=False)  # fmt: skip
     command.add_argument("element", help="a label, a relationship type, or Owner.property")
 
+
+def _register_demo(commands: Any) -> None:
     demo = commands.add_parser(
         "demo", help="the demo: set up the synthetic company graph, run it, record it"
     )
@@ -220,6 +241,8 @@ def _parser() -> argparse.ArgumentParser:
     cli_demo.register(demo_commands, commands)
     cli_targets.register(demo_commands)
 
+
+def _register_store(commands: Any) -> None:
     store = commands.add_parser("store", help="portable dump and load of Relate stores")
     store_commands = store.add_subparsers(dest="store_command", required=True, metavar="COMMAND")
     command = store_commands.add_parser("dump", help="write a store to a .jsonl.gz dump")
@@ -246,18 +269,6 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("store", help="the store to read (.rl), opened read-only")
     command.add_argument("query", help="the query (quote it)")
     command.add_argument("--params", default="{}", help="its parameters, as a JSON object")
-
-    command = add(commands, "mcp", _mcp, "serve the tools to an AI agent over MCP (stdio)",
-                  store=True, dry_run=False)  # fmt: skip
-    cli_targets.add_sql(command)
-    cli_plans.register(commands, add)
-    cli_meanings.register(commands, add)
-    cli_teach.register(commands, add)
-    cli_recall.register(commands, add)
-    cli_findings.register(commands, add)
-    cli_ui.register(commands)
-    cli_try.register(commands)
-    return parser
 
 
 # --------------------------------------------------------------------------- helpers
