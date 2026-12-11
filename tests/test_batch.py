@@ -245,3 +245,42 @@ def test_run_all_asks_an_example_question_a_row_depends_on_first(commits_path, t
         assert done["batch"]["done"] == 3 and done["batch"]["ended"] == "done"
     finally:
         session.close()
+
+
+def test_each_row_lists_the_asker_it_runs_as(commits_path, tmp_path):
+    # two rows by one asker: the second would be a follow-up, so it lists, and runs as, another
+    tries = (Try("New", Q[0], "agent-a"), Try("New", Q[1], "agent-a"), Try("New", Q[2], "agent-b"))
+    session = web_session(
+        commits_path, tmp_path, Agent([say("1")], [say("2")], [say("3")]), tour_of((), tries)
+    )
+    session.pause = 0
+    try:
+        listed = [t["who"] for t in session.state()["tries"]["items"]]
+        session.do("batch", "", "more")
+        done = wait(session)
+        whos = [e["who"] for e in done["events"] if e["t"] == "question"]
+        assert whos == listed and listed[0] != listed[1]
+        assert [t["result"]["who"] for t in done["tries"]["items"]] == listed
+    finally:
+        session.close()
+
+
+def test_a_row_whose_rows_changed_reads_changed_and_counts_as_from_memory():
+    from types import SimpleNamespace
+
+    from shuttle.session.model import FROM_MEMORY, WORKED_OUT
+    from shuttle.session.web import tries
+
+    tour = tour_of()
+    ask = lambda q, who, source: SimpleNamespace(  # noqa: E731
+        question=q, who=who, answer="ok", failure="", source=source, seconds=1.0
+    )
+    a, b = ask(Q[0], "agent-a", FROM_MEMORY), ask(Q[1], "agent-b", FROM_MEMORY)
+    c = ask(Q[2], "agent-c", WORKED_OUT)
+    got = tries(tour, [a, b, c], [], frozenset({id(b)}))
+    assert [t["result"]["verdict"] for t in got["items"]] == [
+        "From memory",
+        "Changed",
+        "Worked out now",
+    ]
+    assert (got["ran"], got["from_memory"]) == (3, 2)

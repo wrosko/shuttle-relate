@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import logging
+import os
 import signal
 import sys
 from collections.abc import Callable
@@ -38,7 +39,7 @@ KEY_USES = {
     "OPENROUTER_API_KEY": "shuttle's judgments",
 }
 NO_KEY = (
-    "Missing {what}. Put {them} in .env in the repository root (copy .env.example). "
+    "Missing {what}. Put {them} in {where} (copy .env.example). "
     "No keys: `uv run shuttle demo setup && uv run shuttle demo run` replays a recording."
 )
 
@@ -157,9 +158,12 @@ def _need_keys(settings: Settings) -> None:
         raise ConfigError(missing_keys_line(missing))
 
 
-def missing_keys_line(missing: list[str]) -> str:
+def missing_keys_line(missing: list[str], env_file: str | None = None) -> str:
+    """The one line for missing keys; it names the file SHUTTLE_ENV_FILE points at, when set."""
     what = ", ".join(f"{var} ({KEY_USES[var]})" for var in missing)
-    return NO_KEY.format(what=what, them="it" if len(missing) == 1 else "them")
+    explicit = env_file if env_file is not None else os.environ.get("SHUTTLE_ENV_FILE", "")
+    where = explicit or ".env in the repository root"
+    return NO_KEY.format(what=what, them="it" if len(missing) == 1 else "them", where=where)
 
 
 def _check_keys(settings: Settings, client: Any, out: Callable[[str], None]) -> None:

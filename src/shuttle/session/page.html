@@ -238,16 +238,21 @@ svg .hit { cursor: pointer; }
 .skipped { display: flex; flex-direction: column; gap: 8px; }
 .skipped .list { display: flex; flex-wrap: wrap; gap: 8px; }
 .skipped .list div { height: 26px; padding: 0 10px; border: 1px dashed var(--edge); font: 12px/24px var(--mono); color: var(--mute); text-decoration: line-through; }
-.skipped .sum { font: 13px var(--mono); }
+.skipped .sum { font: 13px var(--mono); display: flex; align-items: baseline; gap: 6px; }
+.skipped .sum .howm { margin-left: auto; font: 13px var(--sans); }
+#q.tight { gap: 14px; }
+#q.tight .qhead { gap: 6px; }
+#q.tight .ans { gap: 10px; }
 
 /* verdict, seconds, rows */
 .ans { display: flex; flex-direction: column; gap: 14px; flex: none; padding-bottom: 4px; }
-.verdict { display: flex; align-items: center; gap: 16px; height: 44px; flex: none; }
+.verdict { display: flex; align-items: center; flex-wrap: wrap; gap: 0 16px; min-height: 44px; flex: none; }
 .verdict .sq { width: 14px; height: 14px; flex: none; background: var(--tone); }
 .verdict .word { font-size: 36px; line-height: 44px; font-weight: 800; letter-spacing: -.015em; color: var(--tone); white-space: nowrap; }
 .verdict.t-changed .word { color: var(--changed); }
 .verdict.long .word, .verdict.long .secs { font-size: 28px; letter-spacing: -.01em; }
-.verdict .word { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.verdict .word { flex: none; }  /* never cut: what follows it wraps to the next line */
+.verdict.xlong .word, .verdict.xlong .secs { font-size: 24px; line-height: 36px; }
 .verdict .secs, .verdict .cost { flex: none; }
 .verdict .word.doing { color: var(--soft); font-size: 20px; font-weight: 600; letter-spacing: 0; }
 .verdict.running .secs { font-size: 20px; color: var(--soft); }
@@ -428,8 +433,8 @@ svg .hit { cursor: pointer; }
 .link:hover { color: var(--ink); }
 .prose { font-size: 16px; line-height: 24px; padding: 10px 2px 0; white-space: pre-line; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 7; -webkit-box-orient: vertical; cursor: pointer; }
 .prose.err { color: var(--error); font-weight: 600; }
-.unheld { text-decoration: underline dotted var(--error) 2px; text-underline-offset: 3px; }
-.sf .unheld { font: 600 11px var(--mono); color: var(--error); text-decoration: none; }
+.unheld { text-decoration: underline dotted var(--line-strong) 1px; text-underline-offset: 3px; }
+.sf .unheld { font: 11px var(--mono); color: var(--mute); text-decoration: none; }
 
 /* one line about the memory */
 .mem { flex: none; margin: 24px 32px 0; padding: 14px 0 24px; border-top: 1px solid var(--ink); }
@@ -453,15 +458,15 @@ svg .hit { cursor: pointer; }
 .mem .open { flex: none; width: 28px; height: 28px; padding: 0; border: 1px solid var(--line-strong); background: transparent; display: flex; align-items: center; justify-content: center; }
 .mem .prov { font: 12px/18px var(--mono); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mem .prov b { font-weight: 600; }
-.shelf { display: grid; grid-template-columns: minmax(0, 1fr); margin-top: 10px; max-height: 168px; overflow-y: scroll; padding-right: 8px; }
+.shelf { display: grid; grid-template-columns: minmax(0, 1fr); margin-top: 10px; max-height: clamp(84px, calc(100vh - 688px), 168px); overflow-y: scroll; padding-right: 8px; }
 .shelf::-webkit-scrollbar { width: 6px; } .shelf::-webkit-scrollbar-thumb { background: var(--line-strong); } .shelf::-webkit-scrollbar-track { background: var(--sunken); }
 .shelf button { display: flex; align-items: center; gap: 10px; height: 28px; padding: 0 4px; border: 0; border-bottom: 1px solid var(--line); background: none; text-align: left; min-width: 0; }
 .shelf button:hover { background: var(--sunken); }
 .shelf button.changed { background: var(--changed-tint); }
 .shelf .t { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.shelf .s { width: 70px; flex: none; font: 11px var(--mono); color: var(--soft); }
+.shelf .s { width: 70px; flex: none; font: 11px var(--mono); color: var(--soft); white-space: nowrap; }
 .shelf .s.changed { color: var(--changed); font-weight: 600; } .shelf .s.corrected { color: var(--corrected); font-weight: 600; }
-.shelf .x { width: 24px; flex: none; font: 11px var(--mono); text-align: right; }
+.shelf .x { min-width: 24px; flex: none; font: 11px var(--mono); text-align: right; white-space: nowrap; }
 
 /* the query that ran */
 #drawer { max-height: 48vh; overflow-y: auto; flex: none; background: var(--band); color: var(--on-band); padding: 12px 32px 14px; position: relative; }
@@ -1669,7 +1674,13 @@ function renderBar() {
 }
 
 let stepsTab = "tour", runningTry = "";
-const TRY_TONE = {"From memory": "memory", "From a stored conclusion": "memory", "Worked out now": "worked", "No answer": "error"};
+const TRY_TONE = {"From memory": "memory", "From a stored conclusion": "memory", "Changed": "changed", "Worked out now": "worked", "Corrected": "corrected", "Conclusion out of date": "changed", "No answer": "error"};
+const sameWords = (text) => String(text || "").toLowerCase().split(/\s+/).join(" ");
+function triedVerdict(t) {
+  // the verdict a row ran to, as its answer on the page says it: word and tone
+  const x = [...X].reverse().find((y) => y.closed && y.verdict && y.kind === "ask" && sameWords(y.text) === sameWords(t.text));
+  return x ? [x.verdict[1], x.verdict[0]] : [t.result.verdict, TRY_TONE[t.result.verdict] || "error"];
+}
 function renderSteps() {
   const steps = S.steps || [], nav = $("steps"), working = S.busy || playing, tried = S.tries || {items: []};
   nav.replaceChildren();
@@ -1743,8 +1754,9 @@ function renderTries(tried, working) {
     meta.appendChild(el("span", "who", t.result && !now ? t.result.who : t.who));
     if (now) { const live = el("span", "vd"); live.style.setProperty("--tone", "var(--soft)"); live.textContent = "Running"; meta.appendChild(live); }
     else if (t.result) {
-      const vd = el("span", "vd", t.result.verdict);
-      vd.style.setProperty("--tone", "var(--" + (TRY_TONE[t.result.verdict] || "error") + ")");
+      const [word, tone] = triedVerdict(t);
+      const vd = el("span", "vd", word);
+      vd.style.setProperty("--tone", "var(--" + (TONE_OF[tone] || "error") + ")");
       meta.appendChild(vd);
       meta.appendChild(el("span", "", t.result.seconds.toFixed(1) + " s"));
     }
@@ -1913,7 +1925,7 @@ function matchBlock(x) {
     const whose = mine ? "your reading" : r.reading_for.startsWith("team:") ? r.reading_for.slice(5) + "'s reading" : "everyone's reading";
     tag.appendChild(el("span", "t" + (mine ? " you" : ""), whose + (r.reading_label ? ": " + r.reading_label : "")));
     const other = (r.other_readings || [])[0];
-    if (other && other.reading) tag.appendChild(el("span", "o", (other.held_by || []).join(", ") + " reads it as " + other.reading));
+    if (other && (other.held_by || []).length) tag.appendChild(el("span", "o", other.held_by.join(", ") + (other.reading ? " reads it as " + other.reading : " has another reading")));
     tag.title = r.said || "";
     stored.appendChild(tag);
   }
@@ -2035,7 +2047,7 @@ function shortTitle(x, step) {
   if (c && c.phrase && field) return head + ": " + c.phrase + " = " + field;
   return step && step.label ? step.label : head;
 }
-function canFix(x) { return x.closed && x === X[X.length - 1] && x.kind === "ask" && x.who !== "you" && S.can_correct && !x.failure && !x.correction; }
+function canFix(x) { return x.closed && x === X[X.length - 1] && x.kind === "ask" && x.who !== "you" && S.can_correct && !x.failure && !x.correction && !!x.verdict && x.verdict[0] !== "error"; }
 function wrongButton(x) {
   const wrong = btn("wrong", "Wrong reading?");
   wrong.disabled = S.busy || playing;
@@ -2043,7 +2055,8 @@ function wrongButton(x) {
   return wrong;
 }
 function verdictRow(x) {
-  const tone = toneOf(x), row = el("div", "verdict t-" + tone + (x.closed ? (x.verdict[1].length > (innerWidth < 1400 ? 12 : 16) ? " long" : "") : " running"));
+  const n = x.closed ? x.verdict[1].length : 0, narrow = innerWidth < 1400;
+  const tone = toneOf(x), row = el("div", "verdict t-" + tone + (x.closed ? (n > (narrow ? 12 : 16) ? " long" : "") + (narrow && n > 20 ? " xlong" : "") : " running"));
   row.appendChild(el("div", "sq"));
   row.appendChild(el("div", "word" + (x.closed ? "" : " doing"), x.closed ? x.verdict[1] : (x.doing || "Working")));
   const time = el("div", "secs");
@@ -2065,7 +2078,7 @@ function verdictRow(x) {
     icon.appendChild(sv("path", {d: "M4 2 L1 6 L4 10 M10 2 L13 6 L10 10"}));
     b.appendChild(icon); b.appendChild(document.createTextNode("Query"));
     b.setAttribute("aria-expanded", String(open));
-    b.onclick = () => { $("drawer").hidden = !$("drawer").hidden; renderDrawer(); renderQ(); };
+    b.onclick = () => { $("drawer").hidden = !$("drawer").hidden; if (!$("drawer").hidden && M.open) { M.open = false; renderMem(); } renderDrawer(); renderQ(); };  // one panel at a time: the answer keeps its room
     row.appendChild(b);
   }
   return row;
@@ -2156,34 +2169,55 @@ function tidyNumbers(text) {
   // figures with a decimal part get thousands separators and two places, rounded; ids and years stay
   return String(text).replace(/(?<![\w.,-])(\d{1,15})\.(\d{1,6})(?![\w]|[.,]\d)/g, (all) => Number(all).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2}));  // rounded: 0.1786 reads 0.18
 }
-function rowFigures(x) {
-  // every number the exchange's rows hold, and how many rows each query gave; null with no rows
-  const got = [], tables = x.steps.filter((e) => e.rows && e.columns);
-  if (tables.some((e) => e.rows.length < (e.row_count || 0))) return null;  // rows not all here: no check
-  tables.forEach((e) => {
-    got.push([e.row_count, 0]);
-    // each value with half its last shown place: a row shows 0.18 for 0.1786
-    e.rows.forEach((row) => row.forEach((v) => { if (!nested(v) && numeric(v)) { const t = String(v).replace(/,/g, ""), d = (t.split(".")[1] || "").length; got.push([Number(t), d ? Math.pow(10, -d) / 2 : 0]); } }));
+const FIGURE = /(?<![\w.,-])(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(?![\w-]|[.,]\d)/g;
+const cellFigure = (v) => { const t = String(v).replace(/,/g, ""), d = (t.split(".")[1] || "").length; return [Number(t), d ? Math.pow(10, -d) / 2 : 0]; };
+const textFigures = (text) => [...String(text || "").matchAll(FIGURE)].map((m) => [Number((m[1] + (m[2] || "")).replace(/,/g, "")), m[2] ? Math.pow(10, -(m[2].length - 1)) / 2 : 0]);
+function tableFigures(e, got) {
+  // a table's cells, its row count, each figure column's sum, the sums of rows sharing a value, and shares of a sum
+  const rows = e.rows.filter(Array.isArray), fig = (v) => !nested(v) && numeric(v);
+  got.push([e.row_count || rows.length, 0], [rows.length, 0]);
+  rows.forEach((row) => row.forEach((v) => { if (fig(v)) got.push(cellFigure(v)); }));
+  const ks = (e.columns || []).map((c, k) => k), measures = ks.filter((k) => rows.length > 1 && rows.every((row) => fig(row[k])));
+  const sum = (rs, k) => { let s = 0, tol = 0; rs.forEach((row) => { const [v, t] = cellFigure(row[k]); s += v; tol += t; }); return [s, tol + 1e-9]; };
+  measures.forEach((k) => {
+    const [total, tol] = sum(rows, k), parts = rows.map((row) => cellFigure(row[k])[0]);
+    got.push([total, tol]);
+    ks.filter((g) => !measures.includes(g)).forEach((g) => {  // subtotals: rows that share a value in a column of words
+      const groups = new Map();
+      rows.forEach((row) => { const key = nested(row[g]) ? "" : String(row[g]); groups.set(key, (groups.get(key) || []).concat([row])); });
+      if (groups.size < 2 || groups.size === rows.length) return;
+      groups.forEach((rs) => { const [s, t] = sum(rs, k); got.push([s, t], [rs.length, 0]); parts.push(s); });
+    });
+    if (total) parts.forEach((v) => got.push([v / total, 0.0005]));  // a share, read as a fraction or a percent
   });
-  if (!got.length) return null;
-  // an earlier answer's rows count too: a written answer may cite what it replaced
-  X.slice(0, X.indexOf(x)).forEach((y) => (y.steps || []).forEach((e) => (e.rows || []).forEach((row) => row.forEach((v) => {
-    if (!nested(v) && numeric(v)) { const t = String(v).replace(/,/g, ""), d = (t.split(".")[1] || "").length; got.push([Number(t), d ? Math.pow(10, -d) / 2 : 0]); }
-  }))));
+}
+function rowFigures(x) {
+  // every figure the answer may rest on; null with no rows, or with rows not all here
+  const got = [], tables = x.steps.filter((e) => e.rows && e.columns);
+  if (x.table && !tables.includes(x.table)) tables.push(x.table);
+  if (!tables.length || tables.some((e) => e.rows.length < (e.row_count || 0))) return null;
+  tables.forEach((e) => tableFigures(e, got));
+  // what an answer may cite: earlier answers and their rows, and what stored conclusions recorded
+  X.slice(0, X.indexOf(x)).forEach((y) => {
+    got.push(...textFigures(y.answer));
+    (y.steps || []).forEach((e) => (e.rows || []).forEach((row) => Array.isArray(row) && row.forEach((v) => { if (!nested(v) && numeric(v)) got.push(cellFigure(v)); })));
+  });
+  M.all.forEach((d) => { if (d.label === "Finding") [d.text, ...(d.steps || [])].forEach((t) => got.push(...textFigures(t))); });
   return got;
 }
 function checkedText(x, text) {
-  // the written answer, with any large or decimal figure that no row holds marked as such
+  // the written answer, with any large or decimal figure that nothing it rests on holds marked, quietly
   const known = rowFigures(x), box = document.createDocumentFragment();
   const asked = new Set((x.text.match(/\d[\d,.]*/g) || []).map((n) => Number(n.replace(/,/g, ""))));
-  const held = (n, places) => known.some(([v, tol]) => [[v, tol], [v * 100, tol * 100]].some(([w, t]) => Math.abs(w - n) < (t + Math.pow(10, -places) / 2) * 0.999 || Math.abs(w - n) < 1e-9));
+  const held = (n, places, round) => known.some(([v, tol]) => [[v, tol], [v * 100, tol * 100]].some(([w, t]) => Math.abs(w - n) < (t + Math.max(Math.pow(10, -places), round) / 2) * 0.999 || Math.abs(w - n) < 1e-9));
   let at = 0, unmatched = 0;
-  if (known) for (const m of text.matchAll(/(?<![\w.,-])(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(?![\w-]|[.,]\d)/g)) {
+  if (known) for (const m of text.matchAll(FIGURE)) {
     const n = Number((m[1] + (m[2] || "")).replace(/,/g, "")), places = m[2] ? m[2].length - 1 : 0;
-    if ((!m[2] && (n < 100 || (n >= 1900 && n <= 2100))) || asked.has(n) || held(n, places)) continue;  // small counts and years pass
+    const round = !m[2] && n >= 1000 ? Math.pow(10, (String(Math.round(n)).match(/0+$/) || [""])[0].length) : 0;  // "about 48,000"
+    if ((!m[2] && (n < 100 || (n >= 1900 && n <= 2100))) || asked.has(n) || held(n, places, round)) continue;  // small counts and years pass
     box.appendChild(document.createTextNode(tidyNumbers(text.slice(at, m.index))));
     const mark = el("span", "unheld", tidyNumbers(m[0]));
-    mark.title = "not in the rows";
+    mark.title = "not found in the rows";
     box.appendChild(mark);
     at = m.index + m[0].length; unmatched += 1;
   }
@@ -2431,7 +2465,8 @@ function renderQ() {
       const how = btn("link howm", x.howOpen ? "hide how it matched" : "how it matched");
       how.setAttribute("aria-expanded", String(!!x.howOpen));
       how.onclick = () => { x.howOpen = !x.howOpen; renderQ(); };
-      box.appendChild(how);
+      if (skipped) skipped.querySelector(".sum").appendChild(how);  // on the line that counts what was skipped
+      else box.appendChild(how);
       if (x.howOpen) box.appendChild(stagesBlock(x));
     }
   }
@@ -2478,16 +2513,21 @@ function renderQ() {
   const rows = x.kind === "why" && x.how ? stagesBlock(x) : answerBox(x);
   if (rows) ans.appendChild(rows);
   box.appendChild(ans);
-  if (said && said.more) {  // "more" only when three lines cut the text
+  box.classList.toggle("tight", overflow(box) > 0);  // the gaps first, so rows and words keep their room
+  if (rows && x.table && !x.open.size && !x.allRows && fitting < 4) {  // as many whole rows as the column has room for
+    const want = rowsThatFit(x, box);
+    if (want !== (x.fit || 8)) { x.fit = want; fitting += 1; try { renderQ(); } finally { fitting -= 1; } return; }
+  }
+  const now = box.querySelector(".rows");
+  if (now && (x.allRows || x.open.size)) {  // all rows, or a row opened: they scroll inside the box
+    const o = overflow(box);
+    if (x.allRows || o > 0) now.style.maxHeight = Math.max(132, now.clientHeight - Math.max(0, o)) + "px";
+  }
+  shrinkToFit(x, box, said);
+  if (said && said.more) {  // "more" only when the lines shown cut the text
     const t = said.querySelector(".t");
     if (t && !x.saidOpen && t.scrollHeight <= t.clientHeight + 1) said.more.remove();
   }
-  if (rows && x.table && !x.open.size) {  // as many rows as the panel has room for
-    const room = box.clientHeight - (ans.getBoundingClientRect().top - box.getBoundingClientRect().top) - 58 - 46 - 22 - (said ? said.offsetHeight + 14 : 0), fit = Math.max(3, Math.min(8, Math.floor(room / 44)));
-    if (fit !== (x.fit || 8)) { x.fit = fit; renderQ(); return; }
-  }
-  const now = box.querySelector(".rows");
-  if (now && x.allRows) now.style.maxHeight = Math.max(132, box.getBoundingClientRect().bottom - now.getBoundingClientRect().top - 40) + "px";  // all rows, scrolled inside the box
   if (now) now.scrollTop = scroll;
   if (now && x.open.size && !scroll && !x.allRows) {  // an opened row takes room: later rows that would be cut are left out
     const edge = now.getBoundingClientRect().bottom;
@@ -2504,6 +2544,53 @@ function renderQ() {
         more.textContent = "+" + (Number(more.textContent.slice(1, -5)) + 1) + " more";
       });
   }
+}
+
+// A step fits the column with nothing cut: whole rows are left out first ("+N more"), then the
+// written answer, the kept steps and the stages scroll inside themselves.
+let fitting = 0;
+function overflow(box) { return box.scrollHeight - box.clientHeight; }
+function room(box) {
+  const last = box.lastElementChild;
+  if (!last) return box.clientHeight;
+  return box.clientHeight - (last.getBoundingClientRect().bottom - box.getBoundingClientRect().top + box.scrollTop) - 2;
+}
+function rowsThatFit(x, box) {
+  const fit = x.fit || 8, rowsEl = box.querySelector(".rows");
+  const shown = rowsEl && rowsEl.querySelector(".row.head") ? [...rowsEl.children].filter((n) => n.classList.contains("row") && !n.classList.contains("head")) : [];
+  if (!shown.length) return fit;
+  const h = Math.max(...shown.map((n) => n.offsetHeight)), o = overflow(box);
+  if (o > 0) return Math.max(1, fit - Math.ceil(o / h));
+  const free = room(box);
+  if (x.table.rows.length > shown.length && free >= h) return Math.min(8, fit + Math.floor(free / h));
+  return fit;
+}
+function shrinkToFit(x, box, said) {
+  const line = 22;
+  const t = said ? said.querySelector(".t") : null;
+  if (t && overflow(box) > 0) {  // the written answer: fewer lines, the rest a scroll inside it
+    const lines = Math.max(2, Math.floor((t.clientHeight - overflow(box)) / line));
+    if (lines * line < t.clientHeight) {
+      if (said.classList.contains("open")) { t.style.maxHeight = lines * line + "px"; t.style.overflowY = "auto"; }
+      else t.style.webkitLineClamp = String(lines);
+    }
+  }
+  const kept = box.querySelector(".kept");
+  if (kept && overflow(box) > 0) {  // the kept steps: the first ones, and how many more
+    const steps = [...kept.querySelectorAll(".s")];
+    let gone = 0;
+    while (steps.length > 1 && overflow(box) > 0) { steps.pop().remove(); gone += 1; }
+    if (gone) kept.appendChild(el("div", "s soft", "+" + gone + " more"));
+    while (overflow(box) > 0 && kept.querySelectorAll(".s").length > 1) { const s = [...kept.querySelectorAll(".s")]; s[s.length - 2].remove(); gone += 1; s[s.length - 1].textContent = "+" + gone + " more"; }
+  }
+  const stages = box.querySelector(".stages");
+  if (stages && overflow(box) > 0) { stages.style.maxHeight = Math.max(66, stages.clientHeight - overflow(box)) + "px"; stages.style.overflowY = "auto"; }
+  if (t && overflow(box) > 0) {  // still too tall: one line of the written answer
+    if (said.classList.contains("open")) t.style.maxHeight = line + "px"; else t.style.webkitLineClamp = "1";
+  }
+  const cap = box.querySelector(".qhead .cap");
+  if (cap && overflow(box) > 0) cap.remove();  // the step's caption goes before the stages shrink further
+  if (stages && overflow(box) > 0) stages.style.maxHeight = Math.max(33, stages.clientHeight - overflow(box)) + "px";
 }
 
 setInterval(() => { if (cur && !cur.closed && cur.clock) cur.clock.textContent = secs((Date.now() - cur.started) / 1000); }, 100);
@@ -2530,7 +2617,7 @@ function renderMem() {
   });
   if (items.length > MARKS) marks.insertBefore(el("span", "count", "+" + (items.length - MARKS)), marks.firstChild);
   if (storing) { const m = el("span", "mk storing" + (x.tool === "note" ? " c" : "")); m.appendChild(el("span", "dot")); marks.appendChild(m); }
-  marks.onclick = () => { M.open = !M.open; renderMem(); renderQ(); };
+  marks.onclick = () => { M.open = !M.open; if (M.open && !$("drawer").hidden) { $("drawer").hidden = true; renderDrawer(); } renderMem(); renderQ(); };
   if (!M.open) line.appendChild(marks);
   line.appendChild(el("div", "grow"));
   const open = btn("open");
@@ -2611,6 +2698,11 @@ async function copy(text, button) {
   setTimeout(() => { button.textContent = was; }, 1200);
 }
 
+// the memory line changes height (the shelf, "taught by"): the column above is fitted again
+let memHeight = 0;
+const drawMem = renderMem;
+renderMem = function () { drawMem(); const h = $("mem").offsetHeight; if (h !== memHeight) { memHeight = h; if (cur) renderQ(); } };
+
 function renderDrawer() {
   const box = $("drawer"), x = cur;
   box.replaceChildren();
@@ -2646,7 +2738,7 @@ function renderDrawer() {
     c3.onclick = () => copy(body, c3);
     if (body) head.appendChild(c3);
     const all = x.relates.reduce((n, r) => n + (r.count || 0), 0), ms = x.relates.reduce((n, r) => n + (r.ms || 0), 0);
-    head.appendChild(el("div", "figs", plural(all, "statement") + ", " + ms + " ms"));
+    head.appendChild(el("div", "figs", (x.relates.length > 1 ? "all steps: " : "") + plural(all, "statement") + ", " + ms + " ms"));
     part.appendChild(head);
     if (rel.note) part.appendChild(el("div", "note", rel.note.replace(/^Relate: /, "")));
     const searched = (x.how || []).find((st) => st.key === "search");

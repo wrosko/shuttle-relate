@@ -1138,7 +1138,7 @@ def test_the_memory_graph_shows_a_conclusion_with_tidy_numbers():
     }
     tidied = graphview.tidied(graph)
     assert tidied["nodes"][0]["text"] == "share 0.1786"
-    assert tidied["nodes"][0]["steps"] == ["sum 10698.8"]
+    assert tidied["nodes"][0]["steps"] == ["sum 10,698.80"]
     assert tidied["nodes"][1] == graph["nodes"][1]  # only conclusions are rewritten
     assert graph["nodes"][0]["text"] == "share 0.17857142857142858"  # the input is left alone
 
@@ -1419,8 +1419,9 @@ def test_more_to_try_rides_the_state_and_marks_what_each_question_did(commits_pa
         # what it depends on was not asked yet: dimmed, with a hint naming it
         assert not words["ready"] and words["hint"] == "after: ada's files"
         assert not value["ready"] and value["hint"] == "after: step 1"
-        # never the asker of the tour step it depends on
-        assert value["who"] == "agent-c"
+        # never the asker of the tour step it depends on, nor the asker of the row before it
+        # (Run all asks the rows in order: that one would be a follow-up)
+        assert value["who"] not in ("agent-b", words["who"])
 
         session.do("ask", new["who"], FILES)
         after = wait(session)["tries"]
@@ -2128,8 +2129,23 @@ def test_a_correction_under_a_stored_conclusion_reaches_the_page(tmp_path):
     held = Step("recall", {}, {"findings": [{"finding_id": "f1", "freshness": "supported"}]})
     assert graphview.changed_findings(held) == []
     assert narrate.tidy("5446.8 and 10698.800000000001 of 3 (v2.1.250)") == (
-        "5446.8 and 10698.8 of 3 (v2.1.250)"
+        "5,446.80 and 10,698.80 of 3 (v2.1.250)"
     )
+
+
+def test_tidy_leaves_ids_and_markup_out_of_shown_prose():
+    tidy = narrate.tidy
+    assert tidy("stored as a finding (f5dc0838a79e4d1b8cfbed3f1b60b66a) by finance-agent.") == (
+        "stored as a finding by finance-agent."
+    )
+    assert tidy("written by agent:support-agent; it corrected query a7ea7fd03078d3739e2df345.") == (
+        "written by support-agent; it corrected query."
+    )
+    assert tidy("the conclusion (id `0123456789abcdef`) holds") == "the conclusion holds"
+    assert tidy("owes **8624.0** (id 3f2a1b9c-1d2e-4f50-8a6b-0c1d2e3f4a5b)") == "owes 8,624.00"
+    # data values stay: codes, digits-only ids, years, versions, small decimals
+    kept = "CUS-00007 owes 2011; invoice 536365, event 20220103104439, ERA22LA087, 2.55, v2.1.250"
+    assert tidy(kept) == kept
 
 
 def test_the_page_is_told_each_stage_of_a_question_as_it_runs(commits_path, tmp_path):
@@ -3013,3 +3029,11 @@ def test_a_contradicted_stored_query_says_it_was_served_now_and_stops_from_the_n
     assert "The memory served it this once, with the rows below as they are now" in text
     assert "from the next question on, it does not serve it" in text
     assert "stops serving it until" not in text
+
+
+def test_the_missing_key_line_names_the_env_file_override():
+    from shuttle.cli_try import missing_keys_line
+
+    assert "in .env in the repository root" in missing_keys_line(["ANTHROPIC_API_KEY"], "")
+    line = missing_keys_line(["ANTHROPIC_API_KEY"], "/tmp/keys.env")
+    assert "Put it in /tmp/keys.env" in line and "repository root" not in line

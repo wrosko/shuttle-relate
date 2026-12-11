@@ -220,3 +220,40 @@ def test_the_shelf_counts_answers_a_correction_reran_and_names_a_reading_for_som
     by_id = {item["id"]: item for item in graphview.shelf(graph)}
     assert by_id["t2"]["reran"] == 2 and by_id["t2"]["reused"] == 0 and by_id["t1"]["reran"] == 0
     assert by_id["t2"]["alternative_to"] == "t1" and by_id["t1"]["alternative_to"] == ""
+
+
+def test_a_reading_whose_top_row_is_unchanged_names_the_first_row_that_changed():
+    was = [["APAC", 7], ["EMEA", 30], ["LATAM", 4]]
+    now = [["APAC", 7], ["EMEA", 27], ["LATAM", 4]]
+    assert web.headline({"rows": was}) == web.headline({"rows": now}) == "top: APAC · 7"
+    assert web.changed_headlines(was, now, "top: APAC · 7") == ("EMEA · 30", "EMEA · 27")
+    assert web.changed_headlines(was, was, "same") == ("same", "same")
+    scoped = {
+        "id": "old",
+        "query": "MATCH (c:Customer) WHERE c.status = $s RETURN c.region AS region, count(c) AS n",
+        "served": [{"answer": "a1", "params": {"s": "active"}}],
+        "corrected_by": [
+            {
+                "by": "finance-agent",
+                "query": "MATCH (c:Customer) WHERE c.status IS NULL OR c.status <> $p "
+                "RETURN c.region AS region, count(c) AS n",
+            }
+        ],
+        "opinions": [],
+        "recompute": {
+            "recomputed": [
+                {
+                    "answer": "a1",
+                    "agents": ["finance-agent"],
+                    "params": {"p": "churned"},
+                    "new_rows": 3,
+                    "new_first": now[0],
+                    "new_head": now,
+                }
+            ]
+        },
+    }
+    step = Step("recall", {"correct_with": "new", "note": "For finance-agent, active is x"}, scoped)
+    said = web.correction(step, {"a1": {"rows": was, "params": {"s": "active"}}})
+    assert (said["was"], said["now"]) == ("status = active", "status empty or status ≠ churned")
+    assert (said["rerun"][0]["was"], said["rerun"][0]["now"]) == ("EMEA · 30", "EMEA · 27")

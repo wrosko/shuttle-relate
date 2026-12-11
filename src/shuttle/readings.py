@@ -22,6 +22,7 @@ from typing import Any
 from shuttle import blindspot
 from shuttle.contracts import CompiledQuery, QuerySource, SchemaSummary, TemplateRecord
 from shuttle.graph import readings as held
+from shuttle.graph import records as graph_records
 from shuttle.graph.store import Connection
 from shuttle.registry.match import (
     Matched,
@@ -106,28 +107,54 @@ def _plain_field(element: str) -> str:
     return element.rpartition(".")[2].replace("_", " ")
 
 
+def _said(record: TemplateRecord) -> dict[str, str | None]:
+    """How a stored query reads each field it compares, with its true operator."""
+    return graph_records.readings_of(
+        record.template.text, {p.name: p.example for p in record.parameters}
+    )
+
+
 def labels(records: Sequence[TemplateRecord], notes: Mapping[str, str]) -> dict[str, str]:
     """A short label for each reading of a family, from what sets it apart: the fields it
-    compares with values that not every reading compares ("segment", "plan tier"), else the
-    fixed values it uses on a shared field ("status: overdue"), else the note left with it when
-    it was made, else "the stored query". Pure."""
+    compares with values that not every reading compares ("segment", "plan tier"), else how it
+    reads the fields the readings share, where that differs, with the true operator
+    ("segment = SMB", "status empty or status ≠ churned"), else the note left with it when it was
+    made (without a leading "For finance-agent,"), else how it reads its fields ("no filter"
+    for none). A reading that cannot be said simply is never given an equality. Pure."""
     fields = {r.id: _fields(r) for r in records}
     shared = set.intersection(*(set(f) for f in fields.values())) if fields else set()
+    said = {r.id: _said(r) for r in records}
+    every = sorted({f for one in said.values() for f in one})
     out = {}
     for record in records:
-        own = sorted(set(fields[record.id]) - shared)
+        others = [o for o in records if o.id != record.id]
+        own = [  # fields the others do not compare at all (a comparison read only in words counts)
+            e for e in sorted(set(fields[record.id]) - shared)
+            if not (others and all(e in said[o.id] for o in others))
+        ]  # fmt: skip
         if own:
             out[record.id] = ", ".join(_plain_field(e) for e in own)
             continue
+        mine = said[record.id]
         differ = [
-            f"{_plain_field(e)}: {', '.join(c)}"
-            for e, c in sorted(fields[record.id].items())
-            if c and any(fields[o.id].get(e) != c for o in records if o.id != record.id)
-        ]
+            f for f in every
+            if any(said[o.id].get(f) != mine.get(f) for o in records if o.id != record.id)
+        ]  # fmt: skip
+        words = [mine[f] for f in differ if mine.get(f)]
+        if words and all(mine.get(f, "") is not None for f in differ):
+            out[record.id] = "; ".join(str(w) for w in words)
+            continue
+        note = short_note(without_whose(notes.get(record.id, "")))
         out[record.id] = (
-            "; ".join(differ) or short_note(notes.get(record.id, "")) or ("the stored query")
+            note or "; ".join(v for v in mine.values() if v) or ("" if mine else "no filter")
         )
     return out
+
+
+def without_whose(note: str) -> str:
+    """A reading's note without the "For finance-agent," it may start with: the label says
+    whose it is already."""
+    return re.sub(r"^\s*for\s+[\w:.-]+(?:\s+team)?\s*[,:]\s*", "", note, flags=re.IGNORECASE)
 
 
 def short_note(note: str, limit: int = 60) -> str:
@@ -286,25 +313,30 @@ def describe(
 
 def said(served: Mapping[str, Any]) -> str:
     """One plain line on whose reading an answer was served."""
-    label = served.get("reading_label") or "the stored query"
+    label = served.get("reading_label") or ""
     scope = str(served.get("reading_for", EVERYONE))
     if scope == YOU:
-        line = f"your reading: {label}"
+        line = "your reading"
     elif scope.startswith(TEAM_PREFIX):
-        line = f"team {scope.removeprefix(TEAM_PREFIX)}'s reading: {label}"
+        line = f"team {scope.removeprefix(TEAM_PREFIX)}'s reading"
     else:
-        line = f"everyone's reading: {label}"
+        line = "everyone's reading"
+    line += f": {label}" if label else ""
     others = served.get("other_readings") or []
     if others:
         line += "; " + "; ".join(
             f"{_count(len(o['held_by']))} ({', '.join(o['held_by'])}) "
-            f"{'reads' if len(o['held_by']) == 1 else 'read'} it as {o['reading']}"
+            + (
+                f"{'reads' if len(o['held_by']) == 1 else 'read'} it as {o['reading']}"
+                if o["reading"]
+                else f"{'has' if len(o['held_by']) == 1 else 'have'} another reading"
+            )
             for o in others
         )
     elif scope != EVERYONE:
         everyone = next((r for r in served.get("readings") or [] if r.get("everyone")), None)
         if everyone and not everyone.get("served"):
-            line += f"; everyone else gets {everyone['reading']}"
+            line += f"; everyone else gets {everyone['reading'] or 'another reading'}"
     if served.get("reading_note"):
         line += f" ({served['reading_note']})"
     return line

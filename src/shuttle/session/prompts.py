@@ -65,7 +65,7 @@ Do this, in order:
 1. Write the corrected query and call `run` with it, passing the question above as `question`.
 2. Call `remember` with that run's answer_id.
 3. Call `recall` with template_id "{template_id}", correct_with set to the template_id that `remember` returned, recompute true, and a one-line note saying what was wrong.
-Then say in at most three sentences what changed in the query and how many earlier answers were marked and recomputed. Do not call `ask` or `find` for this."""
+Then say in at most three sentences what changed in the query and how many earlier answers were marked and recomputed. Never quote an id. Do not call `ask` or `find` for this."""
 
 # The same, when the person says the stored query reads the words wrongly only for them (or
 # their team): the stored query stays everyone else's.

@@ -94,6 +94,32 @@ def headline(answer: Mapping[str, Any] | None) -> str:
     return narrate.value(numbers[-1]) if numbers else narrate.value(rows[0][-1])
 
 
+def changed_headlines(
+    was: Sequence[Sequence[Any]], now: Sequence[Sequence[Any]], same: str
+) -> tuple[str, str]:
+    """Two answers whose headlines read the same: the first row that differs, by the name of
+    the row ("EMEA · 30" -> "EMEA · 27"), else how many rows changed; `same` when none did."""
+    if [list(r) for r in was] == [list(r) for r in now]:
+        return same, same
+    key = lambda row: _top_name(row) or narrate.value(row[0] if row else "")  # noqa: E731
+    before = {key(r): r for r in was}
+    for row in now:
+        old = before.get(key(row))
+        if old is not None and list(old) != list(row):
+            return _row_said(old), _row_said(row)
+    after = {key(r) for r in now}
+    changed = sum(1 for r in now if key(r) not in before) + sum(1 for k in before if k not in after)
+    changed = changed or sum(1 for a, b in zip(was, now, strict=False) if list(a) != list(b))
+    return f"{len(was)} rows", f"{changed} rows changed" if changed != 1 else "1 row changed"
+
+
+def _row_said(row: Sequence[Any]) -> str:
+    """One row in a few words: its name and its last number ("EMEA · 27")."""
+    name = _top_name(row) or narrate.value(row[0] if row else "")
+    last = [v for v in row if isinstance(v, int | float) and not isinstance(v, bool)]
+    return f"{name} · {narrate.value(last[-1])}" if last else name
+
+
 def _top_name(row: Sequence[Any]) -> str:
     """The cell that names a row: the text with the most letters (a description before a
     code), cut to 28 characters; empty when the row holds no text."""
@@ -113,10 +139,6 @@ def _ranked_by(query: str) -> str:
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name).replace("_", " ").lower()
 
 
-def _reading(pairs: list[tuple[str, Any]]) -> str:
-    return ", ".join(f"{f.split('.')[-1].replace('_', ' ')} = {narrate.value(v)}" for f, v in pairs)
-
-
 def correction(step: Step, answers: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """A correction, for the page: how the stored query read the question and how it reads
     it now, and the earlier answers that were run again.
@@ -132,37 +154,60 @@ def correction(step: Step, answers: Mapping[str, Mapping[str, Any]]) -> dict[str
     made = data.get("corrected") or {}
     by = next(iter(data.get("corrected_by") or []), {})
     served = data.get("served") or []
-    old = records.filters(
+    old = records.readings_of(
         str(data.get("query") or ""), (served[0].get("params") if served else None) or {}
     )
-    filled = (done[0].get("filled") if done else None) or by.get("written_for") or []
-    new = [(str(f.get("field")), f.get("value")) for f in filled]
-    was, now = [p for p in old if p not in new], [p for p in new if p not in old]
+    new_params = dict((done[0].get("params") if done else None) or {})
+    if by.get("query"):
+        new = records.readings_of(str(by["query"]), new_params)
+    else:  # the values it was run with, each under the field and operator it compares
+        filled = (done[0].get("filled") if done else None) or by.get("written_for") or []
+        new = {
+            str(f.get("field")): records.compared(
+                str(f.get("field")), str(f.get("operator") or "="), f.get("value")
+            )
+            for f in filled
+        }
+    differ = [f for f in dict.fromkeys([*old, *new]) if old.get(f) != new.get(f)]
     opinion = next(iter(data.get("opinions") or []), {})
     note = str(step.args.get("note") or by.get("note") or "")
-    if was and now:
-        read_as, read_now = _reading(was), _reading(now)
+    simple = differ and all(
+        old.get(f, "") is not None and new.get(f, "") is not None for f in differ
+    )
+    if simple and any(new.get(f) for f in differ):
+        read_as = "; ".join(str(old[f]) for f in differ if old.get(f))
+        read_now = "; ".join(str(new[f]) for f in differ if new.get(f))
     elif opinion.get("field") and opinion.get("other_field"):
         read_as, read_now = str(opinion["field"]), str(opinion["other_field"])
-    else:
-        read_as, read_now = "", note
+    else:  # not simply said: the corrector's own note, never an equality it is not
+        read_as = "; ".join(str(old[f]) for f in differ if old.get(f))
+        read_now = readings.short_note(readings.without_whose(note))
     rerun, queries = [], []
     for item in done:
         fresh = next(
             (a for a in reversed(list(answers.values())) if a.get("params") == item.get("params")),
             None,
         )
-        if item.get("new_first") is not None:  # the recomputed answer's own top row
-            count = int(item.get("new_rows") or 0)
-            fresh = {"rows": [item["new_first"]] * max(count, 1), "query": ""}
-        if fresh is not None:
+        count = int(item.get("new_rows") or 0)
+        whole = fresh is not None
+        if item.get("new_head") and len(item["new_head"]) >= count:  # its rows, all of them
+            fresh, whole = {"rows": item["new_head"], "query": ""}, True
+        elif item.get("new_first") is not None:  # the recomputed answer's own top row
+            fresh, whole = {"rows": [item["new_first"]] * max(count, 1), "query": ""}, False
+        if fresh is not None and fresh.get("query"):
             queries.append(str(fresh.get("query") or ""))
+        before = answers.get(str(item.get("answer")))
+        was_said, now_said = headline(before), headline(fresh)
+        if was_said == now_said and whole and before and fresh:
+            was_said, now_said = changed_headlines(
+                before.get("rows") or [], fresh["rows"], was_said
+            )
         rerun.append(
             {
                 "who": ", ".join(item.get("agents") or []),
                 "question": str(item.get("question") or ""),
-                "was": headline(answers.get(str(item.get("answer")))),
-                "now": headline(fresh),
+                "was": was_said,
+                "now": now_said,
                 "old_rows": int(item.get("old_rows") or 0),
                 "new_rows": int(item.get("new_rows") or 0),
             }
@@ -226,11 +271,8 @@ def step_event(n: int, step: Step) -> dict[str, Any]:
         event["query"] = " ".join(query.split())
         event["raw"] = {"query": query, "params": params or {}}
         event["params"] = {k: narrate.value(v) for k, v in (params or {}).items()}
-        # how the query read the question: its equality filters, as "field = value"
-        event["filters"] = [
-            f"{field.split('.')[-1].replace('_', ' ')} = {narrate.value(v)}"
-            for field, v in records.filters(query, params or {})
-        ]
+        # how the query read the question: each field it compares, with the true operator
+        event["filters"] = [v for v in records.readings_of(query, params or {}).values() if v]
     if data.get("columns") and data.get("rows") is not None:
         columns, _ = narrate.served_columns(data)  # the note on them stays in the lines
         detail = _without(detail, narrate.table(columns, data["rows"]))
@@ -389,6 +431,7 @@ class WebShell(Shell):
         self._taught: dict[str, dict[str, Any]] = {}  # stored id -> what teaching it took
         self._answers: dict[str, dict[str, Any]] = {}  # answer id -> its rows and query
         self._last: dict[str, dict[str, Any]] = {}  # stored query id -> its rows last time
+        self.changed: set[int] = set()  # id() of each exchange whose rows changed since last time
         self.changes: list[str] = []  # what was changed in the data, in order
         self._matches: dict[str, list[dict[str, Any]]] = {}  # answer id -> how it was matched
         self._reader: Ledger | None = None  # the memory read outside the steps' trace
@@ -505,7 +548,7 @@ class WebShell(Shell):
             self.emit(event)
             self.memory_event(payload, who=self._asking)
         elif kind == "says":
-            self.emit({"t": "says", "text": payload})
+            self.emit({"t": "says", "text": narrate.tidy(payload)})
         elif kind == "reminded":
             what = (
                 "store its conclusion, not only the single queries"
@@ -626,6 +669,9 @@ class WebShell(Shell):
         statements = [s for step in exchange.steps for s in step.statements]
         loose = self.loose_finding(exchange)
         now = figures(exchange)
+        differ = self._rows_changed(exchange)
+        if differ is not None and not exchange.failure:
+            self.changed.add(id(exchange))
         if self.trace:
             self.trace |= {"closed": True, "source": exchange.source}
             for stage in self.trace.get("stages", []):
@@ -651,7 +697,7 @@ class WebShell(Shell):
                 "figures": now,
                 "match": self._match(exchange, now),
                 "shelf": self.shelf,
-                "rows_changed": self._rows_changed(exchange),
+                "rows_changed": differ,
                 "answer_id": exchange.answer_id,
                 "readings": _served_reading(exchange),
             }
@@ -842,7 +888,7 @@ class WebSession:
                 if i not in shell.done
             ]
         stored = [q["question"] for q in self.memory.get("stored", [])]
-        listed = tries(shell.tour, shell.exchanges, stored)["items"]
+        listed = tries(shell.tour, shell.exchanges, stored, frozenset(shell.changed))["items"]
         # a row that depends on one of the example questions under "Ask your own" gets that
         # question asked first, as its chip would, by an asker other than the last one and the
         # row's own: otherwise "Other words" of a question never asked is worked out
@@ -1103,6 +1149,7 @@ class WebSession:
                     shell.tour,
                     shell.exchanges,
                     [q["question"] for q in state["memory"].get("stored", [])],
+                    frozenset(shell.changed),
                 ),
                 "offers": {"tour": self.offer("tour"), "more": self.offer("more")},
                 "can_why": last is not None,
@@ -1315,12 +1362,22 @@ def _said(text: str) -> str:
     return " ".join(text.lower().split())
 
 
-def tries(tour: Any, exchanges: list[Exchange], stored: list[str]) -> dict[str, Any]:
+# a verdict counted as served from memory in the "N of M from memory" tally: "Changed" is a
+# stored query re-run on changed data
+SERVED = ("From memory", "From a stored conclusion", "Changed")
+
+
+def tries(
+    tour: Any, exchanges: list[Exchange], stored: list[str], changed: frozenset[int] = frozenset()
+) -> dict[str, Any]:
     """The tour's "More to try" list for the page, with what happened so far: per item, who
     asks it, whether what it depends on was asked (in this session) or is stored (in a kept
-    memory), the "after: ..." hint when it is not, and the verdict and seconds of its last run.
-    The asker is the item's own unless that one asked the question it depends on, or asked the
-    last question (its next question would be a follow-up); then the next free asker."""
+    memory), the "after: ..." hint when it is not, and the verdict and seconds of its last run
+    (`changed`: the `id()` of each exchange whose rows changed since last time; its verdict is
+    "Changed", as the page's answer says). The asker is the item's own unless that one asked
+    the question it depends on, or would ask right after itself (its question would be a
+    follow-up); then the next free asker. Rows not run yet are taken in order, as Run all
+    runs them, so each lists the asker it will run as."""
     items_of = tour.tries if tour else ()
     steps = tour.steps if tour else ()
     asked: dict[str, list[Exchange]] = {}
@@ -1354,9 +1411,13 @@ def tries(tour: Any, exchanges: list[Exchange], stored: list[str]) -> dict[str, 
         if _said(item.text) in asked:
             done = asked[_said(item.text)][-1]
             word = "No answer" if done.failure else VERDICT.get(done.source, "No answer")
+            if not done.failure and id(done) in changed:
+                word = "Changed"
             result = {"verdict": word, "seconds": round(done.seconds, 1), "who": done.who}
             ran += 1
-            hits += word in ("From memory", "From a stored conclusion")
+            hits += word in SERVED
+        else:
+            last = who  # Run all asks it next: the row after it avoids this asker
         items.append(
             {"heading": item.heading, "text": item.text, "who": who, "after": item.after}
             | {"ready": ready, "hint": "" if ready else hint, "result": result}

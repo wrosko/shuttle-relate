@@ -52,15 +52,36 @@ def value(v: Any) -> str:
 _FLOAT_NOISE = re.compile(r"(?<![\w.])-?\d+\.\d{7,}(?![\w.]*\d)")
 
 
+# a stored id quoted in prose: hex of 12 or more characters with a digit and a letter, or a
+# UUID; with the parentheses or backticks around it, and an "id" or "ID" before it
+_HEX = (
+    r"(?=[0-9a-f-]*\d)(?=[0-9a-f-]*[a-f])"
+    r"(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{12,})"
+)
+_ID_QUOTED = re.compile(rf"\s*[(\[]\s*(?:(?:id|ID)[:\s]\s*)?`?{_HEX}`?\s*[)\]]")
+_ID_BARE = re.compile(rf"(?:\s+(?:with\s+)?(?:id|ID)[:\s]?)?\s*`?(?<![\w-]){_HEX}(?![\w-])`?")
+_AGENT = re.compile(r"\bagent:(?=[A-Za-z])")
+_BOLD = re.compile(r"\*\*(\S(?:.*?\S)?)\*\*")
+_FIGURE = re.compile(r"(?<![\w.,-])(\d{4,15})\.(\d{1,2})(?![\w]|[.,]\d)")
+
+
 def tidy(text: str) -> str:
-    """Prose with the binary tails taken off its numbers: an agent that copies a sum from its
-    rows writes 267761.00000000006. A number with seven or more decimals is rounded to four
-    and its trailing zeros dropped; shorter numbers, ids and versions are left as written."""
+    """Prose as the page and the terminal show it. Binary tails come off numbers (an agent that
+    copies a sum from its rows writes 267761.00000000006): seven or more decimals are rounded
+    to four. A figure of 1,000 or more with one or two decimals gets thousands separators and
+    two places (8624.0 reads 8,624.00). Stored ids (hex, UUIDs) are left out, with their
+    brackets, and "agent:" before an asker's name; **bold** marks are dropped. Short numbers,
+    codes and versions are left as written."""
 
     def short(match: re.Match[str]) -> str:
         return f"{round(float(match.group()), 4):.4f}".rstrip("0").rstrip(".")
 
-    return _FLOAT_NOISE.sub(short, text)
+    text = _FLOAT_NOISE.sub(short, text)
+    text = _FIGURE.sub(lambda m: f"{float(m.group()):,.2f}", text)
+    text = _ID_QUOTED.sub("", text)
+    text = _ID_BARE.sub("", text)
+    text = _AGENT.sub("", text)
+    return _BOLD.sub(r"\1", text)
 
 
 def table(columns: Sequence[str], rows: Sequence[Sequence[Any]], limit: int = ROWS_SHOWN) -> list:

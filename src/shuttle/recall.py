@@ -37,6 +37,9 @@ from shuttle.trust import at_least
 CORRECTED_NOTE = "replaced by stored query"
 
 
+HEAD_ROWS = 10  # rows of a recomputed answer reported with it
+
+
 def find_template(conn: Connection, ref: str) -> TemplateRecord:
     """A stored query by its id or a unique start of it."""
     store = TemplateStore(conn, read_only=True)
@@ -462,6 +465,8 @@ def recompute(
             item.update(new_answer=outcome.answer_id, new_rows=len(outcome.rows.rows))
             if outcome.rows.rows:  # the top row, for a reader that shows old -> new
                 item["new_first"] = list(outcome.rows.rows[0])
+                # the first rows, for a reader that shows the first row that changed
+                item["new_head"] = [list(row) for row in outcome.rows.rows[:HEAD_ROWS]]
         done.append(item)
     return {"old": old.id, "new": new.id, "recomputed": done, "skipped": skipped,
             "already": already, "dry_run": dry_run}  # fmt: skip

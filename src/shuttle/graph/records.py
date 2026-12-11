@@ -135,10 +135,112 @@ def filters(text: str, params: Mapping[str, Any]) -> list[tuple[str, Any]]:
         label_of[variable] = label
         for field, token in _PAIR.findall(inside or ""):
             found.append((f"{label}.{field}", value(token)))
-    for variable, field, token in _EQUALS.findall(text):
-        if variable in label_of:
+    for m in _EQUALS.finditer(text):
+        variable, field, token = m.groups()
+        if variable in label_of and not re.search(r"\bNOT\s*\(?\s*$", text[: m.start()], re.I):
             found.append((f"{label_of[variable]}.{field}", value(token)))
     return [pair for pair in dict.fromkeys(found) if pair[1] is not None]
+
+
+_OPS = r"<>|!=|<=|>=|=|<|>|IN\b|STARTS\s+WITH|ENDS\s+WITH|CONTAINS|IS\s+NOT\s+NULL|IS\s+NULL"
+_VALUE = r"\$\w+|'[^']*'|\"[^\"]*\"|-?\d+(?:\.\d+)?|\[[^\]]*\]"
+_COMPARE = re.compile(rf"(\bNOT\s+)?\(?\s*\b(\w+)\.(\w+)\s*({_OPS})\s*({_VALUE})?", re.IGNORECASE)
+_COALESCE = re.compile(
+    rf"\bcoalesce\(\s*(\w+)\.(\w+)\s*,\s*('[^']*'|\"[^\"]*\")\s*\)\s*(<>|!=|=)\s*({_VALUE})",
+    re.IGNORECASE,
+)
+_SYMBOL = {"=": "=", "<>": "≠", "!=": "≠", "<": "<", "<=": "≤", ">": ">", ">=": "≥",
+           "IN": "in", "STARTS WITH": "starts with", "ENDS WITH": "ends with",
+           "CONTAINS": "contains"}  # fmt: skip
+_NEGATED = {"=": "≠", "≠": "=", "<": "≥", "≤": ">", ">": "≤", "≥": "<", "in": "not in"}
+
+
+def _shown_value(token: str, params: Mapping[str, Any]) -> str | None:
+    if token.startswith("$"):
+        v = params.get(token[1:])
+        if v is None:
+            return None
+        return ", ".join(str(x) for x in v) if isinstance(v, list | tuple) else str(v)
+    if token.startswith("["):
+        return ", ".join(t.strip().strip("'\"") for t in token[1:-1].split(",") if t.strip())
+    return token.strip("'\"")
+
+
+def compared(field: str, operator: str, value: Any) -> str | None:
+    """One comparison in words with its true operator ("status ≠ churned"); None for an
+    operator it cannot say."""
+    name = field.rpartition(".")[2].replace("_", " ")
+    op = " ".join((operator or "=").upper().split())
+    if op in ("IS NULL", "IS NOT NULL"):
+        return f"{name} empty" if op == "IS NULL" else f"{name} set"
+    symbol = _SYMBOL.get(op)
+    if symbol is None or value is None:
+        return None
+    shown = ", ".join(str(v) for v in value) if isinstance(value, list | tuple) else str(value)
+    return f"{name} {symbol} {shown}"
+
+
+def readings_of(text: str, params: Mapping[str, Any]) -> dict[str, str | None]:
+    """How a query reads each field it compares, in words with the true operator, keyed by
+    `Label.field`: "status = overdue", "status ≠ churned", "status empty or status ≠ churned",
+    "amount ≥ 100 and amount < 500", "status in open, overdue". A field whose conditions
+    cannot be said simply (an operator negated in a way not listed, a value not known, three
+    or more conditions mixing AND and OR) maps to None: say it some other way, never as an
+    equality it is not. Pure."""
+    label_of = {variable: label for variable, label, _ in _NODE.findall(text)}
+    parts: dict[str, list[tuple[int, int, str | None]]] = {}
+    for _variable, label, inside in _NODE.findall(text):
+        for field, token in _PAIR.findall(inside or ""):
+            value = _shown_value(token, params)
+            name = field.replace("_", " ")
+            parts.setdefault(f"{label}.{field}", []).append(
+                (-1, -1, None if value is None else f"{name} = {value}")
+            )
+    for m in _COALESCE.finditer(text):  # coalesce(c.status, '') <> $p: an empty field counts
+        variable, field, default, op, token = m.groups()
+        if variable not in label_of:
+            continue
+        name, op = field.replace("_", " "), " ".join(op.upper().split())
+        value, symbol = _shown_value(token, params), _SYMBOL.get(op)
+        said = None
+        if value is not None and symbol in ("=", "≠"):
+            empty = (default.strip("'\"") == value) == (symbol == "=")
+            said = (
+                f"{name} empty or {name} {symbol} {value}" if empty else f"{name} {symbol} {value}"
+            )
+        parts.setdefault(f"{label_of[variable]}.{field}", []).append((m.start(), m.end(), said))
+    for m in _COMPARE.finditer(text):
+        negated, variable, field, op, token = m.groups()
+        if variable not in label_of:
+            continue
+        name, op = field.replace("_", " "), " ".join(op.upper().split())
+        said: str | None
+        if op in ("IS NULL", "IS NOT NULL"):
+            empty = (op == "IS NULL") != bool(negated)
+            said = f"{name} empty" if empty else f"{name} set"
+        else:
+            value = _shown_value(token, params) if token else None
+            symbol = _SYMBOL.get(op)
+            if negated and symbol is not None:
+                symbol = _NEGATED.get(symbol)
+            said = None if value is None or symbol is None else f"{name} {symbol} {value}"
+        parts.setdefault(f"{label_of[variable]}.{field}", []).append((m.start(), m.end(), said))
+    out: dict[str, str | None] = {}
+    for key, found in parts.items():
+        if any(said is None for _, _, said in found):
+            out[key] = None
+            continue
+        words = list(dict.fromkeys(said for _, _, said in found if said))
+        joins = [
+            "or" if re.search(r"\bOR\b", text[a[1] : b[0]], re.IGNORECASE) else "and"
+            for a, b in zip(found, found[1:], strict=False)
+            if a[1] >= 0 and b[0] >= 0
+        ]
+        if len(set(joins)) > 1:
+            out[key] = None
+        else:
+            out[key] = f" {joins[0] if joins else 'and'} ".join(words)
+    return out
 
 
 def behind(

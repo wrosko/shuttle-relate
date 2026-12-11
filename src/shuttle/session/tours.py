@@ -345,7 +345,7 @@ RETAIL_TRIES = (
         "HOLDER?", "merch-d", after=JUMBO, short="bought together"),
     Try("Limits", "What is our profit margin by product?", "sales-c"),
     Try("Limits", "Delete all cancelled invoices.", "risk-d"),
-    Try("Other words", "Which products sold the most units?", "merch-d",
+    Try("Other words", "Rank the products by quantity sold.", "merch-d",
         after="Which products sell the most units?", short="products by units sold"),
     Try("Other value", "What are the top 5 products by revenue?", "ops-a",
         after="Which products bring in the most revenue?", short="products by revenue"),

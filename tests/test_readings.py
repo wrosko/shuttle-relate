@@ -384,9 +384,67 @@ def test_labels_name_what_sets_each_reading_apart(company):
     c = record("MATCH (c:Customer) WHERE c.segment = 'SMB' RETURN c")
     d = record("MATCH (c:Customer) RETURN c")
     assert readings.labels([a, b], {}) == {a.id: "plan tier", b.id: "segment"}
-    assert readings.labels([b, c], {})[c.id] == "segment: SMB"
+    assert readings.labels([b, c], {})[c.id] == "segment = SMB"
     e = record("MATCH (c:Customer) RETURN c", "x")
-    assert readings.labels([d, e], {"x": "mine"}) == {d.id: "the stored query", "x": "mine"}
+    assert readings.labels([d, e], {"x": "mine"}) == {d.id: "no filter", "x": "mine"}
+
+
+def test_labels_say_the_true_operator_and_never_a_wrong_equality(company):
+    def record(text, name):
+        built, _ = build_template(Q, text, {}, company.schema, literals=False)
+        return named(built, name)
+
+    active = record("MATCH (c:Customer) WHERE c.segment = 'SMB' RETURN c", "a")
+    other = "MATCH (c:Customer) WHERE c.segment IS NULL OR c.segment <> 'Enterprise' RETURN c"
+    unchurned = record(other, "b")
+    got = readings.labels([active, unchurned], {"b": "For finance-agent, small means ..."})
+    assert got == {"a": "segment = SMB", "b": "segment empty or segment ≠ Enterprise"}
+    coalesced = "MATCH (c:Customer) WHERE coalesce(c.segment, '') <> 'Enterprise' RETURN c"
+    got = readings.labels([active, record(coalesced, "c")], {})
+    assert got == {"a": "segment = SMB", "c": "segment empty or segment ≠ Enterprise"}
+    # three conditions mixing AND and OR cannot be said simply: the note, without "For X,"
+    mixed = (
+        "MATCH (c:Customer) WHERE c.segment IS NULL OR c.segment <> 'x' AND c.segment <> 'y' "
+        "RETURN c"
+    )
+    note = {"m": "For finance-agent, active means not churned"}
+    assert readings.labels([active, record(mixed, "m")], note)["m"] == "active means not churned"
+
+
+def test_said_names_no_stored_query_when_a_reading_has_no_label():
+    served = {"reading_for": "everyone", "reading_label": "",
+              "other_readings": [{"reading": "", "held_by": ["finance-agent"]}]}  # fmt: skip
+    line = readings.said(served)
+    assert "the stored query" not in line
+    assert line == "everyone's reading; 1 other (finance-agent) has another reading"
+
+
+def test_the_page_reads_a_query_with_its_true_operators():
+    from shuttle.graph.records import filters, readings_of
+
+    text = "MATCH (c:Customer) WHERE c.status IS NULL OR c.status <> $p RETURN c"
+    assert readings_of(text, {"p": "churned"}) == {
+        "Customer.status": "status empty or status ≠ churned"
+    }
+    text = (
+        "MATCH (i:Invoice) WHERE NOT i.status = 'paid' AND i.amount >= 100 AND i.amount < 500 "
+        "RETURN i"
+    )
+    assert readings_of(text, {}) == {
+        "Invoice.status": "status ≠ paid",
+        "Invoice.amount": "amount ≥ 100 and amount < 500",
+    }
+    assert filters(text, {}) == []  # a negated comparison is no equality filter
+    text = "MATCH (c:Customer) WHERE coalesce(c.status, '') <> $p RETURN c"
+    assert readings_of(text, {"p": "churned"}) == {
+        "Customer.status": "status empty or status ≠ churned"
+    }
+    assert readings_of(
+        "MATCH (c:Customer) WHERE c.region IN $r RETURN c", {"r": ["EMEA", "APAC"]}
+    ) == {"Customer.region": "region in EMEA, APAC"}
+    assert readings_of("MATCH (c:Customer) WHERE c.status = $x RETURN c", {}) == {
+        "Customer.status": None
+    }
 
 
 def test_a_scope_is_read_off_the_start_of_a_correction():
