@@ -16,7 +16,7 @@ from shuttle.graph.trace import Statement, Traced, features, headline
 from shuttle.providers import FakeProvider
 from shuttle.providers.agent import AgentReply, AnthropicAgent
 from shuttle.session import narrate
-from shuttle.session.loop import needs_reminder, run_exchange
+from shuttle.session.loop import default_supersedes, needs_reminder, run_exchange
 from shuttle.session.model import (
     FROM_FINDING,
     FROM_MEMORY,
@@ -662,6 +662,143 @@ def test_change_writes_only_to_a_working_copy_and_a_stored_conclusion_is_flagged
         '"Largest overdue balance" by agent-a; rests on 1 answer; current' in line
         for line in printed
     )
+
+
+def _stored_overdue(billing, q, who="agent-a"):
+    """A conclusion on who owes the most, stored by `who`; its finding id."""
+    agent = Agent(
+        [use("run", query=OVERDUE, question=q)],
+        lambda m: [
+            use(
+                "note",
+                text="Acme owes the most: 500.",
+                title="Largest overdue balance",
+                question=q,
+                answer_ids=[result_of(m)["answer_id"]],
+            )
+        ],
+        [say("Acme, 500.")],
+    )
+    exchange = run_exchange(agent, billing, who, q)
+    return exchange.last("note", "noted").data["finding_id"]
+
+
+def _redo(q, *, find=True, **note_args):
+    """The turns of an agent that (optionally) finds the conclusion, runs the query again and
+    stores the new conclusion with `note_args` added."""
+    turns = [[use("find", question=q)]] if find else []
+    return turns + [
+        [use("run", query=OVERDUE, question=q)],
+        lambda m: [
+            use(
+                "note",
+                text="Birch owes the most: 100.",
+                title="Largest overdue balance, again",
+                question=q,
+                answer_ids=[result_of(m, "run")["answer_id"]],
+                **note_args,
+            )
+        ],
+        [say("Birch, 100.")],
+    ]
+
+
+def test_a_note_that_redoes_a_conclusion_flagged_out_of_date_replaces_it(billing):
+    q = "Who owes the most?"
+    old = _stored_overdue(billing, q)
+    billing.change_data(CHANGES["pay_largest_overdue"])
+    exchange = run_exchange(Agent(*_redo(q)), billing, "agent-b", q)
+    flagged = exchange.steps[0].data["findings"][0]
+    assert flagged["finding_id"] == old and flagged["freshness"]["status"] == "rows_changed"
+    noted = exchange.last("note", "noted")
+    assert noted.supplied == {"supersedes": old}  # the agent left it out; the session gave it
+    assert noted.args["supersedes"] == old and noted.data["supersedes"] == [old]
+    # the old one is now replaced: a later find no longer returns it
+    later = run_exchange(Agent([use("find", question=q)], [say("ok")]), billing, "agent-c", q)
+    assert [f["finding_id"] for f in later.steps[0].data["findings"]] == [noted.data["finding_id"]]
+    # the shell says the session made the link
+    printed = []
+    Shell(billing, Agent(), out=printed.append)._show(("step", noted))
+    assert any("the session linked it to the conclusion flagged out of date" in p for p in printed)
+
+
+def test_an_explicit_supersedes_is_kept(billing):
+    q = "Who owes the most?"
+    old = _stored_overdue(billing, q)
+    other = _stored_overdue(billing, "Which customer owes the most money?", who="agent-x")
+    billing.change_data(CHANGES["pay_largest_overdue"])
+    exchange = run_exchange(Agent(*_redo(q, supersedes=other)), billing, "agent-b", q)
+    noted = exchange.last("note", "noted")
+    assert noted.supplied == {} and noted.data["supersedes"] == [other] != [old]
+
+
+def test_no_conclusion_flagged_out_of_date_means_nothing_is_replaced(billing):
+    q = "Who owes the most?"
+    _stored_overdue(billing, q)
+    exchange = run_exchange(Agent(*_redo(q)), billing, "agent-b", q)  # the data did not change
+    assert exchange.steps[0].data["findings"][0]["freshness"]["status"] == "supported"
+    noted = exchange.last("note", "noted")
+    assert noted.supplied == {} and not noted.args.get("supersedes")
+    assert "supersedes" not in noted.data
+
+
+def test_a_conclusion_flagged_in_an_earlier_exchange_is_not_carried_over(billing):
+    q = "Who owes the most?"
+    _stored_overdue(billing, q)
+    billing.change_data(CHANGES["pay_largest_overdue"])
+    flagged = run_exchange(Agent([use("find", question=q)], [say("It changed.")]), billing, "b", q)
+    assert flagged.steps[0].data["findings"][0]["freshness"]["status"] == "rows_changed"
+    # the same asker, the next exchange: no find in it, so nothing was flagged in it
+    again = run_exchange(Agent(*_redo(q, find=False)), billing, "b", q)
+    noted = again.last("note", "noted")
+    assert noted.supplied == {} and "supersedes" not in noted.data
+
+
+def _flagged(*findings, question="Who owes the most?"):
+    """An exchange whose one `find` returned `findings`: (id, freshness[, more fields])."""
+    from shuttle.session.model import Exchange
+
+    data = {
+        "status": "found",
+        "findings": [
+            {"finding_id": f[0], "freshness": {"status": f[1]}, "kind": "finding",
+             "question": question, **(f[2] if len(f) > 2 else {})}
+            for f in findings
+        ],
+    }  # fmt: skip
+    exchange = Exchange(who="a", question=question)
+    exchange.steps.append(Step("find", {"question": question}, data))
+    return exchange
+
+
+def test_the_default_supersedes_needs_exactly_one_matching_conclusion_out_of_date():
+    q = "Who owes the most?"
+    note = {"question": q}
+    assert default_supersedes(_flagged(("f1", "rows_changed")), note) == "f1"
+    assert default_supersedes(_flagged(("f1", "rows_changed")), {}) == "f1"
+    # an `ask` miss lists them in short, with the bare status
+    miss = _flagged(question=q)
+    miss.steps[0] = Step("ask", {"question": q}, {"status": "not_in_memory", "findings": [
+        {"finding_id": "f1", "freshness": "rows_changed", "kind": "finding"}]})  # fmt: skip
+    assert default_supersedes(miss, note) == "f1"
+    # the agent's own choice stands
+    assert default_supersedes(_flagged(("f1", "rows_changed")), {**note, "supersedes": "f9"}) == ""
+    # nothing out of date, two out of date, one already replaced by a later conclusion
+    assert default_supersedes(_flagged(("f1", "supported")), note) == ""
+    assert default_supersedes(_flagged(("f1", "rows_changed"), ("f2", "rows_changed")), note) == ""
+    gone = _flagged(("f1", "rows_changed", {"superseded_by": ["f3"]}))
+    assert default_supersedes(gone, note) == ""
+    # another kind, another question
+    assert default_supersedes(_flagged(("f1", "rows_changed")), {"kind": "dead_end"}) == ""
+    assert default_supersedes(_flagged(("f1", "rows_changed")), {"question": "Who paid?"}) == ""
+    # a note of this exchange already replaced it: a second note does not replace it again
+    done = _flagged(("f1", "rows_changed"))
+    done.steps.append(Step("note", {}, {"status": "noted", "supersedes": ["f1"]}))
+    assert default_supersedes(done, note) == ""
+    # a failed note replaced nothing: the retry still gets it
+    failed = _flagged(("f1", "rows_changed"))
+    failed.steps.append(Step("note", {"supersedes": "f1"}, None, "Error: not kept", True))
+    assert default_supersedes(failed, note) == "f1"
 
 
 def test_the_tour_runs_step_by_step_and_picks_the_correction_that_fits(toolbox):

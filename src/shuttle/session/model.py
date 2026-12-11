@@ -35,6 +35,9 @@ class Step:
     # what the match did during the call, as it happened (`shuttle.matchlog`): the search
     # statements with their hits, whether the shortlist ran, the decisions, a repeat, the check
     observed: tuple[Any, ...] = ()
+    # arguments the session filled in that the agent left out ({arg: value}): a `note` that
+    # redoes a conclusion flagged out of date gets that conclusion as `supersedes`
+    supplied: dict[str, Any] = field(default_factory=dict)
 
     @property
     def status(self) -> str:

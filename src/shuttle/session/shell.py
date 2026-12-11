@@ -267,6 +267,11 @@ class Shell:
             self.out(f"  [{len(self.steps)}] {step.at:5.1f}s  {did}: {outcome}")
             for line in detail:
                 self.out(f"{narrate.INDENT}{line}" if line else "")
+            if step.supplied.get("supersedes"):
+                self.out(
+                    f"{narrate.INDENT}(the session linked it to the conclusion flagged out of "
+                    "date above: the agent did not say what it replaces)"
+                )
             note = narrate.relate_note(step.statements)
             if note:
                 for line in narrate.wrap(f"({note}. /relate {len(self.steps)} shows it.)"):

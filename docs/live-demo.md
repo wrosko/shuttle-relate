@@ -247,12 +247,17 @@ suggested steps tell one story:
 - Step 9. `/change` with no argument runs one prepared write on the working copy: the customer
   with the largest overdue balance pays. `/change CYPHER` runs a statement of yours.
 
-Two things in the agent's instructions exist because the session went wrong without them, and
-both are visible on screen:
+Three things in the session and the agent's instructions exist because the session went wrong
+without them, and all are visible on screen:
 
 - If the agent is about to finish without teaching the memory what it worked out, or after
   several queries without storing a conclusion, the session reminds it once and prints that it
   did. How often it happened is in the table below.
+- If `find` flagged exactly one stored conclusion `CHANGED` earlier in the same question and
+  the agent then stores a conclusion for that question without saying what it replaces, the
+  session fills in the flagged one as `supersedes` and prints that it did
+  (`session/loop.py`, `default_supersedes`). An explicit `supersedes` is kept, and nothing
+  carries over to the next question or the next asker.
 - When a word in the question has two readings in the data, the agent is told to take the
   likelier one, say which, and still teach it, instead of answering both ways and storing
   neither. Without that rule the agent did the latter in one of four runs of step 4, and
@@ -502,7 +507,12 @@ memory file (`shuttle store query`):
   cancel?", which needs two of the conclusion's queries again. In 8 runs since, every step was
   on the described path: step 9 from the stored conclusion, step 11 flagged it `CHANGED` and
   stored a new conclusion, in 6 of 8 marked as superseding the old one (in 2 the agent stored
-  it without `supersedes`).
+  it without `supersedes`). The session now fills in `supersedes` in that case (see above).
+  On 2026-12-10, after that change, 4 retail and 2 company tours (`--tour --fresh`, $0.0117 to
+  $0.0143 each): in all 6 the memory held 2 conclusions afterwards, the old one replaced
+  (checked with `shuttle store query` on the memory file). In all 6 the agent passed
+  `supersedes` itself, so the session's fill-in was not needed in these runs; it is covered by
+  the tests in `tests/test_session.py`.
 
 The company tour, which shares nothing changed here, was run twice (on path), and the three
 example questions of each data set were asked after a tour and stored verified.

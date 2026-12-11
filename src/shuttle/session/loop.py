@@ -5,14 +5,22 @@ question; each tool call goes to the toolbox and its result back to the model; t
 when the model answers in text. If it is about to finish with recorded runs it never taught
 the memory, it is reminded once (the benchmark's agents get the same kind of reminder).
 `on_event` is called as things happen, so the session can print them.
+
+When `find` (or a miss from `ask`) flagged exactly one stored conclusion as out of date
+(`rows_changed`) earlier in the same exchange, and the agent then stores a conclusion for that
+question without saying what it replaces, the session supplies the flagged conclusion as
+`supersedes` (`default_supersedes`). What it supplied is kept on the step (`Step.supplied`).
+Nothing carries over from one exchange to the next.
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any, Protocol
 
+from shuttle.findings.model import ROWS_CHANGED
 from shuttle.providers.agent import AgentClient, System
 from shuttle.session.model import Exchange, Step
 from shuttle.session.prompts import NOTE_REMINDER, REMINDER, SYSTEM
@@ -53,6 +61,63 @@ def needs_reminder(exchange: Exchange) -> str:
     if len(ran) > 1 and not used & {"note", "recall"}:
         return NOTE_REMINDER
     return ""
+
+
+def _plain(text: Any) -> str:
+    return " ".join(str(text or "").split()).casefold()
+
+
+def flagged_stale(exchange: Exchange) -> dict[str, dict[str, Any]]:
+    """The stored conclusions this exchange was told are out of date and has not replaced yet:
+    finding id -> {"kind", "questions"} (the conclusion's own question and the question the
+    tool was asked with). Read off the results of `find` and of an `ask` miss, which search
+    on the question; a conclusion already replaced by a later one is not counted, nor one a
+    `note` of this exchange has replaced."""
+    stale: dict[str, dict[str, Any]] = {}
+    replaced: set[str] = set()
+    for step in exchange.steps:
+        data = step.data or {}
+        if step.error:
+            continue
+        if step.tool == "note" and step.status == "noted":
+            replaced.update(str(i) for i in data.get("supersedes") or ())
+            continue
+        if step.tool not in ("find", "ask"):
+            continue
+        for finding in data.get("findings") or ():
+            if not isinstance(finding, dict) or not finding.get("finding_id"):
+                continue
+            fresh = finding.get("freshness")
+            status = fresh.get("status") if isinstance(fresh, dict) else fresh
+            if status != ROWS_CHANGED or finding.get("superseded_by"):
+                continue
+            seen = stale.setdefault(
+                str(finding["finding_id"]),
+                {"kind": str(finding.get("kind") or "finding"), "questions": set()},
+            )
+            seen["questions"].update(
+                q for q in (_plain(finding.get("question")), _plain(step.args.get("question"))) if q
+            )
+    return {i: s for i, s in stale.items() if i not in replaced}
+
+
+def default_supersedes(exchange: Exchange, args: dict[str, Any]) -> str:
+    """The id to pass as `supersedes` for a `note` the agent calls with `args`, or "". Only
+    when the agent passed none, exactly one conclusion was flagged out of date in this
+    exchange and not yet replaced, the new one is of the same kind, and it is stored for the
+    question of this exchange or the one the flagged conclusion was found under."""
+    if _plain(args.get("supersedes")):
+        return ""  # the agent's own choice stands
+    stale = flagged_stale(exchange)
+    if len(stale) != 1:
+        return ""
+    ((old, seen),) = stale.items()
+    if str(args.get("kind") or "finding") != seen["kind"]:
+        return ""
+    asked = _plain(args.get("question"))
+    if asked and asked not in seen["questions"] | {_plain(exchange.question)}:
+        return ""
+    return old
 
 
 def run_exchange(
@@ -114,7 +179,13 @@ def run_exchange(
                 if name not in names:
                     step = Step(name, dict(args), None, f"Error: unknown tool {name}", True)
                 else:
-                    step = toolbox.call(name, dict(args), who, started)
+                    args = dict(args)
+                    old = default_supersedes(exchange, args) if name == "note" else ""
+                    if old:
+                        args["supersedes"] = old
+                    step = toolbox.call(name, args, who, started)
+                    if old:
+                        step = replace(step, supplied={"supersedes": old})
                 exchange.steps.append(step)
                 exchange.judgment_usd += step.judgment_usd
                 on_event(("step", step))
