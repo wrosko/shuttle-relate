@@ -6,13 +6,13 @@ Label, type and property names travel as parameters, like every value.
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 import relate
 
 from shuttle.errors import StoreError
 from shuttle.graph.store import Connection, plain
+from shuttle.text import whole_words
 
 NODE = "node"
 RELATIONSHIP = "relationship"
@@ -92,7 +92,7 @@ def stored_values(
     exact = [
         plain(row["v"])
         for row in mentioned
-        if not isinstance(row["v"], bool) and _whole_words(str(row["v"]).lower(), text)
+        if not isinstance(row["v"], bool) and whole_words(str(row["v"]).lower(), text)
     ]
     exact.sort(key=lambda v: (-len(str(v)), str(v)))
     partial = [plain(row["v"]) for row in containing if not isinstance(row["v"], bool)]
@@ -123,16 +123,10 @@ def aliased_values(
     named = [
         (len(row["alias"]), plain(row["v"]))
         for row in rows
-        if not isinstance(row["v"], bool) and _whole_words(str(row["alias"]).lower(), text)
+        if not isinstance(row["v"], bool) and whole_words(str(row["alias"]).lower(), text)
     ]
     out: list[Any] = []
     for _, value in sorted(named, key=lambda nv: (-nv[0], str(nv[1]))):
         if value not in out:
             out.append(value)
     return tuple(out[:limit])
-
-
-def _whole_words(value: str, text: str) -> bool:
-    if len(value) < 2:
-        return False
-    return re.search(rf"(?<![a-z0-9]){re.escape(value)}(?![a-z0-9])", text) is not None

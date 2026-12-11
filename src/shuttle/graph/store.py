@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -123,3 +124,12 @@ def plain(value: Any) -> Any:
     if isinstance(value, relate.Relationship):
         return {"type": value.type, "properties": plain(dict(value.items()))}
     return str(value)
+
+
+def now() -> str:
+    """The memory store's clock: the current UTC time as ISO text, to the microsecond."""
+    return dt.datetime.now(dt.UTC).isoformat(timespec="microseconds")
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)

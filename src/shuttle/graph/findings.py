@@ -46,7 +46,6 @@ everything each finding rests on. Every value is a parameter.
 
 from __future__ import annotations
 
-import datetime as dt
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -58,7 +57,7 @@ from shuttle import matchlog
 from shuttle.errors import LedgerError
 from shuttle.graph.registry import LABEL, element_key
 from shuttle.graph.retrieval import DEFAULT_DIMS, ELEMENT_TEXT, lucene_text
-from shuttle.graph.store import Connection, plain
+from shuttle.graph.store import Connection, now, plain
 from shuttle.graph.teach import QUESTION_TEXT
 
 FINDING_TEXT, FINDING_VECTOR, ENTITY_TEXT = "finding_text", "finding_vec", "entity_text"
@@ -571,10 +570,6 @@ def _run(conn: Connection, statement: str, **params: Any) -> list[dict[str, Any]
         return plain(conn.execute(statement, params).data())
     except relate.Error as exc:
         raise LedgerError(f"findings statement failed: {exc}") from None
-
-
-def now() -> str:
-    return dt.datetime.now(dt.UTC).isoformat(timespec="microseconds")
 
 
 def new_id() -> str:

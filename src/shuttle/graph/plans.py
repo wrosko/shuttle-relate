@@ -20,7 +20,6 @@ Nothing is updated in place. Every value is passed as a parameter.
 
 from __future__ import annotations
 
-import datetime as dt
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -28,7 +27,7 @@ from typing import Any
 import relate
 
 from shuttle.errors import LedgerError
-from shuttle.graph.store import Connection
+from shuttle.graph.store import Connection, now
 
 _INDEXES = (
     "CREATE INDEX plan_id IF NOT EXISTS FOR (n:Plan) ON (n.id)",
@@ -140,7 +139,7 @@ class PlanStore:
             _CREATE_PLAN,
             question_id=question_id,
             decision_ids=list(decision_ids),
-            props={"at": _now(), **plan, "id": plan_id},
+            props={"at": now(), **plan, "id": plan_id},
         )
         if not rows:
             raise LedgerError(f"no question with id {question_id!r} in the ledger")
@@ -232,7 +231,3 @@ class PlanStore:
             return self.conn.execute(statement, params).data()
         except relate.Error as exc:
             raise LedgerError(f"plan statement failed: {exc}") from None
-
-
-def _now() -> str:
-    return dt.datetime.now(dt.UTC).isoformat(timespec="microseconds")

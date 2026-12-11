@@ -18,14 +18,13 @@ Values are always parameters.
 
 from __future__ import annotations
 
-import datetime as dt
 from collections.abc import Sequence
 from typing import Any
 
 import relate
 
 from shuttle.errors import StoreError
-from shuttle.graph.store import Connection
+from shuttle.graph.store import Connection, now
 
 _RECORD = """
 MERGE (t:Target {name: $name})
@@ -92,10 +91,6 @@ def _run(conn: Connection, statement: str, **params: Any) -> list[dict[str, Any]
         raise StoreError(f"target map statement failed: {exc}") from None
 
 
-def _now() -> str:
-    return dt.datetime.now(dt.UTC).isoformat(timespec="microseconds")
-
-
 def record_target(
     ledger: Connection, name: str, kind: str, dialect: str, source: str = "",
     references: Sequence[dict[str, str]] = (),
@@ -106,7 +101,7 @@ def record_target(
     `references` are a SQL target's foreign keys: records with `name` (the foreign-key
     element) and `from_table`, `to_table`, `from_column`, `to_column` element names.
     """
-    rows = _run(ledger, _RECORD, name=name, kind=kind, dialect=dialect, source=source, at=_now())
+    rows = _run(ledger, _RECORD, name=name, kind=kind, dialect=dialect, source=source, at=now())
     if references:
         from shuttle.graph.registry import LABEL, PROPERTY, RELATIONSHIP, element_key
 
@@ -170,7 +165,7 @@ def propose_joins(
         overlap = best["hits"] / len(values)
         to_key = element_key(graph, PROPERTY, name)
         linked = _run(ledger, _JOIN, from_key=column["key"], to_key=to_key, overlap=overlap,
-                      at=_now())  # fmt: skip
+                      at=now())  # fmt: skip
         if linked:
             out.append({"from_target": other, "from_element": column["name"],
                         "to_target": graph, "to_element": name, "overlap": overlap})  # fmt: skip

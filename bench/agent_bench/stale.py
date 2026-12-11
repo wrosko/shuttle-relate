@@ -17,8 +17,6 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent_bench.investigation import same_value
-
 
 @dataclass(frozen=True)
 class Update:
@@ -27,7 +25,7 @@ class Update:
     cypher: str
     params: dict
     touches: int  # rows the statement must match (the count it returns as `n`)
-    affects: str  # parent tasks whose rubric values change (checked by `changed_facts`)
+    affects: str  # parent tasks whose rubric values change
 
 
 UPDATES = (
@@ -105,22 +103,3 @@ def make_copy(src: str | Path, dst: str | Path) -> list[dict]:
     finally:
         conn.close()
     return done
-
-
-def changed_facts(items: list[dict], run_gold) -> dict[str, list[str]]:
-    """For each item id, the rubric fact ids whose value differs on the store `run_gold` reads
-    (the copy) from the recorded gold value. Only items with a difference are listed."""
-    out: dict[str, list[str]] = {}
-    for it in items:
-        ids = [
-            f["id"] for f in it["rubric"] if not same_value(_value(run_gold, f), f["gold_value"])
-        ]
-        if ids:
-            out[it["id"]] = ids
-    return out
-
-
-def _value(run_gold, f: dict):
-    from agent_bench.investigation import normalize_rows
-
-    return normalize_rows(run_gold(f["gold_cypher"], f["gold_params"]))

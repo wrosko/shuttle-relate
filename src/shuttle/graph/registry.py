@@ -19,7 +19,6 @@ read (`shuttle.trust`).
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 import uuid
 from typing import Any
@@ -43,7 +42,7 @@ from shuttle.contracts import (
     TemplateRecord,
 )
 from shuttle.errors import RegistryError
-from shuttle.graph.store import Connection
+from shuttle.graph.store import Connection, _json, now
 from shuttle.trust import assess, at_least, checked_reuses
 
 LABEL, RELATIONSHIP, PROPERTY = "label", "relationship", "property"
@@ -170,7 +169,7 @@ class TemplateStore:
             raise RegistryError(f"no element kind given for: {', '.join(missing)}")
         if record.status == APPROVED and not record.approved_by:
             raise RegistryError("an approved template must say who or what approved it")
-        at = record.at or _now()
+        at = record.at or now()
         self._run(
             _CREATE,
             props={
@@ -247,7 +246,7 @@ class TemplateStore:
         evidence_id = uuid.uuid4().hex
         self._run(
             _ADD_EVIDENCE, id=template_id, evidence_id=evidence_id, kind=kind, by=by, note=note,
-            at=_now(),
+            at=now(),
         )  # fmt: skip
         if answer_ids:
             self._run(_LINK_EVIDENCE_ANSWERS, evidence_id=evidence_id, answer_ids=list(answer_ids))
@@ -320,14 +319,6 @@ class TemplateStore:
             return self.conn.execute(statement, params).data()
         except relate.Error as exc:
             raise RegistryError(f"registry statement failed: {exc}") from None
-
-
-def _now() -> str:
-    return dt.datetime.now(dt.UTC).isoformat(timespec="microseconds")
-
-
-def _json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
 
 
 def _spec_dict(spec: ParameterSpec) -> dict[str, Any]:

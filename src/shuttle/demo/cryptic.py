@@ -214,8 +214,6 @@ SQL_CODES = {
     "channel": {"email": "E", "in_app": "A", "call": "C"},
 }
 
-CRYPTIC = "cryptic"
-
 
 def ids() -> dict[str, str]:
     """Cryptic label -> the property that holds its id."""

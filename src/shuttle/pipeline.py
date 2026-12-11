@@ -59,6 +59,7 @@ from shuttle.contracts import (
     Method,
     Prompt,
     QueryRecord,
+    QueryRows,
     QuerySource,
     Question,
     Refusal,
@@ -469,21 +470,9 @@ def ask(
             if isinstance(outcome, Declined):
                 declined.append((rung, outcome))
                 continue
-            try:
-                rows = run_query(
-                    graph.handle,
-                    outcome,
-                    timeout_s=settings.statement_timeout_s,
-                    row_cap=settings.row_cap,
-                )
-            except NotReadOnlyError as exc:
-                declined.append((rung, Declined(RefusalReason.NOT_READ_ONLY, str(exc))))
-                continue
-            except QueryTimeoutError as exc:
-                declined.append((rung, Declined(RefusalReason.TIMEOUT, str(exc))))
-                continue
-            except StoreError as exc:
-                declined.append((rung, Declined(RefusalReason.INVALID_QUERY, str(exc))))
+            rows = _run_or_decline(graph, outcome, settings)
+            if isinstance(rows, Declined):
+                declined.append((rung, rows))
                 continue
             checked = False
             if matched is not None:
@@ -670,16 +659,9 @@ def serve_template(
         template.template.text, dict(params), template.template.target, QuerySource.REGISTRY,
         template.id,
     )  # fmt: skip
-    try:
-        rows = run_query(
-            graph.handle, query, timeout_s=settings.statement_timeout_s, row_cap=settings.row_cap
-        )
-    except NotReadOnlyError as exc:
-        return refuse(RefusalReason.NOT_READ_ONLY, str(exc))
-    except QueryTimeoutError as exc:
-        return refuse(RefusalReason.TIMEOUT, str(exc))
-    except StoreError as exc:
-        return refuse(RefusalReason.INVALID_QUERY, str(exc))
+    rows = _run_or_decline(graph, query, settings)
+    if isinstance(rows, Declined):
+        return refuse(rows.reason, rows.detail)
     scalars = {k: v for k, v in params.items() if not isinstance(v, list | tuple)}
     reading = reading_for(template, scalars)
     lists = [f"{k}: {len(v)} values" for k, v in params.items() if isinstance(v, list | tuple)]
@@ -992,11 +974,7 @@ def resolve(
     if asked.id != old.question_id:
         raise ShuttleError(f"answer {answer_id} was asked of another graph than {graph.name!r}")
     if settings is None:
-        settings = (
-            settings_from_json(ledger.get_settings(old.settings_id))
-            if old.settings_id
-            else AskSettings()
-        )
+        settings = _stored_settings(ledger, old)
     offered = ledger.candidates(answer_id)
     options = (*(c["choice"] for c in offered), NONE_OF_THESE)
     started = time.perf_counter()
@@ -1275,11 +1253,7 @@ def replay(
             origin = resolved_from
         used = settings
         if used is None:
-            used = (
-                settings_from_json(ledger.get_settings(origin.settings_id))
-                if origin.settings_id
-                else AskSettings()
-            )
+            used = _stored_settings(ledger, origin)
             if order is not None:
                 used = dataclasses.replace(used, order=order)
         recorded = _recorded_summary(ledger, old)
@@ -1327,6 +1301,32 @@ def _apply_choice(
     except StoreError:
         return Refusal(outcome.question, RefusalReason.INVALID_QUERY)
     return Answer(outcome.question, chosen.query, rows)
+
+
+def _run_or_decline(
+    graph: Graph, query: CompiledQuery, settings: AskSettings
+) -> QueryRows | Declined:
+    """Run a query on the graph, or say why it could not run: not read-only, timed out, or
+    rejected by the store."""
+    try:
+        return run_query(
+            graph.handle, query, timeout_s=settings.statement_timeout_s, row_cap=settings.row_cap
+        )
+    except NotReadOnlyError as exc:
+        return Declined(RefusalReason.NOT_READ_ONLY, str(exc))
+    except QueryTimeoutError as exc:
+        return Declined(RefusalReason.TIMEOUT, str(exc))
+    except StoreError as exc:
+        return Declined(RefusalReason.INVALID_QUERY, str(exc))
+
+
+def _stored_settings(ledger: Ledger, record: AnswerRecord) -> AskSettings:
+    """The settings an answer was asked with, or the defaults when none were stored."""
+    return (
+        settings_from_json(ledger.get_settings(record.settings_id))
+        if record.settings_id
+        else AskSettings()
+    )
 
 
 def _recorded_summary(ledger: Ledger, record: AnswerRecord) -> str:

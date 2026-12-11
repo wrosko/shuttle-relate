@@ -16,7 +16,6 @@ of the query text is `shuttle.blindspot` (pure). Nothing here changes trust or w
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -27,7 +26,7 @@ from shuttle import blindspot
 from shuttle.contracts import ParameterSpec
 from shuttle.errors import LedgerError
 from shuttle.graph.registry import LABEL, PROPERTY, RELATIONSHIP, element_key
-from shuttle.graph.store import Connection, plain
+from shuttle.graph.store import Connection, now, plain
 
 CAP = 12  # a field with more distinct values than this is not a set of categories
 
@@ -87,10 +86,6 @@ def _run(conn: Connection, statement: str, **params: Any) -> list[dict[str, Any]
         raise LedgerError(f"blind-spot statement failed: {exc}") from None
 
 
-def _now() -> str:
-    return dt.datetime.now(dt.UTC).isoformat(timespec="microseconds")
-
-
 def distinct_values(
     data: Connection, kind: str, owner: str, prop: str, cap: int = CAP
 ) -> tuple[str, ...] | None:
@@ -126,7 +121,7 @@ def record(
     for row in rows:
         if template_id and row["id"] != template_id:
             continue
-        at = _now()
+        at = now()
         for found in blindspot.value_filters(row["text"], _specs(row["parameters"])):
             kinds = _run(memory, _OWNER_KIND, graph=graph, name=found.owner)
             if len(kinds) != 1:

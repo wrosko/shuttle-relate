@@ -147,20 +147,6 @@ def _project(gold_rows, req):
     return [tuple(r.get(c) for c in req) for r in gold_rows]
 
 
-def multiset_match(avals, gvals, lenient) -> bool:
-    if len(avals) != len(gvals):
-        return False
-    left = list(avals)
-    for g in sorted(gvals, key=lambda x: str(x)):
-        for i, a in enumerate(left):
-            if cell_eq(a, g, lenient):
-                del left[i]
-                break
-        else:
-            return False
-    return True
-
-
 def rows_match(arows, grows, ordered, lenient) -> bool:
     if len(arows) != len(grows):
         return False

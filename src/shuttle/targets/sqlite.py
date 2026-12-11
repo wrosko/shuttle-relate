@@ -39,6 +39,7 @@ from shuttle.contracts import (
     SchemaSummary,
 )
 from shuttle.errors import NotReadOnlyError, QueryTimeoutError, StoreError
+from shuttle.text import whole_words
 
 LOW_CARDINALITY = 12  # a column with at most this many distinct values lists them all
 EXAMPLES = 3
@@ -426,9 +427,7 @@ class SqliteTarget:
         ]
         text = question.lower()
         lowered = tuple(dict.fromkeys(t.lower() for t in terms if len(t) >= 3))
-        exact = [
-            v for v in stored if not isinstance(v, bool) and _whole_words(str(v).lower(), text)
-        ]
+        exact = [v for v in stored if not isinstance(v, bool) and whole_words(str(v).lower(), text)]
         exact.sort(key=lambda v: (-len(str(v)), str(v)))
         partial = [v for v in stored if any(t in str(v).lower() for t in lowered)]
         partial.sort(
@@ -587,12 +586,6 @@ class SqliteTarget:
                         "to_table": referenced.split(".")[0], "from_column": source,
                         "to_column": referenced})  # fmt: skip
         return out
-
-
-def _whole_words(value: str, text: str) -> bool:
-    if len(value) < 2:
-        return False
-    return re.search(rf"(?<![a-z0-9]){re.escape(value)}(?![a-z0-9])", text) is not None
 
 
 # --------------------------------------------------------------------------- writing (demo, tests)

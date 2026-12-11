@@ -68,6 +68,14 @@ def words(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+", text.lower())
 
 
+def whole_words(value: str, text: str) -> bool:
+    """`value` occurs in `text` as whole words (both lower-cased); values under 2 characters
+    never match."""
+    if len(value) < 2:
+        return False
+    return re.search(rf"(?<![a-z0-9]){re.escape(value)}(?![a-z0-9])", text) is not None
+
+
 def content_tokens(question: str) -> tuple[str, ...]:
     """Quoted phrases first, then content words, in order of appearance, without duplicates."""
     phrases = [m.strip() for m in _QUOTED.findall(question)]

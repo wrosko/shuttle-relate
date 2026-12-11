@@ -19,7 +19,6 @@ parameter.
 
 from __future__ import annotations
 
-import datetime as dt
 import time
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -31,7 +30,7 @@ from shuttle.contracts import SchemaSummary, _digest
 from shuttle.errors import RegistryError
 from shuttle.graph.registry import LABEL, PROPERTY, RELATIONSHIP, element_key
 from shuttle.graph.retrieval import DEFAULT_DIMS, element_text, lucene_text
-from shuttle.graph.store import Connection
+from shuttle.graph.store import Connection, now
 
 QUESTION_TEXT, QUESTION_VECTOR = "question_text", "question_vec"
 MAX_HOPS = 4
@@ -206,10 +205,6 @@ def _run(conn: Connection, statement: str, params: dict[str, Any] | None = None)
         raise RegistryError(f"memory statement failed: {exc}") from None
 
 
-def _now() -> str:
-    return dt.datetime.now(dt.UTC).isoformat(timespec="microseconds")
-
-
 # --------------------------------------------------------------------------- the schema map
 
 
@@ -268,7 +263,7 @@ def map_schema(conn: Connection, schema: SchemaSummary) -> bool:
     if joins:
         _run(conn, _MAP_JOINS, {"joins": joins})
     _run(conn, _MAP_DONE, {"graph": schema.graph, "fingerprint": schema.fingerprint,
-                           "digest": digest, "at": _now()})  # fmt: skip
+                           "digest": digest, "at": now()})  # fmt: skip
     return True
 
 

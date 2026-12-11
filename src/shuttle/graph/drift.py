@@ -18,7 +18,6 @@ snapshot. With `dry_run` it only reads. Values are always parameters.
 
 from __future__ import annotations
 
-import datetime as dt
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -28,7 +27,7 @@ import relate
 from shuttle.contracts import EVIDENCE_CONTRADICTION
 from shuttle.errors import StoreError
 from shuttle.graph.registry import LABEL, PROPERTY, RELATIONSHIP, element_key
-from shuttle.graph.store import Connection
+from shuttle.graph.store import Connection, now
 
 DRIFT_BY = "schema-drift"
 SCAN = 2000  # entities read per property when sampling values
@@ -262,7 +261,7 @@ def take_snapshot(
 ) -> str:
     """Write a snapshot of `elements` (from `live_elements`); returns its id."""
     snapshot_id = uuid.uuid4().hex
-    _run(conn, _SNAPSHOT, id=snapshot_id, graph=graph, at=_now(), previous=previous,
+    _run(conn, _SNAPSHOT, id=snapshot_id, graph=graph, at=now(), previous=previous,
          elements=elements)  # fmt: skip
     return snapshot_id
 
@@ -325,7 +324,7 @@ def check_drift(
         report = DriftReport(**{**report.__dict__, "stale_meanings": tuple(stale)})
     if dry_run or not report.changed:
         return report
-    at = _now()
+    at = now()
     _run(ledger, _FLAG, snapshot=latest["id"], live=live, kind=EVIDENCE_CONTRADICTION,
          by=DRIFT_BY, at=at)  # fmt: skip
     _run(ledger, _RETIRE, removed=list(diff["removed"]), at=at)
@@ -333,7 +332,3 @@ def check_drift(
     if diff["renames"]:
         _run(ledger, _RENAMED, renames=list(diff["renames"]), at=at)
     return DriftReport(**{**report.__dict__, "snapshot_id": snapshot_id})
-
-
-def _now() -> str:
-    return dt.datetime.now(dt.UTC).isoformat(timespec="microseconds")

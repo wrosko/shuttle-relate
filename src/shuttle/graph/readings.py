@@ -21,13 +21,12 @@ change nothing else; nothing is deleted.
 
 from __future__ import annotations
 
-import datetime as dt
 from typing import Any
 
 import relate
 
 from shuttle.errors import LedgerError
-from shuttle.graph.store import Connection, plain
+from shuttle.graph.store import Connection, now, plain
 
 # The stored queries that are another reading of some wording: the matcher leaves them out,
 # and they are served only through `LOOKUP`.
@@ -98,10 +97,6 @@ RETURN a.name AS name ORDER BY name
 """
 
 
-def _now() -> str:
-    return dt.datetime.now(dt.UTC).isoformat(timespec="microseconds")
-
-
 def _run(conn: Connection, statement: str, **params: Any) -> list[dict[str, Any]]:
     try:
         return plain(conn.execute(statement, params).data())
@@ -127,7 +122,7 @@ def link_alternative(
 ) -> None:
     """Record that `new_id` is another reading of what `old_id` answers. Idempotent."""
     _run(conn, _LINK_ALTERNATIVE, new=new_id, old=old_id, by=by, note=note, scope=scope,
-         at=_now())  # fmt: skip
+         at=now())  # fmt: skip
 
 
 def prefer(
@@ -137,13 +132,13 @@ def prefer(
     if bool(agent) == bool(team):
         raise LedgerError("a reading belongs to one agent or one team")
     statement, name = (_PREFER_AGENT, agent) if agent else (_PREFER_TEAM, team)
-    _run(conn, statement, id=template_id, name=name, by=by, note=note, at=_now())
+    _run(conn, statement, id=template_id, name=name, by=by, note=note, at=now())
 
 
 def join_team(conn: Connection, agent: str, team: str) -> None:
     """Record that an agent belongs to a team. Idempotent."""
     if agent and team:
-        _run(conn, _JOIN, agent=agent, team=team, at=_now())
+        _run(conn, _JOIN, agent=agent, team=team, at=now())
 
 
 def teams_of(conn: Connection, agent: str) -> list[str]:

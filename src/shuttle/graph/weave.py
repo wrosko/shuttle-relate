@@ -14,13 +14,12 @@ Every statement is one read over the memory store, values as parameters. The two
 
 from __future__ import annotations
 
-import datetime as dt
 from typing import Any
 
 import relate
 
 from shuttle.errors import LedgerError
-from shuttle.graph.store import Connection, plain
+from shuttle.graph.store import Connection, now, plain
 
 # Every thread of the weave in one statement: an agent's question, the answer it got, the
 # stored query that answer came from (or was kept as) and when. A question nothing stored
@@ -251,6 +250,6 @@ def graphs(conn: Connection) -> list[str]:
 def link_correction(conn: Connection, new_id: str, old_id: str, *, by: str, note: str) -> None:
     """Record that one stored query corrects another, and let the old one's wordings lead to
     the new one. Idempotent."""
-    at = dt.datetime.now(dt.UTC).isoformat(timespec="microseconds")
+    at = now()
     _run(conn, _LINK_CORRECTS, new=new_id, old=old_id, by=by, note=note, at=at)
     _run(conn, _COPY_PHRASINGS, new=new_id, old=old_id)

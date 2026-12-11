@@ -24,7 +24,6 @@ Nothing is ever deleted or updated in place. Every value is passed as a paramete
 
 from __future__ import annotations
 
-import datetime as dt
 import hashlib
 import json
 import uuid
@@ -55,7 +54,7 @@ from shuttle.contracts import (
     Usage,
 )
 from shuttle.errors import LedgerError
-from shuttle.graph.store import Connection, connect
+from shuttle.graph.store import Connection, _json, connect, now
 
 GENERATE_KIND = "generate"
 
@@ -207,19 +206,11 @@ ORDER BY a.at, a.id
 """
 
 
-def _now() -> str:
-    return dt.datetime.now(dt.UTC).isoformat(timespec="microseconds")
-
-
-timestamp = _now  # the ledger's clock, for callers that note when a question came in
+timestamp = now  # the ledger's clock, for callers that note when a question came in
 
 
 def _new_id() -> str:
     return uuid.uuid4().hex
-
-
-def _json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
 
 
 class Ledger:
@@ -255,7 +246,7 @@ class Ledger:
             text=question.text,
             graph=question.graph,
             fingerprint=schema_fingerprint,
-            at=_now(),
+            at=now(),
         )
         return question.id
 
@@ -411,7 +402,7 @@ class Ledger:
     def record_settings(self, text: str) -> str:
         """Store one settings snapshot (JSON text) once; returns its id (a hash of the text)."""
         settings_id = hashlib.sha256(text.encode()).hexdigest()[:24]
-        self._run(_MERGE_SETTINGS, id=settings_id, json=text, at=_now())
+        self._run(_MERGE_SETTINGS, id=settings_id, json=text, at=now())
         return settings_id
 
     def get_settings(self, settings_id: str) -> str:
@@ -435,7 +426,7 @@ class Ledger:
             source=query.source,
             template_id=query.template_id,
             decision_ids=tuple(decision_ids),
-            at=_now(),
+            at=now(),
         )
         self._run(
             _CREATE_QUERY,
@@ -510,7 +501,7 @@ class Ledger:
                 "asked_at": asked_at,
                 "cost_usd": outcome.cost_usd,
                 "latency_s": outcome.latency_s,
-                "at": _now(),
+                "at": now(),
             },
         )
         if query_id is not None:
@@ -657,7 +648,7 @@ class Ledger:
     def _create_decision(self, question_id: str, **fields: Any) -> DecisionRecord:
         self._seq += 1
         record = DecisionRecord(
-            id=_new_id(), question_id=question_id, at=_now(), seq=self._seq, **fields
+            id=_new_id(), question_id=question_id, at=now(), seq=self._seq, **fields
         )
         self._run(
             _CREATE_DECISION,

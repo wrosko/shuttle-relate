@@ -28,7 +28,6 @@ travel as parameters too (`MATCH (x:$($label))`).
 
 from __future__ import annotations
 
-import datetime as dt
 import uuid
 from collections.abc import Sequence
 from typing import Any
@@ -39,6 +38,7 @@ from shuttle.contracts import EVIDENCE_CORRECTION, SchemaNotes
 from shuttle.errors import LedgerError, StoreError
 from shuttle.graph.registry import LABEL, PROPERTY, RELATIONSHIP, element_key
 from shuttle.graph.store import Connection, plain
+from shuttle.graph.store import now as _now
 from shuttle.meanings.model import (
     CORRECTED,
     DRAFTED,
@@ -218,10 +218,6 @@ RETURN e.name AS name, m.value AS value, m.text AS text, m.confidence AS confide
                  RETURN ev.kind + ': ' + ev.note ORDER BY ev.at LIMIT 3 } AS because
 ORDER BY name, value
 """
-
-
-def _now() -> str:
-    return dt.datetime.now(dt.UTC).isoformat(timespec="microseconds")
 
 
 def sample_rows(conn: Connection, kind: str, name: str, limit: int = 2000) -> list[dict[str, Any]]:

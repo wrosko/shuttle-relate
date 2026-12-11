@@ -15,7 +15,6 @@ provider only.
 from __future__ import annotations
 
 import dataclasses
-import datetime as dt
 import json
 import time
 from collections.abc import Mapping, Sequence
@@ -33,7 +32,7 @@ from shuttle.contracts import (
     Refusal,
 )
 from shuttle.errors import ProviderError
-from shuttle.graph.ledger import Ledger
+from shuttle.graph.ledger import Ledger, timestamp
 from shuttle.graph.plans import PlanStore
 from shuttle.graph.registry import TemplateStore
 from shuttle.pipeline import AskSettings, Graph, Recorder, ask, settings_from_json, settings_json
@@ -164,7 +163,7 @@ def ask_compound(
     settings = settings or CompoundSettings()
     asked = Question(question, graph.name)
     started = time.perf_counter()
-    started_at = dt.datetime.now(dt.UTC).isoformat(timespec="microseconds")
+    started_at = timestamp()
     inner = provider
     if settings.reuse_recorded and not isinstance(provider, ReplayProvider):
         inner = RecordedFirstProvider(ledger.iter_decisions(), provider)

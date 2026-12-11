@@ -6,7 +6,7 @@ every other module may import it. Sequences are tuples and mappings are treated 
 Layers and what they exchange:
 
     question ──▶ registry / grammar / miss path ──▶ CompiledQuery ──▶ graph ──▶ Answer | Refusal
-                        │  DecisionRequest / Prompt          ▲
+                        │  DecisionQuestion / Prompt         ▲
                         ▼                                    │
                     providers ──▶ DecisionResult / GenerationResult ──▶ ledger (DecisionRecord ...)
 """
@@ -364,12 +364,6 @@ class DecisionQuestion:
             self.instructions,
             [[o.id, o.description] for o in self.options],
         )
-
-
-@dataclass(frozen=True)
-class DecisionRequest:
-    state: str
-    questions: tuple[DecisionQuestion, ...]
 
 
 @dataclass(frozen=True)

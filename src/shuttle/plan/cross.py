@@ -27,7 +27,6 @@ With writers off a part no template covers is reported, as before.
 from __future__ import annotations
 
 import dataclasses
-import datetime as dt
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -45,7 +44,7 @@ from shuttle.contracts import (
     TemplateRecord,
 )
 from shuttle.errors import ConfigError, ProviderError, QuotaError, StoreError
-from shuttle.graph.ledger import Ledger
+from shuttle.graph.ledger import Ledger, timestamp
 from shuttle.graph.plans import PlanStore
 from shuttle.graph.registry import PROPERTY, TemplateStore, element_key
 from shuttle.pipeline import (
@@ -200,7 +199,7 @@ def ask_cross(
     if settings.join not in (INNER, LEFT):
         raise ConfigError(f"join must be {INNER} or {LEFT}, got {settings.join!r}")
     started = time.perf_counter()
-    started_at = dt.datetime.now(dt.UTC).isoformat(timespec="microseconds")
+    started_at = timestamp()
     asked = Question(question, joint_name(graphs))
     inner = provider
     if settings.reuse_recorded and not isinstance(provider, ReplayProvider):

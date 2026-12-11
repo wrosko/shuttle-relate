@@ -30,7 +30,6 @@ from shuttle.errors import RegistryError
 from shuttle.graph.store import Connection
 
 TEMPLATE_TEXT, ELEMENT_TEXT, TEMPLATE_VECTOR = "tpl_text", "el_text", "tpl_vec"
-SERVABLE = "Servable"
 DEFAULT_DIMS = 256
 VALUES_USED = 12
 STOP = frozenset(

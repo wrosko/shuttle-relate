@@ -26,8 +26,6 @@ from agent_bench import arms, loop, stale
 from agent_bench.arms import CALLER_A, CALLER_B, FindingsUnavailable
 from agent_bench.investigation import render, same_value
 
-FINDINGS_TOOL_NAMES = ("note", "find", "rerun")
-
 
 def investigation_fields(item: dict) -> dict:
     """What a record of an investigation task carries besides the loop's numbers: the rubric

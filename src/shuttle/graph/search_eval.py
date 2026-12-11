@@ -22,7 +22,6 @@ _PHRASING_ARMS = {
     "phrasing_vector": (teach._ARM_PHRASING_VECTOR, ("graph", "qvec", "kq", "k", "c", "all",
                                                       "w_phrasing")),
 }  # fmt: skip
-ARMS = ("fulltext", "vector", "graph", "phrasing_text", "phrasing_vector")
 
 
 def arm_ranking(
