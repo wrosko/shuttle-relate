@@ -429,7 +429,16 @@ change to a prompt, a decision state or `data/demo/script.json`, record the demo
 - `src/shuttle/misspath/`: the writers (prompt, checks, repair, agreement).
 - `src/shuttle/trust.py`, `compare.py`, `present.py`: the trust rule, result comparison, and
   outcomes as JSON.
-- `src/shuttle/mcp_server.py`: the MCP server.
+- `src/shuttle/mcp_server.py`: the MCP server; `mcp_text.py`: its instructions and tool
+  descriptions.
+- `src/shuttle/session/`: `shuttle try` (see [session.md](session.md)): the agent loop, the
+  in-process toolbox over the MCP tools, the tours, the terminal shell, and the page with its
+  server (`web.py`, `page.html`); `cli_try.py`: the command.
+- `src/shuttle/teach/`: teach mode (the miss brief, `run`, `remember`);
+  `src/shuttle/graph/teach.py`: its Cypher; `cli_teach.py`: its commands.
+- `src/shuttle/meanings/`: field meanings (profile, prompt, describe);
+  `src/shuttle/graph/meanings.py`: their Cypher; `cli_meanings.py`: `describe`, `meanings`,
+  `definitions`.
 - `src/shuttle/findings/`: findings (`model.py` the contract, `flow.py` note, find, freshness
   and rerun, `present.py` the JSON shapes); `src/shuttle/graph/findings.py`: their Cypher;
   `src/shuttle/demo/findings_layer.py`: export and replay of a run's findings for the demo.
@@ -455,6 +464,8 @@ change to a prompt, a decision state or `data/demo/script.json`, record the demo
   reader, the store router and the schema map; `cli_targets.py`: `--sql` and the SQL demo
   commands.
 - `src/shuttle/pipeline.py`: `ask`, `resolve`, `explain`, `correct`, `recompile`, `replay`.
+- `src/shuttle/retrieve.py`, `text.py`, `matchlog.py`: the shortlist and search policy for
+  stored queries, question tokens, and the record of how a match was made.
 - `src/shuttle/evaluation.py`, `scripts/`: measurement (see [measurements.md](measurements.md)).
 
 ## Diagrams: the ask path and the memory graph

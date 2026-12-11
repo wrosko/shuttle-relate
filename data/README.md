@@ -24,6 +24,8 @@ Online Retail II by Daqing Chen, UCI Machine Learning Repository (doi:10.24432/C
 | `SCHEMA.md` | labels, properties and relationship types | |
 | `demo/script.json` | the questions of the ten-step demo (`shuttle demo run`) | under 1 kB |
 | `demo/decisions.jsonl`, `demo/generations.jsonl`, `demo/manifest.json` | the recorded demo run: 28 model calls, 6 of them writer calls, and the result of every step | about 38 kB |
+| `demo/memory.jsonl.gz` | the recorded memory of three agents (`demo setup` loads it into `memory.rl`; see `docs/demo-memory.md`) | about 0.35 MB |
+| `demo/findings.json` | three findings exported from a recorded run, replayed into `memory-findings.rl` by `demo setup` (see `docs/findings.md`) | about 10 kB |
 | `ntsb/ntsb-2022.jsonl.gz` | real data: one year of the NTSB aviation accident database under its own column names (18,579 nodes, 19,505 relationships); built by `scripts/ntsb_dump.py`, see `ntsb/README.md` | about 0.54 MB |
 | `retail/retail-2011-sep-nov.jsonl.gz` | real data: three months (Sep to Nov 2011) of UCI Online Retail II, a UK gift wholesaler's invoices, cancellations kept (14,608 nodes, 211,532 relationships); built by `scripts/retail_dump.py`, see `retail/README.md` | about 1.2 MB |
 
