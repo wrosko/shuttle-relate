@@ -1,10 +1,12 @@
 # shuttle
 
-shuttle is a shared memory for AI agents that query a company's data. When an agent works out
-the Cypher for a question, shuttle stores the query in a [Relate](https://relatedb.ai) graph,
-linked to the question, the agent, the answer, the checks it passed and the data fields it
-reads. A later agent that asks the same thing in other words is served the stored query, run
-on the data as it is now.
+shuttle is a shared memory for AI agents that query a company's data.
+
+- An agent works out the Cypher for a question. shuttle stores the query in a
+  [Relate](https://relatedb.ai) graph, linked to the question, the agent, the answer, the
+  checks it passed and the data fields it reads.
+- A later agent asks the same thing in other words. It is served the stored query, run on the
+  data as it is now.
 
 Because it is one graph, three things are single statements:
 
@@ -17,8 +19,12 @@ The memory is one Relate file. An entry for the Relate by Neo4j Hackathon.
 
 ## Run it
 
-You need [`uv`](https://docs.astral.sh/uv/) and two API keys: an Anthropic key (the agent,
-`claude-haiku-5-5`) and an OpenRouter key (the memory's judgments, `google/gemini-decision-1`).
+You need:
+
+- [`uv`](https://docs.astral.sh/uv/);
+- an Anthropic key, for the agent (`claude-haiku-5-5`);
+- an OpenRouter key, for the memory's judgments (`google/gemini-decision-1`).
+
 Run every command from the repository folder.
 
 ```sh
@@ -28,26 +34,32 @@ cp .env.example .env                     # put the two keys in it
 uv run shuttle try --web                 # opens http://127.0.0.1:8766/
 ```
 
-The page shows the data's schema on the left, the current question and its answer on the
-right, and one line about the memory under it. "Run" on the black band runs the next suggested
-step with a real agent. Nothing is recorded, so wording and timings vary from run to run. The
-ten suggested steps cost about $0.013; the session stops at $1 (`--budget`). After the ten
-steps, "More to try" (beside "n of N") lists further questions grouped by what should happen;
-"Run all" runs them one after another.
-`uv run shuttle doctor` says which keys are set, never their values, and prints
-"try        ready" once both are; its lines under "optional" are for the keyless recording and
-are not needed here. `uv run shuttle try
---dry-run` prints what would be used and calls nothing.
+On the page:
 
-"Company · Retail · NTSB" at the top left switches the running page to another data set, each
-with its own memory and steps: three months of a real UK gift wholesaler's invoices, or one
-year (2022) of the NTSB aviation accident database. `--data retail` or `--data ntsb` starts
-there.
+- **Left:** the data's schema, or the memory graph ("Company data | Memory").
+- **Right:** the current question, its answer, and one line about the memory.
+- **Run**, on the black band, runs the next suggested step with a real agent. Nothing is
+  recorded, so wording and timings vary from run to run.
+- **More to try**, beside "n of N", lists further questions grouped by what should happen.
+  "Run all" runs them one after another.
+- **Company · Retail · NTSB**, top left, switches the running page to another data set, each
+  with its own memory and steps: three months of a real UK gift wholesaler's invoices, or one
+  year (2022) of the NTSB aviation accident database. `--data retail` or `--data ntsb` starts
+  there.
 
-Without `--web` the same session runs in the terminal. The page in detail, the terminal
-commands, your own questions and your own Relate store: [docs/session.md](docs/session.md).
-Without keys, a recorded replay: [docs/demo-memory.md](docs/demo-memory.md). From Claude Code
-or another MCP client: [docs/mcp.md](docs/mcp.md).
+Cost and checks:
+
+- The ten suggested steps cost about $0.013. The session stops at $1 (`--budget`).
+- `uv run shuttle doctor` says which keys are set, never their values, and prints
+  "try        ready" once both are. Its lines under "optional" are for the keyless recording.
+- `uv run shuttle try --dry-run` prints what would be used and calls nothing.
+
+Other ways in:
+
+- **Terminal:** the same session without `--web`. The page in detail, the terminal commands,
+  your own questions and your own Relate store: [docs/session.md](docs/session.md).
+- **No keys:** a recorded replay, [docs/demo-memory.md](docs/demo-memory.md).
+- **Claude Code or another MCP client:** [docs/mcp.md](docs/mcp.md).
 
 ![Step 1: a memory miss, worked out on the data; 26 rows; the new stored query lit in the memory graph with the fields it reads](docs/img/live-worked-out.jpg)
 
@@ -99,15 +111,19 @@ fourteen of them, to paste into a Relate shell: [docs/memory-queries.md](docs/me
 
 ## The same words, read two ways
 
-A correction can be for everyone (step 6) or for one asker. `/correct --for me TEXT` (or
-`recall` with `scope: "me"`) keeps the stored query for everyone else and adds the asker's own
-reading beside it: the new stored query points at the old one with `ALTERNATIVE_TO`, and the
-asker's `Agent` node points at the new one with `READS_AS`. Only that asker's earlier answers
-are run again. `--for team` does the same for a `Team` (`/as NAME@TEAM`). On `ask`, after the
-matcher picks a stored query, one statement walks from the asker to the reading they hold,
-then their team's, then everyone's (`LOOKUP` in `src/shuttle/graph/readings.py`, quoted in
-[docs/reference.md](docs/reference.md)). `uv run shuttle try --tour readings` runs it; two of
-its steps in the terminal:
+A correction can be for everyone (step 6) or for one asker.
+
+- `/correct --for me TEXT` (or `recall` with `scope: "me"`) keeps the stored query for
+  everyone else and adds the asker's own reading beside it.
+- In the graph, the new stored query points at the old one with `ALTERNATIVE_TO`, and the
+  asker's `Agent` node points at the new one with `READS_AS`.
+- Only that asker's earlier answers are run again.
+- `--for team` does the same for a `Team` (`/as NAME@TEAM`).
+- On `ask`, after the matcher picks a stored query, one statement walks from the asker to the
+  reading they hold, then their team's, then everyone's (`LOOKUP` in
+  `src/shuttle/graph/readings.py`, quoted in [docs/reference.md](docs/reference.md)).
+
+`uv run shuttle try --tour readings` runs it. Two of its steps in the terminal:
 
 ```text
 [ops-agent] What is the overdue balance for enterprise accounts?
@@ -118,10 +134,12 @@ its steps in the terminal:
          1          1         8,624.00
 ```
 
-The rows are accounts, overdue invoices and the overdue balance; both answers came from
-memory, with no query written. Which reading is everyone's depends on what the first agent
-picked (the segment, in all three of our runs). Rewordings by ops-agent reached its own
-reading in 6 of 6 tries; how it was run: [docs/live-demo.md](docs/live-demo.md).
+- The rows are accounts, overdue invoices and the overdue balance.
+- Both answers came from memory, with no query written.
+- Which reading is everyone's depends on what the first agent picked (the segment, in all
+  three of our runs).
+- Rewordings by ops-agent reached its own reading in 6 of 6 tries. How it was run:
+  [docs/live-demo.md](docs/live-demo.md).
 
 ## How shuttle uses Relate
 
@@ -147,10 +165,16 @@ not rerun. Detail and caveats: [docs/measurements.md](docs/measurements.md).
 - Badly named schema: 77 of 100 with drafted field meanings against 60, at $0.0094 per question against $0.0017.
 - Live sessions ([docs/live-demo.md](docs/live-demo.md)): an answer from memory took 2.0 to 5.7 s, one worked out with a single query 4.2 to 9.1 s (live sessions on 2026-12-10, three data sets).
 
-Limits: memory repeats a mistake until someone corrects it; 28 to 43% of reworded questions
-came from memory; a correction is another reading, not ground truth; the benchmarks cover one
-synthetic company and one public data set (NTSB), mostly single runs, no real users.
-Multi-step findings: [docs/findings.md](docs/findings.md); real data: [docs/real-data.md](docs/real-data.md).
+Limits:
+
+- Memory repeats a mistake until someone corrects it.
+- 28 to 43% of reworded questions came from memory.
+- A correction is another reading, not ground truth.
+- The benchmarks cover one synthetic company and one public data set (NTSB), mostly single
+  runs, no real users.
+
+More: multi-step findings, [docs/findings.md](docs/findings.md); real data,
+[docs/real-data.md](docs/real-data.md).
 
 ## AI tools used
 
@@ -166,10 +190,13 @@ Multi-step findings: [docs/findings.md](docs/findings.md); real data: [docs/real
 
 ## Tests, licence, data
 
-`uv run pytest` prints "903 passed, 4 skipped" on a fresh clone, with no key and no network
-(the 4 download weights or call models and are opt-in). The agent benchmark is in
-[bench/](bench/README.md). Every command and file: [docs/reference.md](docs/reference.md).
-
-Apache-2.0 ([LICENSE](LICENSE)). The demo company is synthetic ([data/README.md](data/README.md)).
-Online Retail II by Daqing Chen, UCI Machine Learning Repository (doi:10.24432/C5CG6D), CC BY 4.0. Subset converted to a graph by the shuttle project.
-The NTSB aviation accident database is public domain ([data/ntsb/README.md](data/ntsb/README.md)). 
+- **Tests:** `uv run pytest` prints "903 passed, 4 skipped" on a fresh clone, with no key and
+  no network (the 4 download weights or call models and are opt-in). The agent benchmark is in
+  [bench/](bench/README.md).
+- **Reference:** every command and file, [docs/reference.md](docs/reference.md).
+- **Licence:** Apache-2.0 ([LICENSE](LICENSE)).
+- **Demo company:** synthetic ([data/README.md](data/README.md)).
+- **Retail data:** Online Retail II by Daqing Chen, UCI Machine Learning Repository
+  (doi:10.24432/C5CG6D), CC BY 4.0. Subset converted to a graph by the shuttle project.
+- **NTSB data:** the NTSB aviation accident database is public domain
+  ([data/ntsb/README.md](data/ntsb/README.md)).
