@@ -143,6 +143,15 @@ A correction can be for everyone (step 6) or for one asker.
 
 ## How shuttle uses Relate
 
+- **Mode:** single file. The memory is one `.rl` file and the data is another.
+- **Why:** a team can copy the memory file, share it between agents, and open it read-only
+  from a second process to inspect it.
+- **Where the stores are:** `uv run shuttle try --web` builds `data/live/company.rl` (data)
+  and `data/live/company-memory.rl` (memory) on first run, from `data/company-small.jsonl.gz`.
+- **Without keys:** `uv run shuttle demo setup` loads a recorded memory from
+  `data/demo/memory.jsonl.gz` into `data/memory.rl`, and `uv run shuttle ui --demo` opens it.
+  `.rl` files are built locally and git-ignored; the repo ships their contents as dumps.
+
 | Relate feature | What it does here | Where |
 | --- | --- | --- |
 | One `.rl` file, Cypher with parameters | The memory is one file a team can copy. All Cypher on the memory graph is in `src/shuttle/graph/`; values are passed as parameters. | `graph/ledger.py`, `graph/store.py` |
