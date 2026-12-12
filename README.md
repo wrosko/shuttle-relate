@@ -8,14 +8,14 @@ shuttle is a shared memory for AI agents that query a company's data.
 - A later agent asks the same thing in other words. It is served the stored query, run on the
   data as it is now.
 
-Because it is one graph, three things are single statements:
+The memory is one graph, so each of these is a single Cypher statement:
 
 - why an answer was given;
-- which answers and agents used a stored query that turned out to be wrong (one correction
-  marks and reruns them, nothing is deleted);
+- which answers and agents used a stored query that turned out to be wrong. One correction
+  marks them and reruns them, and the old ones stay on record;
 - whether a stored multi-step conclusion still holds.
 
-The memory is one Relate file. An entry for the Relate by Neo4j Hackathon.
+The whole memory lives in a single Relate file. Built for the Relate by Neo4j Hackathon.
 
 ## Run it
 
@@ -38,8 +38,8 @@ On the page:
 
 - **Left:** the data's schema, or the memory graph ("Company data | Memory").
 - **Right:** the current question, its answer, and one line about the memory.
-- **Run**, on the black band, runs the next suggested step with a real agent. Nothing is
-  recorded, so wording and timings vary from run to run.
+- **Run**, on the black band, runs the next suggested step with a real agent. Every
+  step is live, so wording and timings vary from run to run.
 - **More to try**, beside "n of N", lists further questions grouped by what should happen.
   "Run all" runs them one after another.
 - **Company · Retail · NTSB**, top left, switches the running page to another data set, each
@@ -50,7 +50,7 @@ On the page:
 Cost and checks:
 
 - The ten suggested steps cost about $0.013. The session stops at $1 (`--budget`).
-- `uv run shuttle doctor` says which keys are set, never their values, and prints
+- `uv run shuttle doctor` says which keys are set without printing them, and prints
   "try        ready" once both are. Its lines under "optional" are for the keyless recording.
 - `uv run shuttle try --dry-run` prints what would be used and calls nothing.
 
@@ -90,7 +90,7 @@ WITH t, sum(part) AS score
 ...
 ```
 
-The third arm is the graph: a stored query is found through the data fields it reads. The
+The third arm goes through the graph and finds a stored query by the data fields it reads. The
 path to why, recall of a wrong query and the freshness check are single statements too;
 fourteen of them, to paste into a Relate shell: [docs/memory-queries.md](docs/memory-queries.md).
 
@@ -103,10 +103,10 @@ fourteen of them, to paste into a Relate shell: [docs/memory-queries.md](docs/me
 | 3 | Why this answer. | "Path in memory": numbered stages in the right column (Search, Judge, Values, Run, Check, Path); Run and Path open to their Relate statement, Judge, Values and Check to the decision as recorded; the left panel switches to Memory and lights the path from the asker through the question to the stored query and the fields it reads. |
 | 4 | finance-agent asks about "enterprise accounts": a customer segment and also a plan tier in this data. | "Worked out now", and under it "read as segment = Enterprise" or the other reading: the one the agent stored. |
 | 5 | ops-agent asks the same in other words. | "From memory": the same "read as" line, right or wrong. |
-| 6 | A person says the other reading was meant. The agent stores it; the answers that used the old query are marked and rerun, none deleted. | "Corrected": the phrase, "read as" and "now" with both figures, the earlier answers run again; in the memory graph the two stored queries joined by CORRECTS, the new one plum and the old one hollow. |
+| 6 | A person says the other reading was meant. The agent stores it; the answers that used the old query are marked and rerun, and the old ones are kept. | "Corrected": the phrase, "read as" and "now" with both figures, the earlier answers run again; in the memory graph the two stored queries joined by CORRECTS, the new one plum and the old one hollow. |
 | 7 | finance-agent investigates what the overdue invoices have in common. | "Worked out now": the written conclusion, its queries listed as kept steps, a diamond (a stored conclusion) in the memory line. |
 | 8 | ops-agent asks where the overdue money is concentrated. | "Checking it still holds", then "From a stored conclusion": its queries run again on the data; the stored conclusion lights in the memory graph. |
-| 9 | The largest debtor pays, in the session's working copy. The memory is not told. | "The data changes", "Changed", and who paid. |
+| 9 | The largest debtor pays, in the session's working copy. The memory only finds out when it is next asked. | "The data changes", "Changed", and who paid. |
 | 10 | support-agent asks the question from step 8. | "Conclusion out of date" in amber with what differed; the agent runs the steps again and stores a new conclusion. |
 
 ## The same words, read two ways
@@ -135,7 +135,7 @@ A correction can be for everyone (step 6) or for one asker.
 ```
 
 - The rows are accounts, overdue invoices and the overdue balance.
-- Both answers came from memory, with no query written.
+- Both answers came from memory.
 - Which reading is everyone's depends on what the first agent picked (the segment, in all
   three of our runs).
 - Rewordings by ops-agent reached its own reading in 6 of 6 tries. How it was run:
@@ -148,7 +148,7 @@ A correction can be for everyone (step 6) or for one asker.
 | One `.rl` file, Cypher with parameters | The memory is one file a team can copy. All Cypher on the memory graph is in `src/shuttle/graph/`; values are passed as parameters. | `graph/ledger.py`, `graph/store.py` |
 | Full-text, vector and graph search in one statement | `HYBRID`: a reworded question finds its stored query. In the default install the vector is a hashed bag of words; learned embeddings are an optional extra (`embed`). | `graph/retrieval.py` |
 | Quantified path patterns, `SHORTEST` | "Why this answer" is a path from an answer to its query, evidence and fields. Join routes in a miss brief are shortest paths over the schema. | `graph/provenance.py`, `graph/teach.py` |
-| Recall and correction along relationships | From a stored query to every answer and agent that used it. A correction adds a `CORRECTS` relationship in place of a delete; rerun answers point back by `RECOMPILED_FROM`; a refreshed conclusion `SUPERSEDES` the old one. | `graph/weave.py`, `graph/findings.py` |
+| Recall and correction along relationships | From a stored query to every answer and agent that used it. A correction adds a `CORRECTS` relationship and keeps the old query; rerun answers point back by `RECOMPILED_FROM`; a refreshed conclusion `SUPERSEDES` the old one. | `graph/weave.py`, `graph/findings.py` |
 | Readings per asker | From the asker to their own reading, their team's, or everyone's, over the stored queries joined by `ALTERNATIVE_TO` and `CORRECTS`: one statement with variable-length paths and `COLLECT {}` subqueries. | `graph/readings.py` |
 | `COLLECT {}`, `COUNT {}`, `EXISTS {}` | The whole memory (agent, question, answer, stored query) as one statement; overlap between stored queries; what may be served. | `graph/weave.py`, `graph/teach.py`, `graph/retrieval.py` |
 | Schema procedures | `db.schema.*` loads the data's schema into the memory as nodes; snapshots are diffed to find a renamed field, and stored queries that read the old name stop being served. | `graph/schema.py`, `graph/drift.py` |
@@ -160,7 +160,7 @@ A correction can be for everyone (step 6) or for one asker.
 Measured 2026-12-09 with a `claude-haiku-5-5` agent, before a behaviour change on 2026-12-10;
 not rerun. Detail and caveats: [docs/measurements.md](docs/measurements.md).
 
-- Single questions against a plain agent with the full schema: within a few questions of it (59 to 61 of 70 first asks against 62), and not cheaper.
+- Single questions against a plain agent with the full schema: within a few questions of it (59 to 61 of 70 first asks against 62), and it cost no less.
 - Against Relate's stock MCP server: 59 to 61 of 70 against 54, because its sampled schema missed a rare relationship.
 - Badly named schema: 77 of 100 with drafted field meanings against 60, at $0.0094 per question against $0.0017.
 - Live sessions ([docs/live-demo.md](docs/live-demo.md)): an answer from memory took 2.0 to 5.7 s, one worked out with a single query 4.2 to 9.1 s (live sessions on 2026-12-10, three data sets).
@@ -169,7 +169,7 @@ Limits:
 
 - Memory repeats a mistake until someone corrects it.
 - 28 to 43% of reworded questions came from memory.
-- A correction is another reading, not ground truth.
+- A correction is only as right as the person who made it.
 - The benchmarks cover one synthetic company and one public data set (NTSB), mostly single
   runs, no real users.
 
