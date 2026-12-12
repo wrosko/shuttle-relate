@@ -1,6 +1,6 @@
 # shuttle
 
-shuttle is a shared memory for AI agents that query a company's data.
+shuttle is a shared memory layer for agents that query company data.
 
 - An agent works out the Cypher for a question. shuttle stores the query in a
   [Relate](https://relatedb.ai) graph, linked to the question, the agent, the answer, the
